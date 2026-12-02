@@ -8,7 +8,7 @@
 - **解决什么问题**：把与业务域无关的静态数据装载、二进制编解码、快照发布和分段存档收敛到一个模块，供 `GameData` 及业务层复用。
 - **核心能力**：
   - `FStaticDataRepository` 类型擦除行仓库与 `FStaticDataBinCodec` 单缓冲 `.bin` 编解码；
-  - `TStaticDataSnapshotStore<TSnapshot>` 只读快照发布与无锁读取；
+  - `TStaticDataSnapshotStore<TSnapshot>` 只读快照发布（`FRWLock` 并发读 + 无锁 `GetVersion()`）；
   - `USaveGameSubsystem` 分段存档、版本迁移、槽位白名单与原子文件 I/O；
   - `FDirectoryChangeWatcher` 目录指纹监听与 `FDataTableLoaderUtils` JSON 装载辅助。
 - **什么时候用**：需要自建静态数据仓库 / 快照，或为业务接入通用分段存档。
@@ -50,13 +50,13 @@ if (const TGameStatusResult<void> SaveRes = SaveSubsystem->SaveGameToSlot(TEXT("
 ### 静态数据仓库与编解码
 
 - `FStaticDataRepository` 为纯 C++ 可独立实例化的类型擦除容器，通过 `Serialize{Struct}` 逐行调度，免反射、与数据表解耦。
-- `FStaticDataBinCodec` 提供单缓冲零拷贝 `.bin` 编解码、Magic / 版本校验与负载 CRC32 防破坏校验。
+- `FStaticDataBinCodec` 提供单缓冲紧凑顺序 `.bin` 编解码、Magic / 版本校验与负载 CRC32 防破坏校验。
 - 摘要使用长度前缀抗碰撞的 UTF-8 SHA-1；错误枚举与表结构定义在 `FStaticDataRepositoryTypes.h`。
 - 仓库按结构名 / 行键排序生成内容摘要，可用于冷启动基准与双通道对拍。
 
 ### 不可变快照发布
 
-- `TStaticDataSnapshotStore<TSnapshot>` 用 `FRWLock` 保护发布、以无锁路径读取版本。
+- `TStaticDataSnapshotStore<TSnapshot>` 用 `FRWLock` 保护快照读写（`Acquire` 持 `FReadScopeLock` 并发读），并以原子无锁路径读取 `GetVersion()`。
 - 每次提交生成全新快照，读者持有期间内容稳定，不受后续提交影响。
 - 代次化热更闸门阻止重入发布；热更与首次加载共用同一条提交流程。
 
@@ -94,7 +94,7 @@ if (const TGameStatusResult<void> SaveRes = SaveSubsystem->SaveGameToSlot(TEXT("
 
 ## 性能与边界
 
-- **线程**：快照读取为无锁路径；目录监听回调统一在 `FGameThreadTaskRunner` 主线程派发。
+- **线程**：`Acquire()` 使用 `FReadScopeLock` 支持多线程并发读取快照，`GetVersion()` 为原子无锁路径；目录监听回调统一在 `FGameThreadTaskRunner` 主线程派发。
 - **快照生命周期**：读者持有 `TSharedPtr` 期间内容稳定，提交只切换新快照。
 - **存档版本**：`SegmentVersion <= 0` 注册即拒绝；落盘段版本高于注册版本时整档拒绝；未知段保留回写。
 - **文件安全**：写入走 `.sav.tmp` 原子替换，槽位级 I/O 锁与内存元数据锁分离。

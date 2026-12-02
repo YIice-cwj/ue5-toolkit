@@ -79,6 +79,7 @@ sequenceDiagram
    - 落盘版本 == 当前版本：直接 `Load`。
    - 落盘版本 < 当前版本：调用 `Load(Ar, StoredVersion)`，由业务方迁移。
    - 落盘版本 > 当前版本：在只读预检阶段即整档拒绝，返回 `SegmentVersionMismatch` 失败并记录 Error，业务内存状态零半改写。
+   - 任意段 `Load` 返回 `false` 或读取出错：`FSaveGameSegmentRegistry::ApplyArchive` 自动按预拍内存快照逆序回滚前序已写段，避免业务内存处于新旧混杂半写入状态。
    - 档中缺少该段：跳过（新增段向后兼容）。
 5. 全部段成功后返回 `TGameStatusResult<void>::Success()`；异步路径在后台读盘后回主线程应用。同槽位仅最新异步加载请求可反序列化并应用业务段，任何同步/异步保存、同步加载、云端热应用或删除槽位均会使在途旧异步加载代次失效。
 
@@ -88,7 +89,7 @@ sequenceDiagram
 
 - 默认拒绝：空名、长度 > 64、首尾空白、控制字符或包含 `/`、`\`、`.`、`:`、`*`、`?`、`"`、`<`、`>`、`|`。
 - `SetAllowedSlotNames` 可进一步限定可用槽位（例如只允许 `Slot_1` ~ `Slot_3`）。
-- `DeleteSaveSlot` 同时清理残留 `.sav.tmp`，并保留槽位已签发保存代次高水位（`Committed = CurrentIssued`），使后续代次严格递增；写入门禁采用 `>=`（`*Committed >= SaveGeneration`）拦截全部旧写，即使旧写在新写落盘前到达也被绝对安全吸收，彻底根治 ABA 并发穿透；读取失败分支显式重置输出缓冲。
+- `DeleteSaveSlot` 同时清理残留 `.sav.tmp`，并单调推进槽位签发与已提交高水位（`NextWatermark = Max(CurrentIssued, Committed) + 1`，同步写回 `CurrentIssued` 与 `Committed`），使后续代次严格递增且不复用历史代次；写入门禁同时校验 `*Committed >= SaveGeneration || *Issued > SaveGeneration`，拦截全部过期与已被更新签发超越的旧写，彻底根治 ABA 并发穿透；仅当删盘成功或槽位不存在时才清理内存未知保留段缓存；读取失败分支显式重置输出缓冲。
 
 ---
 
@@ -120,17 +121,18 @@ sequenceDiagram
     Net-->>Cloud: UploadRsp(bSuccess=true)
     Cloud-->>Game: Callback(Success)
 
-    Note over Game,Net: 2. 云端拉取与自动热应用
-    Game->>Cloud: DownloadSlotAsync("Slot_1", bAutoApply=true)
-    Cloud->>Net: SendStructRequest(DownloadReq, MsgId=203)
+    Note over Game,Net: 2. 云端拉取与自动热应用（Staging 先校验再原子提交）
+    Game->>Cloud: DownloadSlotAsync("Slot_1", bAutoApply=true) [派发期签发 RequestGeneration]
+    Cloud->>Net: SendStructRequest(DownloadReq, MsgId=203, EffectiveToken)
     Net-->>Cloud: DownloadRsp(Bytes)
     Cloud->>SaveSys: ValidateDownloadedBytes(HasValidSaveGameHeader + DeserializeAndValidateArchive)
-    Cloud->>FileIO: WriteSlotBytes("Slot_1", Bytes, SaveGen) [原子落地]
-    Cloud->>SaveSys: ApplyArchiveToSegments("Slot_1", Archive) [零二次读盘热应用]
+    Cloud->>FileIO: WriteStagedSlotBytes("Slot_1", Bytes, Id, RequestGen) [后台写独立暂存文件]
+    Cloud->>SaveSys: ApplyArchiveToSegments("Slot_1", Archive) [主线程事务性热应用]
+    Cloud->>FileIO: CommitStagedSlotFile("Slot_1", StagingPath, RequestGen) [原子换入 .sav]
     Cloud-->>Game: Callback(Success)
 ```
 
 - **分层边界**：网络同步由 `GameData` 模块持有，底层 `GameDataCore` 继续保持零网络依赖；
-- **防坏包与高版本击穿**：云端返回字节在接触本地文件系统前必须通过 `ValidateDownloadedBytes`（`HasValidSaveGameHeader` + `DeserializeAndValidateArchive`），若由于网络截断、反序列化失败或段版本不兼容直接报错 `CorruptedData` / `VersionMismatch`，绝不破坏本地磁盘原有良好存档；
-- **单调代次原子落盘**：下载数据调用 `FSaveGameFileIO::IssueSlotSaveGeneration` 签发最新代次写入；若写盘期间该槽位被更新或删除，自动跳过热应用并返回 `Cancelled`，杜绝内存与磁盘脑裂；
-- **零二次读盘热应用**：拉取并落盘成功后若开启 `bAutoApplyToSubsystem`，直接调用 `USaveGameSubsystem::ApplyArchiveToSegments` 应用内存中已校验的归档对象。
+- **防坏包与热应用失败保护本地档**：云端返回字节在接触正式 `.sav` 前先通过 `ValidateDownloadedBytes`（`HasValidSaveGameHeader` + `DeserializeAndValidateArchive`）；当 `bAutoApplyToSubsystem = true` 时，后台先写入独立暂存文件，待主线程 `ApplyArchiveToSegments` 事务性热应用全部通过后再经 `CommitStagedSlotFile` 原子换入正式 `.sav`（任一段加载失败时自动回滚内存并删除暂存文件，本地健康 `.sav` 毫发无损）；
+- **派发期单调代次与协同取消**：下载在请求派发时即调用 `FSaveGameFileIO::IssueSlotSaveGeneration` 签发 `RequestGeneration`，并将 `EffectiveToken` 透传至 `SendStructRequest` 实现立即取消；若在途或写盘期间该槽位被更新的本地保存或删槽超越，自动清理暂存并跳过热应用返回 `Cancelled`，杜绝内存与磁盘脑裂；
+- **零二次读盘热应用**：拉取校验通过后直接复用内存中已反序列化的 `UGameSaveArchive` 热应用至已注册段，无需落盘后二次读盘。

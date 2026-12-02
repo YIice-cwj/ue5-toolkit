@@ -53,12 +53,25 @@ public:
     [[nodiscard]] TGameStatusResult<void> ValidateArchiveCompatibility(const UGameSaveArchive& Archive) const;
 
     /**
-     * @brief 校验版本并向各已注册段反序列化分发归档数据（未知段自动保留）
+     * @brief 校验版本并向各已注册段事务性反序列化分发归档数据（任一段加载失败时自动回滚已应用段，未知段自动保留）
      * @param SlotName 存档槽位名称
      * @param Archive 待读取的归档对象引用
-     * @return 全部已注册段反序列化成功返回 Success，版本不兼容或损坏返回 Failure
+     * @return 全部已注册段反序列化成功返回 Success，版本不兼容或损坏返回 Failure 并保持业务内存段一致
      */
     [[nodiscard]] TGameStatusResult<void> ApplyArchive(const FString& SlotName, const UGameSaveArchive& Archive);
+
+    /**
+     * @brief 事务性应用归档并紧接执行外部提交钩子（提交失败时同步回滚全部业务内存段且不改写未知保留段）
+     * @param SlotName 存档槽位名称
+     * @param Archive 待读取的归档对象引用
+     * @param PostApplyCommit 全部段反序列化成功后、更新保留段前执行的提交钩子（返回 Failure 将触发全量内存回滚）
+     * @return 段应用与提交均成功返回 Success，否则回滚内存并返回对应 Failure
+     */
+    [[nodiscard]] TGameStatusResult<void> ApplyArchiveWithCommit(
+        const FString& SlotName,
+        const UGameSaveArchive& Archive,
+        TFunctionRef<TGameStatusResult<void>()> PostApplyCommit
+    );
 
     /**
      * @brief 移除并清理指定槽位缓存的未知保留段数据

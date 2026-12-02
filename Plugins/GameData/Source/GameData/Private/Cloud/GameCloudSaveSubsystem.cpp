@@ -12,6 +12,7 @@
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "HAL/FileManager.h"
 #include "Kismet/GameplayStatics.h"
 #include "Logging/GameLogCategories.h"
 #include "Message/GameNetworkMessageTypes.h"
@@ -91,6 +92,7 @@ EGameCloudSaveResult MapArchiveValidationError(int32 DataErrorCode) {
 void UGameCloudSaveSubsystem::Initialize(FSubsystemCollectionBase& Collection) {
     Super::Initialize(Collection);
     PendingDownloadArchives.Empty();
+    LatestDownloadSequenceBySlot.Empty();
     NextPendingDownloadId = 0;
     LifetimeCancelSource = FCancellationTokenSource();
 }
@@ -101,6 +103,7 @@ void UGameCloudSaveSubsystem::Initialize(FSubsystemCollectionBase& Collection) {
 void UGameCloudSaveSubsystem::Deinitialize() {
     LifetimeCancelSource.Cancel();
     PendingDownloadArchives.Empty();
+    LatestDownloadSequenceBySlot.Empty();
     Super::Deinitialize();
 }
 
@@ -214,9 +217,9 @@ void UGameCloudSaveSubsystem::UploadSlotAsync(
 }
 
 /**
- * @brief 异步从云端拉取指定槽位存档、先内存反序列化与版本校验，通过后再原子写入本地磁盘并可选热应用
+ * @brief 异步从云端拉取指定槽位存档，先内存反序列化与版本校验，自动热应用模式下采用暂存写盘 -> 事务热应用 -> 原子提交替换 .sav（提交失败自动回滚内存）
  * @param SlotName 目标存档槽位名称
- * @param bAutoApplyToSubsystem 是否在落盘成功后直接热应用已校验归档至当前已注册段（零二次读盘）
+ * @param bAutoApplyToSubsystem 是否热应用已校验归档至当前已注册段（为 true 时仅在热应用与磁盘提交均成功后才替换正式档与生效内存）
  * @param TimeoutSeconds 请求超时秒数
  * @param Callback 操作完成回调闭包
  * @param CancellationToken 可选外部协同取消令牌
@@ -252,7 +255,9 @@ void UGameCloudSaveSubsystem::DownloadSlotAsync(
     FGameCloudSaveDownloadReq Req;
     Req.SlotName = SlotName;
 
-    const uint64 RequestGeneration = FSaveGameFileIO::IssueSlotSaveGeneration(SlotName);
+    const uint64 DownloadSequence = ++NextPendingDownloadId;
+    LatestDownloadSequenceBySlot.Add(SlotName, DownloadSequence);
+    const uint64 ObservedSlotWatermark = FSaveGameFileIO::GetCurrentSlotSaveGeneration(SlotName);
 
     TWeakObjectPtr<UGameCloudSaveSubsystem> WeakThis(this);
     NetService->SendStructRequest<FGameCloudSaveDownloadReq, FGameCloudSaveDownloadRsp>(
@@ -260,7 +265,7 @@ void UGameCloudSaveSubsystem::DownloadSlotAsync(
         NET_MSG_CLOUD_SAVE_DOWNLOAD_RSP,
         Req,
         TimeoutSeconds,
-        [WeakThis, SlotName, RequestGeneration, bAutoApplyToSubsystem, EffectiveToken, LinkedSource = MoveTemp(LinkedSource), Callback = MoveTemp(Callback)](
+        [WeakThis, SlotName, DownloadSequence, ObservedSlotWatermark, bAutoApplyToSubsystem, EffectiveToken, LinkedSource = MoveTemp(LinkedSource), Callback = MoveTemp(Callback)](
             ENetRequestResult NetResult,
             const FGameCloudSaveDownloadRsp* ResponsePtr
         ) mutable {
@@ -278,7 +283,8 @@ void UGameCloudSaveSubsystem::DownloadSlotAsync(
             }
             Self->HandleDownloadResponse(
                 SlotName,
-                RequestGeneration,
+                DownloadSequence,
+                ObservedSlotWatermark,
                 bAutoApplyToSubsystem,
                 NetResult,
                 ResponsePtr,
@@ -286,7 +292,8 @@ void UGameCloudSaveSubsystem::DownloadSlotAsync(
                 EffectiveToken,
                 MoveTemp(LinkedSource)
             );
-        }
+        },
+        EffectiveToken
     );
 }
 
@@ -386,7 +393,8 @@ void UGameCloudSaveSubsystem::QueryCloudSlotMetadataAsync(
             if (Callback) {
                 Callback(Result, *ResponsePtr);
             }
-        }
+        },
+        EffectiveToken
     );
 }
 
@@ -596,15 +604,17 @@ void UGameCloudSaveSubsystem::DispatchUploadRequest(
             } else if (Callback) {
                 Callback(FinalResult, FinalRsp);
             }
-        }
+        },
+        EffectiveToken
     );
 }
 
 /**
- * @brief 在主线程处理云端下载响应，先内存反序列化校验，通过后再派发后台原子落盘
+ * @brief 在主线程处理云端下载响应，先判水位与下载序号是否已过期，再内存反序列化校验并派发后台暂存/落盘
  * @param SlotName 槽位名称
- * @param RequestGeneration 请求派发时签发的槽位写入代次
- * @param bAutoApplyToSubsystem 是否落盘后热应用至本地已注册段
+ * @param DownloadSequence 本次下载请求的子系统内唯一递增序号
+ * @param ObservedSlotWatermark 请求派发时只读捕获的槽位代次水位
+ * @param bAutoApplyToSubsystem 是否热应用至本地已注册段
  * @param NetResult 底层网络请求结果
  * @param ResponsePtr 响应结构体指针
  * @param Callback 完成回调
@@ -613,7 +623,8 @@ void UGameCloudSaveSubsystem::DispatchUploadRequest(
  */
 void UGameCloudSaveSubsystem::HandleDownloadResponse(
     const FString& SlotName,
-    uint64 RequestGeneration,
+    uint64 DownloadSequence,
+    uint64 ObservedSlotWatermark,
     bool bAutoApplyToSubsystem,
     ENetRequestResult NetResult,
     const FGameCloudSaveDownloadRsp* ResponsePtr,
@@ -627,7 +638,7 @@ void UGameCloudSaveSubsystem::HandleDownloadResponse(
         return;
     }
 
-    if (FSaveGameFileIO::IsSlotSaveGenerationSuperseded(SlotName, RequestGeneration)) {
+    if (IsDownloadRequestSuperseded(SlotName, DownloadSequence, ObservedSlotWatermark)) {
         GAME_LOG(Log, TEXT("【云存档】下载响应已过期（请求在途期间发生了更新保存/下载），本地存档未触碰: 槽位=%s"), *SlotName);
         NotifyDownloadFailure(
             SlotName,
@@ -683,25 +694,46 @@ void UGameCloudSaveSubsystem::HandleDownloadResponse(
         return;
     }
 
-    const uint64 SaveGeneration = RequestGeneration;
-    const uint64 PendingDownloadId = ++NextPendingDownloadId;
     if (bAutoApplyToSubsystem && ValidatedArchivePtr != nullptr) {
-        PendingDownloadArchives.Add(PendingDownloadId, ValidatedArchivePtr);
+        PendingDownloadArchives.Add(DownloadSequence, ValidatedArchivePtr);
     }
 
     TWeakObjectPtr<UGameCloudSaveSubsystem> WeakThis(this);
     FGameThreadTaskRunner::Run(
         FCancellationToken::None(),
-        [WeakThis, SlotName, PendingDownloadId, SaveGeneration, bAutoApplyToSubsystem, EffectiveToken, LinkedSource = MoveTemp(LinkedSource), FinalRsp = MoveTemp(FinalRsp), Callback = MoveTemp(Callback)]() mutable {
+        [WeakThis, SlotName, DownloadSequence, ObservedSlotWatermark, bAutoApplyToSubsystem, EffectiveToken, LinkedSource = MoveTemp(LinkedSource), FinalRsp = MoveTemp(FinalRsp), Callback = MoveTemp(Callback)]() mutable {
             bool bSkippedStale = false;
+            FString StagedFilePath;
             TGameStatusResult<void> WriteResult = TGameStatusResult<void>::Success();
             if (!EffectiveToken.IsCancellationRequested()) {
-                WriteResult = FSaveGameFileIO::WriteSlotBytes(SlotName, FinalRsp.SaveBytes, SaveGeneration, &bSkippedStale);
+                TGameStatusResult<FString> StagedResult = FSaveGameFileIO::WriteStagedSlotBytes(
+                    SlotName,
+                    FinalRsp.SaveBytes,
+                    ObservedSlotWatermark,
+                    &bSkippedStale
+                );
+                if (StagedResult.IsFailure()) {
+                    WriteResult = TGameStatusResult<void>::Failure(StagedResult.GetError());
+                } else {
+                    StagedFilePath = StagedResult.ExtractValue();
+                    if (!bAutoApplyToSubsystem && !bSkippedStale) {
+                        WriteResult = FSaveGameFileIO::CommitStagedSlotFile(
+                            SlotName,
+                            StagedFilePath,
+                            ObservedSlotWatermark,
+                            &bSkippedStale
+                        );
+                        StagedFilePath.Reset();
+                    }
+                }
             }
             FGameThreadTaskRunner::RunOnGameThread(
-                [WeakThis, SlotName, PendingDownloadId, SaveGeneration, bAutoApplyToSubsystem, WriteResult = MoveTemp(WriteResult), bSkippedStale, EffectiveToken, LinkedSource = MoveTemp(LinkedSource), FinalRsp = MoveTemp(FinalRsp), Callback = MoveTemp(Callback)]() mutable {
+                [WeakThis, SlotName, DownloadSequence, ObservedSlotWatermark, bAutoApplyToSubsystem, WriteResult = MoveTemp(WriteResult), StagedFilePath = MoveTemp(StagedFilePath), bSkippedStale, EffectiveToken, LinkedSource = MoveTemp(LinkedSource), FinalRsp = MoveTemp(FinalRsp), Callback = MoveTemp(Callback)]() mutable {
                     UGameCloudSaveSubsystem* Self = WeakThis.Get();
                     if (Self == nullptr) {
+                        if (!StagedFilePath.IsEmpty()) {
+                            IFileManager::Get().Delete(*StagedFilePath, false, true);
+                        }
                         if (Callback) {
                             FinalRsp.bSuccess = false;
                             FinalRsp.ErrorCode = CloudErrCancelled;
@@ -712,10 +744,11 @@ void UGameCloudSaveSubsystem::HandleDownloadResponse(
                     }
                     Self->CompleteDownloadAfterDiskWrite(
                         SlotName,
-                        PendingDownloadId,
-                        SaveGeneration,
+                        DownloadSequence,
+                        ObservedSlotWatermark,
                         bAutoApplyToSubsystem,
                         WriteResult,
+                        MoveTemp(StagedFilePath),
                         bSkippedStale,
                         MoveTemp(FinalRsp),
                         Callback,
@@ -728,12 +761,13 @@ void UGameCloudSaveSubsystem::HandleDownloadResponse(
 }
 
 /**
- * @brief 在主线程结算下载后台原子落盘结果并可选热应用已校验的内存归档
+ * @brief 在主线程结算下载后台暂存/落盘结果；自动热应用模式下在事务回滚保护内先热应用再原子换入正式 .sav
  * @param SlotName 槽位名称
- * @param PendingDownloadId 子系统级全局唯一的下载请求序号（索引 PendingDownloadArchives 防止跨槽位碰撞）
- * @param SaveGeneration 本次落盘签发的槽位级代次序号
- * @param bAutoApplyToSubsystem 是否热应用至已注册段
- * @param WriteResult 后台落盘状态
+ * @param DownloadSequence 本次下载请求的子系统内唯一递增序号
+ * @param ObservedSlotWatermark 请求派发时只读捕获的槽位代次水位
+ * @param bAutoApplyToSubsystem 是否热应用至已注册段（为 true 时先热应用成功再原子提交暂存文件，失败回滚内存）
+ * @param WriteResult 后台暂存写入或落盘状态
+ * @param StagedFilePath bAutoApplyToSubsystem 为 true 时对应的暂存文件绝对路径
  * @param bSkippedStale 是否因被更新写入/删槽超越而跳过了物理落盘
  * @param FinalRsp 下载响应副本
  * @param Callback 完成回调
@@ -741,26 +775,36 @@ void UGameCloudSaveSubsystem::HandleDownloadResponse(
  */
 void UGameCloudSaveSubsystem::CompleteDownloadAfterDiskWrite(
     const FString& SlotName,
-    uint64 PendingDownloadId,
-    uint64 SaveGeneration,
+    uint64 DownloadSequence,
+    uint64 ObservedSlotWatermark,
     bool bAutoApplyToSubsystem,
     const TGameStatusResult<void>& WriteResult,
+    FString StagedFilePath,
     bool bSkippedStale,
     FGameCloudSaveDownloadRsp FinalRsp,
     const FOnCloudDownloadCompleted& Callback,
     const FCancellationToken& EffectiveToken
 ) {
+    auto CleanupStagedFile = [&StagedFilePath]() {
+        if (!StagedFilePath.IsEmpty()) {
+            IFileManager::Get().Delete(*StagedFilePath, false, true);
+            StagedFilePath.Reset();
+        }
+    };
+
     TObjectPtr<UGameSaveArchive> ValidatedArchive = nullptr;
-    PendingDownloadArchives.RemoveAndCopyValue(PendingDownloadId, ValidatedArchive);
+    PendingDownloadArchives.RemoveAndCopyValue(DownloadSequence, ValidatedArchive);
 
     if (EffectiveToken.IsCancellationRequested()) {
+        CleanupStagedFile();
         FinalRsp.bSuccess = false;
         FinalRsp.ErrorCode = CloudErrCancelled;
         FinalRsp.ErrorMessage = TEXT("DownloadCancelled");
         NotifyDownloadComplete(SlotName, EGameCloudSaveResult::Cancelled, FinalRsp, Callback);
         return;
     }
-    if (bSkippedStale || FSaveGameFileIO::IsSlotSaveGenerationSuperseded(SlotName, SaveGeneration)) {
+    if (bSkippedStale || IsDownloadRequestSuperseded(SlotName, DownloadSequence, ObservedSlotWatermark)) {
+        CleanupStagedFile();
         FinalRsp.bSuccess = false;
         FinalRsp.ErrorCode = CloudErrSuperseded;
         FinalRsp.ErrorMessage = TEXT("DownloadSupersededByNewerLocalSave");
@@ -769,6 +813,7 @@ void UGameCloudSaveSubsystem::CompleteDownloadAfterDiskWrite(
         return;
     }
     if (WriteResult.IsFailure()) {
+        CleanupStagedFile();
         FinalRsp.bSuccess = false;
         FinalRsp.ErrorCode = CloudErrDiskWriteFailed;
         FinalRsp.ErrorMessage = WriteResult.GetError().Message;
@@ -780,21 +825,66 @@ void UGameCloudSaveSubsystem::CompleteDownloadAfterDiskWrite(
     if (bAutoApplyToSubsystem) {
         USaveGameSubsystem* SaveSubsystem = USaveGameSubsystem::GetPtr(this);
         if (SaveSubsystem == nullptr || ValidatedArchive == nullptr) {
+            CleanupStagedFile();
             FinalRsp.bSuccess = false;
             FinalRsp.ErrorCode = CloudErrDiskWriteFailed;
             FinalRsp.ErrorMessage = TEXT("SaveSubsystemUnavailable");
             NotifyDownloadComplete(SlotName, EGameCloudSaveResult::IoError, FinalRsp, Callback);
             return;
         }
-        const TGameStatusResult<void> ApplyResult = SaveSubsystem->ApplyArchiveToSegments(SlotName, *ValidatedArchive);
-        if (ApplyResult.IsFailure()) {
+
+        bool bCommitSkippedStale = false;
+        bool bCommitIoFailed = false;
+        const TGameStatusResult<void> ApplyAndCommitResult = SaveSubsystem->ApplyArchiveToSegmentsWithCommit(
+            SlotName,
+            *ValidatedArchive,
+            [&SlotName, &StagedFilePath, ObservedSlotWatermark, &bCommitSkippedStale, &bCommitIoFailed]() {
+                const TGameStatusResult<void> CommitResult = FSaveGameFileIO::CommitStagedSlotFile(
+                    SlotName,
+                    StagedFilePath,
+                    ObservedSlotWatermark,
+                    &bCommitSkippedStale
+                );
+                StagedFilePath.Reset();
+                if (bCommitSkippedStale) {
+                    return TGameStatusResult<void>::Failure(
+                        Game::ModuleId::Data,
+                        Game::DataErrorCodes::CommitTempFileFailed,
+                        TEXT("DownloadSupersededByNewerLocalSave")
+                    );
+                }
+                if (CommitResult.IsFailure()) {
+                    bCommitIoFailed = true;
+                    return CommitResult;
+                }
+                return TGameStatusResult<void>::Success();
+            }
+        );
+
+        if (ApplyAndCommitResult.IsFailure()) {
+            CleanupStagedFile();
             FinalRsp.bSuccess = false;
-            const EGameCloudSaveResult MappedResult = MapArchiveValidationError(ApplyResult.GetError().ErrorCode);
+            if (bCommitSkippedStale) {
+                FinalRsp.ErrorCode = CloudErrSuperseded;
+                FinalRsp.ErrorMessage = TEXT("DownloadSupersededByNewerLocalSave");
+                GAME_LOG(Log, TEXT("【云存档】云端暂存提交时检测到更新写入/删槽，已回滚内存并取消下载: 槽位=%s"), *SlotName);
+                NotifyDownloadComplete(SlotName, EGameCloudSaveResult::Cancelled, FinalRsp, Callback);
+                return;
+            }
+            if (bCommitIoFailed) {
+                FinalRsp.ErrorCode = CloudErrDiskWriteFailed;
+                FinalRsp.ErrorMessage = ApplyAndCommitResult.GetError().Message;
+                GAME_LOG(Error, TEXT("【云存档】云端暂存提交正式档失败，已回滚内存并保留原正式档: 槽位=%s, 原因=%s"),
+                    *SlotName, *FinalRsp.ErrorMessage);
+                NotifyDownloadComplete(SlotName, EGameCloudSaveResult::IoError, FinalRsp, Callback);
+                return;
+            }
+            const EGameCloudSaveResult MappedResult = MapArchiveValidationError(ApplyAndCommitResult.GetError().ErrorCode);
             FinalRsp.ErrorCode = (MappedResult == EGameCloudSaveResult::VersionMismatch)
                 ? CloudErrVersionMismatch
                 : CloudErrCorruptedPayload;
-            FinalRsp.ErrorMessage = ApplyResult.GetError().Message;
-            GAME_LOG(Error, TEXT("【云存档】云端存档热应用失败: 槽位=%s, 原因=%s"), *SlotName, *FinalRsp.ErrorMessage);
+            FinalRsp.ErrorMessage = ApplyAndCommitResult.GetError().Message;
+            GAME_LOG(Error, TEXT("【云存档】云端存档热应用失败，已回滚并保护本地存档: 槽位=%s, 原因=%s"), *SlotName, *FinalRsp.ErrorMessage);
             NotifyDownloadComplete(SlotName, MappedResult, FinalRsp, Callback);
             return;
         }
@@ -803,6 +893,26 @@ void UGameCloudSaveSubsystem::CompleteDownloadAfterDiskWrite(
     GAME_LOG(Log, TEXT("【云存档】云端存档下载落盘成功: 槽位=%s, 字节数=%d, 自动热应用=%s"),
         *SlotName, FinalRsp.SaveBytes.Num(), bAutoApplyToSubsystem ? TEXT("True") : TEXT("False"));
     NotifyDownloadComplete(SlotName, EGameCloudSaveResult::Success, FinalRsp, Callback);
+}
+
+/**
+ * @brief 检查指定下载请求是否已被同槽位更新的下载请求或本地写入/删槽水位超越
+ * @param SlotName 槽位名称
+ * @param DownloadSequence 下载请求递增序号
+ * @param ObservedSlotWatermark 请求发起时捕获的槽位水位
+ * @return 已过期返回 true
+ */
+bool UGameCloudSaveSubsystem::IsDownloadRequestSuperseded(
+    const FString& SlotName,
+    uint64 DownloadSequence,
+    uint64 ObservedSlotWatermark
+) const {
+    if (const uint64* LatestSeq = LatestDownloadSequenceBySlot.Find(SlotName)) {
+        if (*LatestSeq > DownloadSequence) {
+            return true;
+        }
+    }
+    return FSaveGameFileIO::HasSlotSaveGenerationAdvanced(SlotName, ObservedSlotWatermark);
 }
 
 /**

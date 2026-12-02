@@ -132,10 +132,10 @@ FOnAsyncLoadComplete OnLoadComplete;
 | `SaveGameToSlotAsync` | `SlotName` | `bool` | 主线程捕获段字节，后台写盘；完成后广播 `OnSaveComplete` |
 | `LoadGameFromSlot` | `SlotName` | `TGameStatusResult<void>` | 同步读取、校验并逐段应用；损坏或版本不兼容返回具体错误码 |
 | `LoadGameFromSlotAsync` | `SlotName` | `bool` | 后台读盘，回主线程反序列化并逐段应用；同槽位仅最新请求可应用 |
-| `DeserializeAndValidateArchive` | `SlotName`、`Bytes` | `TGameStatusResult<UGameSaveArchive*>` | 纯内存反序列化与版本预检，零磁盘 I/O、零业务状态修改 |
-| `ApplyArchiveToSegments` | `SlotName`、`Archive` | `TGameStatusResult<void>` | 应用已校验内存归档，消除落盘后的二次读盘 |
+| `DeserializeAndValidateArchive` | `SlotName`、`Bytes` | `TGameStatusResult<UGameSaveArchive*>` | 纯内存反序列化与版本预检，零磁盘 I/O；返回未 Root 的 Transient 指针，须同帧消费或转存强引用 |
+| `ApplyArchiveToSegments` | `SlotName`、`Archive` | `TGameStatusResult<void>` | 事务性应用已校验内存归档（失败回滚内存段），消除落盘后的二次读盘 |
 | `SaveObjectToSlot` | `SlotName`、`SaveGameObject` | `TGameStatusResult<void>` | 任意 `USaveGame` 对象的存取逃生口，不走段注册 |
-| `LoadObjectFromSlot` | `SlotName`、`SaveGameClassToLoad` | `TGameStatusResult<USaveGame*>` | 类型不匹配返回 `SaveTypeMismatch` |
+| `LoadObjectFromSlot` | `SlotName`、`SaveGameClassToLoad` | `TGameStatusResult<USaveGame*>` | 类型不匹配返回 `SaveTypeMismatch`；返回未 Root 的 Transient 指针，须同帧消费或转存强引用 |
 | `DoesSaveSlotExist` | `SlotName` | `bool` | 正式 `.sav` 或任意 `.sav.tmp` 物理文件存在即 `true`，不校验内容 |
 | `DeleteSaveSlot` | `SlotName` | `TGameStatusResult<void>` | 同锁内推进代次高水位并删除正式与临时文件 |
 

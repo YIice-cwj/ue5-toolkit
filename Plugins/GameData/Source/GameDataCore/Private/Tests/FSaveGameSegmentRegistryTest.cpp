@@ -201,6 +201,61 @@ bool FSaveGameSegmentRegistryTest::RunTest([[maybe_unused]] const FString& Param
     Registry.Reset();
     TestFalse(TEXT("Reset 后已注册段清空"), Registry.HasSegment(SegmentName));
 
+    int32 EconomyGold = 100;
+    int32 InventoryCount = 5;
+    bool bFailInventoryLoad = false;
+
+    FGameSaveSegment EconomySeg;
+    EconomySeg.SegmentName = FName(TEXT("TxEconomy"));
+    EconomySeg.SegmentVersion = 1;
+    EconomySeg.Save = [&EconomyGold](FArchive& Ar) {
+        Ar << EconomyGold;
+    };
+    EconomySeg.Load = [&EconomyGold](FArchive& Ar, int32) {
+        Ar << EconomyGold;
+        return !Ar.IsError();
+    };
+
+    FGameSaveSegment InventorySeg;
+    InventorySeg.SegmentName = FName(TEXT("TxInventory"));
+    InventorySeg.SegmentVersion = 1;
+    InventorySeg.Save = [&InventoryCount](FArchive& Ar) {
+        Ar << InventoryCount;
+    };
+    InventorySeg.Load = [&InventoryCount, &bFailInventoryLoad](FArchive& Ar, int32) {
+        int32 ParsedCount = 0;
+        Ar << ParsedCount;
+        if (Ar.IsError() || bFailInventoryLoad) {
+            return false;
+        }
+        InventoryCount = ParsedCount;
+        return true;
+    };
+
+    TestTrue(TEXT("注册事务测试段 Economy 成功"), Registry.RegisterSegment(EconomySeg).IsSuccess());
+    TestTrue(TEXT("注册事务测试段 Inventory 成功"), Registry.RegisterSegment(InventorySeg).IsSuccess());
+
+    UGameSaveArchive* IncomingArchive = NewObject<UGameSaveArchive>();
+    EconomyGold = 9999;
+    InventoryCount = 88;
+    TestTrue(TEXT("构建待应用的新归档成功"), Registry.BuildArchive(SlotName, *IncomingArchive).IsSuccess());
+
+    EconomyGold = 100;
+    InventoryCount = 5;
+    bFailInventoryLoad = true;
+    AddExpectedErrorPlain(TEXT("存档段加载失败"), EAutomationExpectedErrorFlags::Contains, 1);
+    const auto RollbackRes = Registry.ApplyArchive(SlotName, *IncomingArchive);
+    if (TestTrue(TEXT("靠后段 Load 失败时 ApplyArchive 返回 Failure"), RollbackRes.IsFailure())) {
+        TestEqual(TEXT("靠后段失败错误码为 SegmentLoadFailed"), RollbackRes.GetError().ErrorCode, Game::DataErrorCodes::SegmentLoadFailed);
+    }
+    TestEqual(TEXT("失败后前序已应用段 Economy 必须完整回滚为原值 100"), EconomyGold, 100);
+    TestEqual(TEXT("失败段 Inventory 保持原值 5"), InventoryCount, 5);
+
+    bFailInventoryLoad = false;
+    TestTrue(TEXT("取消故障注入后重放 ApplyArchive 成功"), Registry.ApplyArchive(SlotName, *IncomingArchive).IsSuccess());
+    TestEqual(TEXT("重放成功后 Economy 更新为 9999"), EconomyGold, 9999);
+    TestEqual(TEXT("重放成功后 Inventory 更新为 88"), InventoryCount, 88);
+
     return true;
 }
 

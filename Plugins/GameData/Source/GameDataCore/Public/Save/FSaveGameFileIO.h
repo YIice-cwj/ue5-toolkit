@@ -47,9 +47,9 @@ public:
     [[nodiscard]] static bool DoesSaveSlotExist(const FString& SlotName);
 
     /**
-     * @brief 原子失效在途写入代次并删除指定槽位的正式文件与临时文件（同锁内防止写穿与 ABA 复活）
+     * @brief 原子失效在途写入代次并删除指定槽位的正式文件、临时文件与残留暂存文件（同锁内防止写穿与 ABA 复活）
      * @param SlotName 存档槽位名称
-     * @return 成功删除返回 Success，未找到对应文件或删除失败返回含 Game::DataErrorCodes 的 Failure
+     * @return 成功删除正式或临时存档返回 Success，未找到正式/临时文件或删除失败返回含 Game::DataErrorCodes 的 Failure
      */
     [[nodiscard]] static TGameStatusResult<void> DeleteSaveSlot(const FString& SlotName);
 
@@ -59,6 +59,21 @@ public:
      * @return 成功返回二进制字节数组，对象无效或序列化异常返回含 Game::DataErrorCodes 的 Failure
      */
     [[nodiscard]] static TGameStatusResult<TArray<uint8>> SerializeObject(USaveGame* SaveGameObject);
+
+    /**
+     * @brief 只读观测指定槽位当前的最高代次水位（Max(Issued, Committed)，不递增也不影响在途本地写盘）
+     * @param SlotName 存档槽位名称
+     * @return 当前最高代次水位（未写过时为 0）
+     */
+    [[nodiscard]] static uint64 GetCurrentSlotSaveGeneration(const FString& SlotName);
+
+    /**
+     * @brief 检查槽位代次水位是否已严格高于给定观测基线（支持 0 基线检测首写，传入 MAX_uint64 表示跳过校验）
+     * @param SlotName 存档槽位名称
+     * @param ObservedWatermark 请求发起时通过 GetCurrentSlotSaveGeneration 捕获的水位
+     * @return 已有更新签发、提交或删槽发生返回 true
+     */
+    [[nodiscard]] static bool HasSlotSaveGenerationAdvanced(const FString& SlotName, uint64 ObservedWatermark);
 
     /**
      * @brief 生成并签发槽位递增的写入代次序号（仅锁内存代次表，不阻塞于后台磁盘 I/O）
@@ -85,14 +100,44 @@ public:
      * @brief 按槽位加锁执行原子落盘写入（先写 .tmp 临时文件，再原子替换正式文件；Move 失败保留有效 .tmp 供灾备恢复）
      * @param SlotName 存档槽位名称
      * @param Bytes 待落盘的二进制字节数组
-     * @param SaveGeneration 签发的代次序号（非 0 时校验高水位过期性，过期写安全跳过并返回 Success）
-     * @param bOutSkippedStale 可选输出：因代次落后于已提交高水位而跳过物理写盘时置为 true，实际完成写盘置为 false
+     * @param SaveGeneration 签发的代次序号（非 0 时校验已提交高水位与更新本地签发代次，过期写安全跳过并返回 Success）
+     * @param bOutSkippedStale 可选输出：因代次落后于已提交高水位或已被更新本地签发超越而跳过物理写盘时置为 true，实际完成写盘置为 false
      * @return 成功或过期安全跳过返回 Success，I/O 失败返回含 Game::DataErrorCodes 的 Failure
      */
     [[nodiscard]] static TGameStatusResult<void> WriteSlotBytes(
         const FString& SlotName,
         const TArray<uint8>& Bytes,
         uint64 SaveGeneration = 0,
+        bool* bOutSkippedStale = nullptr
+    );
+
+    /**
+     * @brief 将存档字节流写入进程级唯一独立暂存文件（不触碰正式 .sav 与 .sav.tmp，供云端下载热应用成功后再原子提交）
+     * @param SlotName 存档槽位名称
+     * @param Bytes 待写入的二进制字节数组
+     * @param ObservedWatermark 发起请求时捕获的槽位水位（水位已推进时跳过或立即清理暂存文件；默认 MAX_uint64 跳过校验）
+     * @param bOutSkippedStale 可选输出：因水位已被更新写入/删槽超越而跳过时置为 true
+     * @return 成功返回暂存文件绝对路径（过期跳过时为空串），写盘失败返回含 Game::DataErrorCodes 的 Failure
+     */
+    [[nodiscard]] static TGameStatusResult<FString> WriteStagedSlotBytes(
+        const FString& SlotName,
+        const TArray<uint8>& Bytes,
+        uint64 ObservedWatermark = MAX_uint64,
+        bool* bOutSkippedStale = nullptr
+    );
+
+    /**
+     * @brief 按槽位加锁校验水位并将已准备好的暂存文件原子换入正式 .sav，同时推进已提交高水位（过期或失败时自动清理暂存文件）
+     * @param SlotName 存档槽位名称
+     * @param StagingPath 由 WriteStagedSlotBytes 生成的暂存文件绝对路径
+     * @param ObservedWatermark 发起请求时捕获的槽位水位（默认 MAX_uint64 跳过校验）
+     * @param bOutSkippedStale 可选输出：因水位已被超越而跳过提交时置为 true
+     * @return 成功或过期跳过返回 Success，原子移动失败返回含 Game::DataErrorCodes 的 Failure
+     */
+    [[nodiscard]] static TGameStatusResult<void> CommitStagedSlotFile(
+        const FString& SlotName,
+        const FString& StagingPath,
+        uint64 ObservedWatermark = MAX_uint64,
         bool* bOutSkippedStale = nullptr
     );
 

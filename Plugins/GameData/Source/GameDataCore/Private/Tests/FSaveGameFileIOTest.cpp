@@ -110,6 +110,17 @@ bool FSaveGameFileIOTest::RunTest([[maybe_unused]] const FString& Parameters) {
     const auto AfterStaleWrite = FSaveGameFileIO::ReadSlotBytes(TestSlot);
     TestTrue(TEXT("旧代次写穿拦截后磁盘仍保留 Gen2 内容"), AfterStaleWrite.IsSuccess() && AfterStaleWrite.GetValue() == BytesV2);
 
+    const uint64 IssuedEarly = FSaveGameFileIO::IssueSlotSaveGeneration(TestSlot);
+    const uint64 IssuedLater = FSaveGameFileIO::IssueSlotSaveGeneration(TestSlot);
+    bool bSkippedBeforeLaterCommit = false;
+    TestTrue(TEXT("更新签发代次尚未落盘时旧代次写应提前跳过"),
+        FSaveGameFileIO::WriteSlotBytes(TestSlot, BytesV1, IssuedEarly, &bSkippedBeforeLaterCommit).IsSuccess());
+    TestTrue(TEXT("被更新签发代次超越时 bOutSkippedStale 应为 true"), bSkippedBeforeLaterCommit);
+    bool bSkippedLaterWrite = true;
+    TestTrue(TEXT("最新签发代次可正常落盘"),
+        FSaveGameFileIO::WriteSlotBytes(TestSlot, BytesV2, IssuedLater, &bSkippedLaterWrite).IsSuccess());
+    TestFalse(TEXT("最新签发代次不应被跳过"), bSkippedLaterWrite);
+
     const uint64 GenBeforeInvalidate = FSaveGameFileIO::IssueSlotSaveGeneration(TestSlot);
     FSaveGameFileIO::InvalidateSlotSaveGeneration(TestSlot);
     bool bSkippedAfterInvalidate = false;

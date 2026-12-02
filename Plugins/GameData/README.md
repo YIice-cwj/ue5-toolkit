@@ -52,7 +52,7 @@ if (const TSharedPtr<const FItemRow> Item = FItemQuery::FindByKey(Snapshot, FNam
 - `Tools/Excel` 以暂存树 + 原子换入生成 RowStruct、容器、快照、Query / Interface / Service 与 `UStaticDataSubsystem`，任一表失败整体回滚。
 - 冷启动同步加载 `.bin`，magic / 版本 / CRC 不符时整体回落 JSON；运行期热重载走后台预热后原子发布。
 - `F{Stem}Query::FindByKey` 返回持有快照所有权的行共享指针，调用方不长期持有 `Snapshot` 也可安全使用。
-- `TStaticDataSnapshotStore<TSnapshot>` 用 `FRWLock` 发布、无锁读取，并用防重入闸门隔开同批热更。
+- `TStaticDataSnapshotStore<TSnapshot>` 用 `FRWLock` 并发读（`Acquire` 持 `FReadScopeLock`）/ 写锁发布、原子无锁 `GetVersion()`，并用防重入闸门隔开同批热更。
 
 ### 通用分段存档
 

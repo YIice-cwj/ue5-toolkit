@@ -7,7 +7,7 @@
 
 - 每个业务域一个容器（`FItemStaticData` 等）加一个聚合缓存（`FStaticDataCache`），整体挂在不可变快照 `FStaticDataSnapshot` 上。
 - 冷启动默认同步：优先 `.bin`，magic / 版本 / CRC 任一不符或表缺失时整体回落 JSON 通道。
-- 热重载恒走后台异步预热，在线快照零触碰；成功后版本号自增并广播。
+- 热重载在主线程同步解析 JSON 暂存后，恒走后台异步预热复合缓存并回主线程原子发布，在线快照零触碰；成功后版本号自增并广播。
 - 查询固定两步：先 `GetSnapshot()`，再交给 `F{Stem}Query` / `F{Domain}StaticDataInterface`。
 - `Deinitialize` 取消在途预热回调并释放重载门闩。
 

@@ -238,10 +238,11 @@ private:
     );
 
     /**
-     * @brief 在主线程处理云端下载响应，先判请求代次是否已过期，再内存反序列化校验并派发后台原子落盘
+     * @brief 在主线程处理云端下载响应，先判水位与下载序号是否已过期，再内存反序列化校验并派发后台暂存/落盘
      * @param SlotName 槽位名称
-     * @param RequestGeneration 请求派发时签发的槽位写入代次（用于识别在途期间更新的本地保存/下载）
-     * @param bAutoApplyToSubsystem 是否落盘后热应用至本地已注册段
+     * @param DownloadSequence 本次下载请求的子系统内唯一递增序号
+     * @param ObservedSlotWatermark 请求派发时只读捕获的槽位代次水位（不提前作废在途本地写盘）
+     * @param bAutoApplyToSubsystem 是否热应用至本地已注册段（为 true 时先写暂存、主线程热应用并通过事务提交换入正式 .sav）
      * @param NetResult 底层网络请求结果
      * @param ResponsePtr 响应结构体指针
      * @param Callback 完成回调
@@ -250,7 +251,8 @@ private:
      */
     void HandleDownloadResponse(
         const FString& SlotName,
-        uint64 RequestGeneration,
+        uint64 DownloadSequence,
+        uint64 ObservedSlotWatermark,
         bool bAutoApplyToSubsystem,
         ENetRequestResult NetResult,
         const FGameCloudSaveDownloadRsp* ResponsePtr,
@@ -260,12 +262,13 @@ private:
     );
 
     /**
-     * @brief 在主线程结算下载后台原子落盘结果并可选热应用已校验的内存归档
+     * @brief 在主线程结算下载后台暂存/落盘结果；自动热应用模式下在事务回滚保护内先热应用再原子换入正式 .sav
      * @param SlotName 槽位名称
-     * @param PendingDownloadId 子系统级全局唯一的下载请求序号（索引 PendingDownloadArchives 防止跨槽位碰撞）
-     * @param SaveGeneration 请求派发时签发的槽位级代次序号
-     * @param bAutoApplyToSubsystem 是否热应用至已注册段
-     * @param WriteResult 后台落盘状态
+     * @param DownloadSequence 本次下载请求的子系统内唯一递增序号（索引 PendingDownloadArchives 并防旧下载覆盖新下载）
+     * @param ObservedSlotWatermark 请求派发时只读捕获的槽位代次水位
+     * @param bAutoApplyToSubsystem 是否热应用至已注册段（为 true 时先热应用成功再提交 StagedFilePath，提交失败回滚内存）
+     * @param WriteResult 后台暂存写入或落盘状态
+     * @param StagedFilePath bAutoApplyToSubsystem 为 true 时对应的暂存文件绝对路径
      * @param bSkippedStale 是否因被更新写入/删槽超越而跳过了物理落盘
      * @param FinalRsp 下载响应副本
      * @param Callback 完成回调
@@ -273,15 +276,29 @@ private:
      */
     void CompleteDownloadAfterDiskWrite(
         const FString& SlotName,
-        uint64 PendingDownloadId,
-        uint64 SaveGeneration,
+        uint64 DownloadSequence,
+        uint64 ObservedSlotWatermark,
         bool bAutoApplyToSubsystem,
         const TGameStatusResult<void>& WriteResult,
+        FString StagedFilePath,
         bool bSkippedStale,
         FGameCloudSaveDownloadRsp FinalRsp,
         const FOnCloudDownloadCompleted& Callback,
         const FCancellationToken& EffectiveToken
     );
+
+    /**
+     * @brief 检查指定下载请求是否已被同槽位更新的下载请求或本地写入/删槽水位超越
+     * @param SlotName 槽位名称
+     * @param DownloadSequence 下载请求递增序号
+     * @param ObservedSlotWatermark 请求发起时捕获的槽位水位
+     * @return 已过期返回 true
+     */
+    [[nodiscard]] bool IsDownloadRequestSuperseded(
+        const FString& SlotName,
+        uint64 DownloadSequence,
+        uint64 ObservedSlotWatermark
+    ) const;
 
     /**
      * @brief 在主线程落盘前反序列化并验证云端存档字节流完整性与版本兼容性（零磁盘污染）
@@ -313,6 +330,8 @@ private:
 
     UPROPERTY(Transient)
     TMap<uint64, TObjectPtr<UGameSaveArchive>> PendingDownloadArchives;
+
+    TMap<FString, uint64> LatestDownloadSequenceBySlot;
 
     uint64 NextPendingDownloadId{0};
 

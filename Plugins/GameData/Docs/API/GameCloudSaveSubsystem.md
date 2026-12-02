@@ -141,15 +141,14 @@ void DownloadSlot(const FString& SlotName, bool bAutoApplyToSubsystem = true, fl
 | 参数 | 类型 | 说明 |
 | :--- | :--- | :--- |
 | `SlotName` | `const FString&` | 目标槽位名 |
-| `bAutoApplyToSubsystem` | `bool` | 落盘成功后是否把已校验归档热应用至当前已注册段；蓝图入口默认 `true` |
+| `bAutoApplyToSubsystem` | `bool` | 是否热应用已校验归档至当前已注册段（为 `true` 时先写暂存、主线程事务热应用成功后再原子提交正式 `.sav`）；蓝图入口默认 `true` |
 | `TimeoutSeconds` | `float` | RPC 超时秒数；蓝图入口默认 `10.0f` |
 | `Callback` | `FOnCloudDownloadCompleted` | 完成闭包 |
 | `CancellationToken` | `FCancellationToken` | 可选协同取消令牌 |
 
 - **先验后落盘**：收到云端字节后，在触碰本地磁盘前执行 `ValidateDownloadedBytes`（魔数头 + `DeserializeAndValidateArchive` 内存反序列化 + 归档/分段版本预检）。失败直接返回 `CorruptedData` 或 `VersionMismatch`。
-- **落盘**：请求派发时签发单调代次 `IssueSlotSaveGeneration`，响应通过校验后以该代次后台原子写入 `.sav`；失败返回 `IoError`。
-- **热应用**：`bAutoApplyToSubsystem == true` 时，把同一份已校验内存归档交给 `ApplyArchiveToSegments`，不二次读盘、不二次反序列化。
-- **过期写防护**：响应到达先判 `IsSlotSaveGenerationSuperseded`；请求在途期间发生本地保存、删槽或同槽位更新下载时，旧响应返回 `Cancelled` 且不触碰本地档。
+- **暂存写盘与事务提交**：请求派发时只读捕获槽位水位（不提前作废在途本地写盘）。校验通过后后台写入进程级唯一 `.sav.staging.<id>`；`bAutoApplyToSubsystem == false` 时在后台直接原子提交；`bAutoApplyToSubsystem == true` 时回到主线程经 `ApplyArchiveToSegmentsWithCommit` 事务性热应用并在成功后原子换入 `.sav`，任一段加载或磁盘提交失败均自动回滚内存段并保留原健康本地档。
+- **过期写防护**：请求在途期间若发生更新本地保存、删槽或同槽位更新下载，旧响应返回 `Cancelled`、清理暂存文件且不触碰本地档。
 
 ### 最小示例
 

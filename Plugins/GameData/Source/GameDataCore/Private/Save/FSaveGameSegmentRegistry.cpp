@@ -140,13 +140,52 @@ TGameStatusResult<void> FSaveGameSegmentRegistry::ValidateArchiveCompatibility(c
 }
 
 /**
- * @brief 校验版本并向各已注册段反序列化分发归档数据（未知段自动保留）
+ * @brief 校验版本并向各已注册段事务性反序列化分发归档数据（任一段加载失败时自动回滚已应用段，未知段自动保留）
  * @param SlotName 存档槽位名称
  * @param Archive 待读取的归档对象引用
- * @return 全部已注册段反序列化成功返回 Success，版本不兼容或损坏返回 Failure
+ * @return 全部已注册段反序列化成功返回 Success，版本不兼容或损坏返回 Failure 并保持业务内存段一致
  */
 TGameStatusResult<void> FSaveGameSegmentRegistry::ApplyArchive(const FString& SlotName, const UGameSaveArchive& Archive) {
+    return ApplyArchiveWithCommit(SlotName, Archive, []() {
+        return TGameStatusResult<void>::Success();
+    });
+}
+
+/**
+ * @brief 事务性应用归档并紧接执行外部提交钩子（提交失败时同步回滚全部业务内存段且不改写未知保留段）
+ * @param SlotName 存档槽位名称
+ * @param Archive 待读取的归档对象引用
+ * @param PostApplyCommit 全部段反序列化成功后、更新保留段前执行的提交钩子（返回 Failure 将触发全量内存回滚）
+ * @return 段应用与提交均成功返回 Success，否则回滚内存并返回对应 Failure
+ */
+TGameStatusResult<void> FSaveGameSegmentRegistry::ApplyArchiveWithCommit(
+    const FString& SlotName,
+    const UGameSaveArchive& Archive,
+    TFunctionRef<TGameStatusResult<void>()> PostApplyCommit
+) {
     GAME_TRY(ValidateArchiveCompatibility(Archive));
+
+    struct FSegmentRollbackBackup {
+        FName SegmentName;
+        const FGameSaveSegment* Segment = nullptr;
+        TArray<uint8> Bytes;
+        int32 Version = 1;
+    };
+
+    TArray<FSegmentRollbackBackup> RollbackBackups;
+    RollbackBackups.Reserve(Segments.Num());
+
+    auto RollbackAppliedSegments = [&RollbackBackups]() {
+        for (int32 RollbackIndex = RollbackBackups.Num() - 1; RollbackIndex >= 0; --RollbackIndex) {
+            const FSegmentRollbackBackup& RollbackItem = RollbackBackups[RollbackIndex];
+            FMemoryReader RollbackReader(RollbackItem.Bytes, true);
+            RollbackReader.ArMaxSerializeSize = FMath::Max<int64>(1, RollbackItem.Bytes.Num());
+            if (!RollbackItem.Segment->Load(RollbackReader, RollbackItem.Version) || RollbackReader.IsError()) {
+                GAME_LOG(Error, TEXT("【存档子系统】回滚存档段状态失败: %s（版本 %d），内存可能存在残留脏状态"),
+                    *RollbackItem.SegmentName.ToString(), RollbackItem.Version);
+            }
+        }
+    };
 
     for (const TPair<FName, FGameSaveSegment>& Pair : Segments) {
         const FGameSaveSegmentPayload* Payload = Archive.Segments.Find(Pair.Key);
@@ -155,10 +194,23 @@ TGameStatusResult<void> FSaveGameSegmentRegistry::ApplyArchive(const FString& Sl
             continue;
         }
 
+        FSegmentRollbackBackup Backup;
+        Backup.SegmentName = Pair.Key;
+        Backup.Segment = &Pair.Value;
+        Backup.Version = Pair.Value.SegmentVersion;
+        FMemoryWriter BackupWriter(Backup.Bytes, true);
+        Pair.Value.Save(BackupWriter);
+        const bool bBackupValid = !BackupWriter.IsError();
+        if (!bBackupValid) {
+            GAME_LOG(Warning, TEXT("【存档子系统】存档段预备份失败: %s，若后续段或提交失败将无法回滚该段旧状态"),
+                *Pair.Key.ToString());
+        }
+
         FMemoryReader Reader(Payload->Bytes, true);
         Reader.ArMaxSerializeSize = FMath::Max<int64>(1, Payload->Bytes.Num());
         if (!Pair.Value.Load(Reader, Payload->SegmentVersion) || Reader.IsError()) {
-            GAME_LOG(Error, TEXT("【存档子系统】存档段加载失败: %s（落盘版本 %d）"),
+            RollbackAppliedSegments();
+            GAME_LOG(Error, TEXT("【存档子系统】存档段加载失败: %s（落盘版本 %d），已回滚前序业务段状态"),
                 *Pair.Key.ToString(), Payload->SegmentVersion);
             return TGameStatusResult<void>::Failure(
                 Game::ModuleId::Data,
@@ -166,6 +218,18 @@ TGameStatusResult<void> FSaveGameSegmentRegistry::ApplyArchive(const FString& Sl
                 FString::Printf(TEXT("加载存档段失败: %s (版本 %d)"), *Pair.Key.ToString(), Payload->SegmentVersion)
             );
         }
+
+        if (bBackupValid) {
+            RollbackBackups.Add(MoveTemp(Backup));
+        }
+    }
+
+    const TGameStatusResult<void> CommitResult = PostApplyCommit();
+    if (CommitResult.IsFailure()) {
+        RollbackAppliedSegments();
+        GAME_LOG(Error, TEXT("【存档子系统】归档应用后提交钩子失败（%s），已完整回滚内存业务段状态"),
+            *CommitResult.GetError().Message);
+        return CommitResult;
     }
 
     const FString TargetSlotKey = !SlotName.IsEmpty() ? SlotName : Archive.Metadata.SlotName;

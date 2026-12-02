@@ -16,6 +16,7 @@
 #include "Misc/FileHelper.h"
 #include "Save/FSaveGameFileIO.h"
 #include "Save/USaveGameSubsystem.h"
+#include "Serialization/MemoryWriter.h"
 #include "System/GameNetServiceSubsystem.h"
 #include "Tests/GameCloudSaveTestTypes.h"
 #include "Transport/MockNetTransport.h"
@@ -402,6 +403,95 @@ bool FGameCloudSaveSubsystemTest::RunTest([[maybe_unused]] const FString& Parame
     TestTrue(TEXT("高版本云档被拒后本地健康档完好且可完整重读"), SaveSys->LoadGameFromSlot(TestSlot).IsSuccess());
     TestEqual(TEXT("重读健康本地档仍恢复 88888"), RuntimeGold, 88888);
 
+    int32 SecondaryStat = 777;
+    bool bFailSecondaryLoad = false;
+    FGameSaveSegment SecondarySegment;
+    SecondarySegment.SegmentName = FName(TEXT("SecondaryChecked"));
+    SecondarySegment.SegmentVersion = 1;
+    SecondarySegment.Save = [&SecondaryStat](FArchive& Ar) {
+        Ar << SecondaryStat;
+    };
+    SecondarySegment.Load = [&SecondaryStat, &bFailSecondaryLoad](FArchive& Ar, [[maybe_unused]] int32 StoredVersion) {
+        int32 Parsed = 0;
+        Ar << Parsed;
+        if (Ar.IsError() || bFailSecondaryLoad) {
+            return false;
+        }
+        SecondaryStat = Parsed;
+        return true;
+    };
+    TestTrue(TEXT("注册次级校验段成功"), SaveSys->RegisterSegment(SecondarySegment).IsSuccess());
+    RuntimeGold = 88888;
+    SecondaryStat = 777;
+    TestTrue(TEXT("重新保存双段健康本地档成功"), SaveSys->SaveGameToSlot(TestSlot).IsSuccess());
+    const auto HealthyDualBytesRes = FSaveGameFileIO::ReadSlotBytes(TestSlot);
+    TestTrue(TEXT("读取双段健康本地档基准字节成功"), HealthyDualBytesRes.IsSuccess());
+    const TArray<uint8> HealthyDualBytes = HealthyDualBytesRes.IsSuccess() ? HealthyDualBytesRes.GetValue() : TArray<uint8>();
+
+    RuntimeGold = 55555;
+    SecondaryStat = 333;
+    UGameSaveArchive* BadApplyCloudArchive = NewObject<UGameSaveArchive>();
+    BadApplyCloudArchive->Metadata.SlotName = TestSlot;
+    BadApplyCloudArchive->Metadata.ArchiveVersion = UGameSaveArchive::CurrentArchiveVersion;
+    {
+        FGameSaveSegmentPayload GoldPayload;
+        GoldPayload.SegmentVersion = 1;
+        FMemoryWriter GoldWriter(GoldPayload.Bytes, true);
+        GoldWriter << RuntimeGold;
+        BadApplyCloudArchive->Segments.Add(FName(TEXT("PlayerEconomy")), MoveTemp(GoldPayload));
+
+        FGameSaveSegmentPayload SecPayload;
+        SecPayload.SegmentVersion = 1;
+        FMemoryWriter SecWriter(SecPayload.Bytes, true);
+        SecWriter << SecondaryStat;
+        BadApplyCloudArchive->Segments.Add(FName(TEXT("SecondaryChecked")), MoveTemp(SecPayload));
+    }
+    const auto BadApplyBytesRes = FSaveGameFileIO::SerializeObject(BadApplyCloudArchive);
+    TestTrue(TEXT("序列化待失败热应用云档成功"), BadApplyBytesRes.IsSuccess());
+    MockCloudStorage.Find(TestSlot)->SaveBytes = BadApplyBytesRes.IsSuccess() ? BadApplyBytesRes.GetValue() : TArray<uint8>();
+
+    RuntimeGold = 88888;
+    SecondaryStat = 777;
+    bFailSecondaryLoad = true;
+    AddExpectedErrorPlain(TEXT("存档段加载失败"), EAutomationExpectedErrorFlags::Contains, 1);
+    AddExpectedErrorPlain(TEXT("云端存档热应用失败"), EAutomationExpectedErrorFlags::Contains, 1);
+    EGameCloudSaveResult ApplyFailResult = EGameCloudSaveResult::Success;
+    CloudSave.DownloadSlotAsync(
+        TestSlot,
+        true,
+        5.0f,
+        [&ApplyFailResult](EGameCloudSaveResult Result, const FGameCloudSaveDownloadRsp&) {
+            ApplyFailResult = Result;
+        }
+    );
+    PumpCloudSave(NetService);
+    bFailSecondaryLoad = false;
+    TestEqual(TEXT("段热应用失败时云端下载返回 CorruptedData"), ApplyFailResult, EGameCloudSaveResult::CorruptedData);
+    TestEqual(TEXT("热应用失败后前序内存段 PlayerEconomy 回滚为 88888"), RuntimeGold, 88888);
+    TestEqual(TEXT("热应用失败后内存段 SecondaryChecked 保持 777"), SecondaryStat, 777);
+    const auto AfterApplyFailDiskRes = FSaveGameFileIO::ReadSlotBytes(TestSlot);
+    TestTrue(TEXT("热应用失败时本地健康 .sav 字节必须零覆盖"),
+        AfterApplyFailDiskRes.IsSuccess() && AfterApplyFailDiskRes.GetValue() == HealthyDualBytes);
+    TestTrue(TEXT("注销次级校验段成功"), SaveSys->UnregisterSegment(FName(TEXT("SecondaryChecked"))).IsSuccess());
+    MockCloudStorage.Find(TestSlot)->SaveBytes = HealthyLocalBytes;
+
+    bDropDownloadRequest = true;
+    FCancellationTokenSource ImmediateCancelSource;
+    EGameCloudSaveResult ImmediateCancelResult = EGameCloudSaveResult::Success;
+    CloudSave.DownloadSlotAsync(
+        TestSlot,
+        false,
+        30.0f,
+        [&ImmediateCancelResult](EGameCloudSaveResult Result, const FGameCloudSaveDownloadRsp&) {
+            ImmediateCancelResult = Result;
+        },
+        ImmediateCancelSource.GetToken()
+    );
+    ImmediateCancelSource.Cancel();
+    bDropDownloadRequest = false;
+    TestEqual(TEXT("取消令牌透传至 SendStructRequest 后无须等待 30s 超时即可立即回调 Cancelled"),
+        ImmediateCancelResult, EGameCloudSaveResult::Cancelled);
+
     const FString CorruptUploadSlot = TEXT("CorruptUploadSlot");
     const FString CorruptUploadPath = FSaveGameFileIO::GetSaveSlotFilePath(CorruptUploadSlot);
     TArray<uint8> BrokenLocalBytes;
@@ -604,6 +694,70 @@ bool FGameCloudSaveSubsystemTest::RunTest([[maybe_unused]] const FString& Parame
     TestTrue(TEXT("过期下载后本地档仍可加载"), SaveSys->LoadGameFromSlot(RaceSlot).IsSuccess());
     TestEqual(TEXT("本地新进度不得被旧云档覆盖"), RuntimeGold, 33333);
     (void)SaveSys->DeleteSaveSlot(RaceSlot);
+
+    {
+        const FString LocalProtectedSlot = TEXT("CloudFailingDownloadDoesNotDropLocalSave");
+        (void)SaveSys->DeleteSaveSlot(LocalProtectedSlot);
+        RuntimeGold = 77777;
+        const uint64 PendingLocalGen = FSaveGameFileIO::IssueSlotSaveGeneration(LocalProtectedSlot);
+
+        EGameCloudSaveResult MissingCloudRes = EGameCloudSaveResult::Success;
+        CloudSave.DownloadSlotAsync(
+            LocalProtectedSlot,
+            true,
+            5.0f,
+            [&MissingCloudRes](EGameCloudSaveResult Result, const FGameCloudSaveDownloadRsp&) {
+                MissingCloudRes = Result;
+            }
+        );
+
+        bool bSkippedLocalWrite = true;
+        const TGameStatusResult<void> LocalWriteRes = FSaveGameFileIO::WriteSlotBytes(
+            LocalProtectedSlot,
+            HealthyLocalBytes,
+            PendingLocalGen,
+            &bSkippedLocalWrite
+        );
+        PumpCloudSave(NetService);
+
+        TestEqual(TEXT("不存在云档的下载返回 SlotNotFound"), MissingCloudRes, EGameCloudSaveResult::SlotNotFound);
+        TestTrue(TEXT("更早签发的在途本地写盘不得被未提交/失败云下载误杀"), LocalWriteRes.IsSuccess());
+        TestFalse(TEXT("在途本地写盘未被误判为过期跳过"), bSkippedLocalWrite);
+        TestTrue(TEXT("本地存档落盘保留成功"), SaveSys->DoesSaveSlotExist(LocalProtectedSlot));
+
+        TGameStatusResult<FString> StagedA = FSaveGameFileIO::WriteStagedSlotBytes(LocalProtectedSlot, HealthyLocalBytes);
+        TGameStatusResult<FString> StagedB = FSaveGameFileIO::WriteStagedSlotBytes(LocalProtectedSlot, HealthyLocalBytes);
+        TestTrue(TEXT("同槽位并发暂存写入 A 成功"), StagedA.IsSuccess() && !StagedA.GetValue().IsEmpty());
+        TestTrue(TEXT("同槽位并发暂存写入 B 成功"), StagedB.IsSuccess() && !StagedB.GetValue().IsEmpty());
+        if (StagedA.IsSuccess() && StagedB.IsSuccess()) {
+            TestNotEqual(TEXT("进程级唯一暂存路径互不冲突"), StagedA.GetValue(), StagedB.GetValue());
+            TestTrue(TEXT("删除槽位同步清扫残留暂存文件"), SaveSys->DeleteSaveSlot(LocalProtectedSlot).IsSuccess());
+            TestFalse(TEXT("暂存文件 A 已被 DeleteSaveSlot 清理"), FPaths::FileExists(StagedA.GetValue()));
+            TestFalse(TEXT("暂存文件 B 已被 DeleteSaveSlot 清理"), FPaths::FileExists(StagedB.GetValue()));
+        }
+
+        RuntimeGold = 44444;
+        TestTrue(TEXT("事务提交失败回滚基准本地档保存成功"), SaveSys->SaveGameToSlot(LocalProtectedSlot).IsSuccess());
+        TGameStatusResult<UGameSaveArchive*> ParsedArchiveRes = SaveSys->DeserializeAndValidateArchive(LocalProtectedSlot, HealthyLocalBytes);
+        TestTrue(TEXT("反序列化 88888 归档成功"), ParsedArchiveRes.IsSuccess());
+        if (ParsedArchiveRes.IsSuccess()) {
+            AddExpectedErrorPlain(TEXT("归档应用后提交钩子失败"), EAutomationExpectedErrorFlags::Contains, 1);
+            const TGameStatusResult<void> FailedCommitRes = SaveSys->ApplyArchiveToSegmentsWithCommit(
+                LocalProtectedSlot,
+                *ParsedArchiveRes.GetValue(),
+                []() {
+                    return TGameStatusResult<void>::Failure(
+                        Game::ModuleId::Data,
+                        Game::DataErrorCodes::CommitTempFileFailed,
+                        TEXT("SimulatedDiskCommitFailure")
+                    );
+                }
+            );
+            TestTrue(TEXT("提交钩子失败时 ApplyArchiveToSegmentsWithCommit 返回 Failure"), FailedCommitRes.IsFailure());
+            TestEqual(TEXT("提交失败后内存段 RuntimeGold 完整回滚至 44444（杜绝内存/磁盘分裂）"), RuntimeGold, 44444);
+        }
+        (void)SaveSys->DeleteSaveSlot(LocalProtectedSlot);
+    }
 
     NetService.Disconnect();
     EGameCloudSaveResult DisconnectUploadResult = EGameCloudSaveResult::Success;

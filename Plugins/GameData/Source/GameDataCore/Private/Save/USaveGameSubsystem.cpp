@@ -284,7 +284,7 @@ bool USaveGameSubsystem::LoadGameFromSlotAsync(const FString& SlotName) {
  * @brief 在内存中反序列化并校验字节流是否匹配当前归档类型、归档版本及全部已注册段版本（零磁盘 I/O 与零业务状态修改）
  * @param SlotName 目标存档槽位名称（用于诊断日志）
  * @param Bytes 待校验的完整 USaveGame 字节流
- * @return 校验通过返回反序列化后的归档对象指针，失败返回含具体 Game::DataErrorCodes 的 Failure
+ * @return 校验通过返回反序列化后的 Transient 归档对象指针（未 Root，须同帧消费或由调用方转入 UPROPERTY/TStrongObjectPtr 保活），失败返回含具体 Game::DataErrorCodes 的 Failure
  */
 TGameStatusResult<UGameSaveArchive*> USaveGameSubsystem::DeserializeAndValidateArchive(
     const FString& SlotName,
@@ -363,11 +363,29 @@ TGameStatusResult<void> USaveGameSubsystem::ApplyArchiveToSegments(
     const FString& SlotName,
     const UGameSaveArchive& Archive
 ) {
-    ++AsyncLoadGenerations.FindOrAdd(SlotName);
-    const TGameStatusResult<void> ApplyResult = SegmentRegistry.ApplyArchive(SlotName, Archive);
+    return ApplyArchiveToSegmentsWithCommit(SlotName, Archive, []() {
+        return TGameStatusResult<void>::Success();
+    });
+}
+
+/**
+ * @brief 事务性应用内存归档并执行外部提交钩子（提交失败时回滚全部内存业务段且不推进异步加载代次）
+ * @param SlotName 目标存档槽位名称
+ * @param Archive 已通过反序列化与版本校验的归档对象引用
+ * @param PostApplyCommit 段应用成功后执行的提交钩子（如原子换入暂存 .sav 文件）
+ * @return 应用与提交均成功返回 Success，否则回滚内存并返回对应 Failure
+ */
+TGameStatusResult<void> USaveGameSubsystem::ApplyArchiveToSegmentsWithCommit(
+    const FString& SlotName,
+    const UGameSaveArchive& Archive,
+    TFunctionRef<TGameStatusResult<void>()> PostApplyCommit
+) {
+    const TGameStatusResult<void> ApplyResult = SegmentRegistry.ApplyArchiveWithCommit(SlotName, Archive, PostApplyCommit);
     if (ApplyResult.IsFailure()) {
-        GAME_LOG(Warning, TEXT("【存档子系统】同步装载槽位段应用失败: %s (%s)"), *SlotName, *ApplyResult.GetError().Message);
+        GAME_LOG(Warning, TEXT("【存档子系统】同步装载槽位段应用或提交失败: %s (%s)"), *SlotName, *ApplyResult.GetError().Message);
+        return ApplyResult;
     }
+    ++AsyncLoadGenerations.FindOrAdd(SlotName);
     return ApplyResult;
 }
 
@@ -435,7 +453,7 @@ bool USaveGameSubsystem::K2_LoadObjectFromSlot(const FString& SlotName, TSubclas
  * @brief 从指定槽位同步加载任意派生自 USaveGame 的对象
  * @param SlotName 目标存档槽位名称
  * @param SaveGameClassToLoad 目标加载的 USaveGame 类别
- * @return 成功返回加载对象的强类型指针，失败返回含 Game::DataErrorCodes 的 Failure
+ * @return 成功返回加载对象的强类型指针（Transient 对象未 Root，须同帧消费或转入 UPROPERTY/TStrongObjectPtr 保活），失败返回含 Game::DataErrorCodes 的 Failure
  */
 TGameStatusResult<USaveGame*> USaveGameSubsystem::LoadObjectFromSlot(const FString& SlotName, TSubclassOf<USaveGame> SaveGameClassToLoad) {
     if (SaveGameClassToLoad == nullptr || SaveGameClassToLoad->HasAnyClassFlags(CLASS_Abstract)) {
@@ -486,9 +504,9 @@ TGameStatusResult<USaveGame*> USaveGameSubsystem::LoadObjectFromSlot(const FStri
 }
 
 /**
- * @brief 检查指定槽位的存档文件是否存在
+ * @brief 检查指定槽位的磁盘物理存档文件是否存在（含 .sav 与 .sav.tmp，不做正文完整性校验）
  * @param SlotName 目标存档槽位名称
- * @return 存在任意有效存档文件返回 true，否则返回 false
+ * @return 存在任意对应磁盘存档文件返回 true，否则返回 false
  */
 bool USaveGameSubsystem::DoesSaveSlotExist(const FString& SlotName) const {
     if (!IsSlotNameAllowed(SlotName)) {
@@ -519,9 +537,12 @@ TGameStatusResult<void> USaveGameSubsystem::DeleteSaveSlot(const FString& SlotNa
             FString::Printf(TEXT("槽位名称 '%s' 不在白名单中或非法"), *SlotName)
         );
     }
-    SegmentRegistry.ClearPreservedSegmentsForSlot(SlotName);
     ++AsyncLoadGenerations.FindOrAdd(SlotName);
-    return FSaveGameFileIO::DeleteSaveSlot(SlotName);
+    const TGameStatusResult<void> DeleteResult = FSaveGameFileIO::DeleteSaveSlot(SlotName);
+    if (DeleteResult.IsSuccess() || DeleteResult.GetError().ErrorCode == Game::DataErrorCodes::SaveSlotNotFound) {
+        SegmentRegistry.ClearPreservedSegmentsForSlot(SlotName);
+    }
+    return DeleteResult;
 }
 
 /**
