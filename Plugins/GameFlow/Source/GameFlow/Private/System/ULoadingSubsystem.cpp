@@ -22,6 +22,50 @@ constexpr float WatchdogPollIntervalSeconds = 0.5f;
 constexpr int32 InlineTimedOutBarrierCapacity = 8;
 
 /**
+ * @brief 获取当前进程中已注册的活跃 ULoadingSubsystem 弱引用列表（仅 GameThread 访问）
+ * @return 弱引用列表引用
+ */
+TArray<TWeakObjectPtr<ULoadingSubsystem>>& GetActiveLoadingSubsystems() {
+    static TArray<TWeakObjectPtr<ULoadingSubsystem>> Instances;
+    return Instances;
+}
+
+/**
+ * @brief 清理失效弱引用并登记当前加载子系统实例（幂等去重）
+ * @param Instance 当前加载子系统指针
+ */
+void RegisterLiveLoadingSubsystem(ULoadingSubsystem* Instance) {
+    TArray<TWeakObjectPtr<ULoadingSubsystem>>& Instances = GetActiveLoadingSubsystems();
+    Instances.RemoveAllSwap([](const TWeakObjectPtr<ULoadingSubsystem>& Item) {
+        return !Item.IsValid();
+    });
+    Instances.AddUnique(Instance);
+}
+
+/**
+ * @brief 注销当前加载子系统实例并同步清理所有失效弱引用（幂等防重复扣减）
+ * @param Instance 当前加载子系统指针
+ */
+void UnregisterLiveLoadingSubsystem(ULoadingSubsystem* Instance) {
+    TArray<TWeakObjectPtr<ULoadingSubsystem>>& Instances = GetActiveLoadingSubsystems();
+    Instances.RemoveAllSwap([Instance](const TWeakObjectPtr<ULoadingSubsystem>& Item) {
+        return !Item.IsValid() || Item.Get() == Instance;
+    });
+}
+
+/**
+ * @brief 清理失效弱引用并统计当前存活的 ULoadingSubsystem 实例数
+ * @return 存活实例数
+ */
+int32 CountLiveLoadingSubsystems() {
+    TArray<TWeakObjectPtr<ULoadingSubsystem>>& Instances = GetActiveLoadingSubsystems();
+    Instances.RemoveAllSwap([](const TWeakObjectPtr<ULoadingSubsystem>& Item) {
+        return !Item.IsValid();
+    });
+    return Instances.Num();
+}
+
+/**
  * @brief 校验并标准化屏障进度加权权重（非有限值回落默认权重，有限值截断至下限）
  * @param InWeight 原始权重
  * @return 标准化后的合法正权重
@@ -96,15 +140,25 @@ ULoadingSubsystem* ULoadingSubsystem::Get(const UObject* WorldContextObject) {
 
 void ULoadingSubsystem::Initialize(FSubsystemCollectionBase& Collection) {
     Super::Initialize(Collection);
+    RegisterLiveLoadingSubsystem(this);
     FCoreUObjectDelegates::PreLoadMapWithContext.AddUObject(this, &ULoadingSubsystem::OnPreLoadMapWithContext);
     FCoreUObjectDelegates::PostLoadMapWithWorld.AddUObject(this, &ULoadingSubsystem::OnPostLoadMap);
-    GAME_LOG(Verbose, TEXT("【GameFlow】加载子系统已挂钩引擎地图加载上下文委托。"));
+    if (GEngine != nullptr) {
+        TravelFailureHandle = GEngine->OnTravelFailure().AddUObject(this, &ULoadingSubsystem::OnTravelFailure);
+    }
+    GAME_LOG(Verbose, TEXT("【GameFlow】加载子系统已挂钩引擎地图加载上下文与跳转失败委托。"));
 }
 
 void ULoadingSubsystem::Deinitialize() {
     StopWatchdogTimer();
+    UnregisterLiveLoadingSubsystem(this);
     FCoreUObjectDelegates::PreLoadMapWithContext.RemoveAll(this);
     FCoreUObjectDelegates::PostLoadMapWithWorld.RemoveAll(this);
+    if (GEngine != nullptr && TravelFailureHandle.IsValid()) {
+        GEngine->OnTravelFailure().Remove(TravelFailureHandle);
+    }
+    TravelFailureHandle.Reset();
+    TimeProvider = nullptr;
 
     const bool bWasLoading = IsLoading();
     ActiveBarriers.Reset();
@@ -198,7 +252,7 @@ void ULoadingSubsystem::SetMaxLoadingTimeoutSeconds(float InTimeoutSeconds) {
 }
 
 void ULoadingSubsystem::CheckWatchdogTimeout() {
-    CheckWatchdogTimeoutAt(FPlatformTime::Seconds());
+    CheckWatchdogTimeoutAt(GetCurrentTimeSeconds());
 }
 
 void ULoadingSubsystem::CheckWatchdogTimeoutAt(double CurrentTimeSeconds) {
@@ -209,7 +263,7 @@ void ULoadingSubsystem::CheckWatchdogTimeoutAt(double CurrentTimeSeconds) {
 
     const double Now = (FMath::IsFinite(CurrentTimeSeconds) && CurrentTimeSeconds > 0.0)
         ? CurrentTimeSeconds
-        : FPlatformTime::Seconds();
+        : GetCurrentTimeSeconds();
 
     const double WatchdogBaseline = (LoadingPhase == ELoadingTransitionPhase::WaitingBarriers)
         ? MapLoadFinishedTimestamp
@@ -220,6 +274,10 @@ void ULoadingSubsystem::CheckWatchdogTimeoutAt(double CurrentTimeSeconds) {
     }
 
     SweepTimedOutBarriers(Now);
+}
+
+void ULoadingSubsystem::SetTimeProvider(TFunction<double()> InTimeProvider) {
+    TimeProvider = MoveTemp(InTimeProvider);
 }
 
 bool ULoadingSubsystem::IsLoading() const noexcept {
@@ -268,7 +326,7 @@ FLoadingBarrierHandle ULoadingSubsystem::RegisterBarrierInternal(
     Info.Weight = SanitizeWeight(InWeight);
     Info.Progress = 0.0f;
     Info.TimeoutSeconds = SanitizeTimeout(InTimeoutSeconds);
-    Info.StartTimeSeconds = FPlatformTime::Seconds();
+    Info.StartTimeSeconds = GetCurrentTimeSeconds();
 
     const bool bHasCustomTimeout = Info.TimeoutSeconds > 0.0f;
     const FLoadingBarrierHandle Handle = ActiveBarriers.Insert(MoveTemp(Info));
@@ -304,7 +362,7 @@ bool ULoadingSubsystem::ReleaseLoadingBarrierInternal(FLoadingBarrierHandle Barr
         return true;
     }
 
-    const double Now = FPlatformTime::Seconds();
+    const double Now = GetCurrentTimeSeconds();
     RecordBarrierTelemetry(RemovedInfo, Now, false);
 
     if (ActiveBarriers.IsEmpty() && LoadingPhase == ELoadingTransitionPhase::WaitingBarriers) {
@@ -355,7 +413,7 @@ void ULoadingSubsystem::BeginLoadingTransition(const FName& InLevelName) {
     CurrentLoadingProgress = 0.0f;
     FinishedBarriersTelemetry.Reset();
     FinishedBarriersTotalWeight = 0.0f;
-    LoadingStartTimestamp = FPlatformTime::Seconds();
+    LoadingStartTimestamp = GetCurrentTimeSeconds();
     MapLoadFinishedTimestamp = LoadingStartTimestamp;
 
     SyncWatchdogTimer();
@@ -472,20 +530,30 @@ void ULoadingSubsystem::SweepTimedOutBarriers(double NowSeconds) {
         return;
     }
 
+    const bool bIsWaitingBarriers = (LoadingPhase == ELoadingTransitionPhase::WaitingBarriers);
+    const double PhaseBaseline = MapLoadFinishedTimestamp;
     TArray<FLoadingBarrierHandle, TInlineAllocator<InlineTimedOutBarrierCapacity>> TimedOutHandles;
-    ActiveBarriers.ForEach([&TimedOutHandles, NowSeconds](FLoadingBarrierHandle Handle, const FActiveBarrierInfo& Info) {
-        if (Info.TimeoutSeconds > 0.0f && (NowSeconds - Info.StartTimeSeconds) >= Info.TimeoutSeconds) {
-            TimedOutHandles.Add(Handle);
-            GAME_LOG(
-                Error,
-                TEXT("【加载看门狗】屏障 [%s] (Handle=%llu) 挂起耗时 (%.2f 秒) 超出单屏障阈值 (%.2f 秒)！强制解除该屏障！"),
-                *Info.Name.ToString(),
-                Handle.PackUInt64(),
-                NowSeconds - Info.StartTimeSeconds,
-                Info.TimeoutSeconds
-            );
+    ActiveBarriers.ForEach(
+        [&TimedOutHandles, NowSeconds, bIsWaitingBarriers, PhaseBaseline](
+            FLoadingBarrierHandle Handle,
+            const FActiveBarrierInfo& Info
+        ) {
+            const double EffectiveStart = bIsWaitingBarriers
+                ? FMath::Max(Info.StartTimeSeconds, PhaseBaseline)
+                : Info.StartTimeSeconds;
+            if (Info.TimeoutSeconds > 0.0f && (NowSeconds - EffectiveStart) >= Info.TimeoutSeconds) {
+                TimedOutHandles.Add(Handle);
+                GAME_LOG(
+                    Error,
+                    TEXT("【加载看门狗】屏障 [%s] (Handle=%llu) 挂起耗时 (%.2f 秒) 超出单屏障阈值 (%.2f 秒)！强制解除该屏障！"),
+                    *Info.Name.ToString(),
+                    Handle.PackUInt64(),
+                    NowSeconds - EffectiveStart,
+                    Info.TimeoutSeconds
+                );
+            }
         }
-    });
+    );
 
     if (TimedOutHandles.IsEmpty()) {
         return;
@@ -555,6 +623,54 @@ void ULoadingSubsystem::OnWatchdogTimerTick() {
     CheckWatchdogTimeout();
 }
 
+double ULoadingSubsystem::GetCurrentTimeSeconds() const {
+    return TimeProvider ? TimeProvider() : FPlatformTime::Seconds();
+}
+
+void ULoadingSubsystem::AdvanceAfterMapLoadEnded() {
+    MapLoadFinishedTimestamp = GetCurrentTimeSeconds();
+    LoadingPhase = ELoadingTransitionPhase::WaitingBarriers;
+
+    if (ActiveBarriers.IsEmpty()) {
+        FinishLoadingTransition(false, MapLoadFinishedTimestamp);
+        return;
+    }
+
+    RecalculateAndBroadcastProgress(FText::GetEmpty());
+    GAME_LOG(
+        Log,
+        TEXT("【GameFlow】PostLoadMap 已完成，等待 %d 个异步就绪屏障释放后再关闭幕布。"),
+        ActiveBarriers.Num()
+    );
+}
+
+void ULoadingSubsystem::OnTravelFailure(
+    UWorld* InWorld,
+    ETravelFailure::Type FailureType,
+    const FString& ErrorString
+) {
+    if (InWorld == nullptr || InWorld->GetGameInstance() != GetGameInstance()) {
+        return;
+    }
+
+    if (LoadingPhase != ELoadingTransitionPhase::LoadingMap) {
+        return;
+    }
+
+    const int32 ClearedBarrierCount = ActiveBarriers.Num();
+    ActiveBarriers.Reset();
+    CustomTimeoutBarrierCount = 0;
+
+    GAME_LOG(
+        Warning,
+        TEXT("【GameFlow】收到当前实例引擎 TravelFailure（Type=%d, Error=%s），已清理 %d 个失效目标图屏障并立即结束本次加载流转。"),
+        static_cast<int32>(FailureType),
+        *ErrorString,
+        ClearedBarrierCount
+    );
+    FinishLoadingTransition(false, GetCurrentTimeSeconds());
+}
+
 void ULoadingSubsystem::OnPreLoadMapWithContext(const FWorldContext& WorldContext, const FString& MapName) {
     if (WorldContext.OwningGameInstance != GetGameInstance()) {
         return;
@@ -573,26 +689,29 @@ void ULoadingSubsystem::OnPostLoadMap(UWorld* LoadedWorld) {
         return;
     }
 
-    if (!IsLoading()) {
+    if (LoadingPhase != ELoadingTransitionPhase::LoadingMap) {
         return;
     }
 
     if (LoadedWorld == nullptr) {
-        GAME_LOG(Warning, TEXT("【GameFlow】PostLoadMapWithWorld 收到空世界指针（地图加载失败兜底），按当前屏障状态推进收尾流程。"));
-    }
-
-    MapLoadFinishedTimestamp = FPlatformTime::Seconds();
-    LoadingPhase = ELoadingTransitionPhase::WaitingBarriers;
-
-    if (ActiveBarriers.IsEmpty()) {
-        FinishLoadingTransition(false, MapLoadFinishedTimestamp);
+        if (CountLiveLoadingSubsystems() > 1) {
+            GAME_LOG(
+                Warning,
+                TEXT("【GameFlow】多 PIE 实例并存时收到无归属 PostLoadMapWithWorld(nullptr)，已忽略以保护其他实例（实例级失败改由 TravelFailure 处理）。")
+            );
+            return;
+        }
+        const int32 ClearedBarrierCount = ActiveBarriers.Num();
+        ActiveBarriers.Reset();
+        CustomTimeoutBarrierCount = 0;
+        GAME_LOG(
+            Warning,
+            TEXT("【GameFlow】PostLoadMapWithWorld 收到空世界指针（单实例地图加载失败兜底），已清理 %d 个失效目标图屏障并立即结束本次加载流转。"),
+            ClearedBarrierCount
+        );
+        FinishLoadingTransition(false, GetCurrentTimeSeconds());
         return;
     }
 
-    RecalculateAndBroadcastProgress(FText::GetEmpty());
-    GAME_LOG(
-        Log,
-        TEXT("【GameFlow】PostLoadMap 已完成，等待 %d 个异步就绪屏障释放后再关闭幕布。"),
-        ActiveBarriers.Num()
-    );
+    AdvanceAfterMapLoadEnded();
 }

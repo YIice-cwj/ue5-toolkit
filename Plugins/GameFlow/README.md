@@ -9,7 +9,7 @@
 - **核心能力**
   - `ULoadingSubsystem`：`Idle` / `LoadingMap` / `WaitingBarriers` 三态关卡流转。
   - `FLoadingBarrierToken`：栈上值语义、零堆分配的 RAII 就绪屏障。
-  - O(1) 加权进度、全局 + 单屏障双轨看门狗与耗时遥测。
+  - `O(ActiveBarriers)` 密集加权进度（已完成屏障权重 O(1) 增量缓存）、全局 + 单屏障双轨看门狗与耗时遥测。
   - `GameFlow::WaitLoadingComplete`：跨线程取消安全的 C++20 协程等待器。
   - `UAsyncAction_WaitForLoadingComplete`：带 `OnCompleted` / `OnCancelled` 的蓝图节点。
 - **什么时候用**：大关卡、Boss 战、副本跳转等需要加载幕布，且地图加载完成后仍需等待异步业务就绪的场景。

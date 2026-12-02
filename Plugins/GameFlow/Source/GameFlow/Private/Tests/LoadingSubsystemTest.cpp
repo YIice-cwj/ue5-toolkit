@@ -13,7 +13,6 @@
 #include <limits>
 
 #include "Engine/World.h"
-#include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
 #include "Misc/AutomationTest.h"
 
@@ -112,10 +111,46 @@ bool FGameLoadingSubsystemStateFlowTest::RunTest([[maybe_unused]] const FString&
     TestFalse(TEXT("空关卡名不进入加载态"), LoadingSubsystem->IsLoading());
     TestEqual(TEXT("空关卡名不产生广播"), Receiver->LoadingChangeCount, 2);
 
-    TestTrue(TEXT("再次进入加载以验证地图失败空指针兜底"), TestWorld.BroadcastPreLoadMap(TEXT("/Game/Maps/FailedMap")));
+    TestTrue(TEXT("再次进入加载以验证单实例地图失败空指针兜底"), TestWorld.BroadcastPreLoadMap(TEXT("/Game/Maps/FailedMap")));
     TestTrue(TEXT("进入加载态"), LoadingSubsystem->IsLoading());
     FCoreUObjectDelegates::PostLoadMapWithWorld.Broadcast(nullptr);
-    TestFalse(TEXT("PostLoadMapWithWorld(nullptr) 地图加载失败兜底退出加载态防永久卡屏"), LoadingSubsystem->IsLoading());
+    TestFalse(TEXT("单实例下 PostLoadMapWithWorld(nullptr) 地图加载失败兜底退出加载态防永久卡屏"), LoadingSubsystem->IsLoading());
+
+    {
+        FScopedTestLoadingWorld PeerWorld(FName(TEXT("MultiPieFailureIsolationWorld")));
+        TestTrue(TEXT("多 PIE 隔离测试对照世界初始化成功"), PeerWorld.IsValid());
+        if (PeerWorld.IsValid()) {
+            ULoadingSubsystem* PeerSubsystem = PeerWorld.GetSubsystem();
+            TestTrue(TEXT("主实例进入加载态"), TestWorld.BroadcastPreLoadMap(TEXT("/Game/Maps/PieMapA")));
+            TestTrue(TEXT("对照实例进入加载态"), PeerWorld.BroadcastPreLoadMap(TEXT("/Game/Maps/PieMapB")));
+
+            FCoreUObjectDelegates::PostLoadMapWithWorld.Broadcast(nullptr);
+            TestTrue(TEXT("多 PIE 并存时无归属 PostLoadMapWithWorld(nullptr) 绝不误结主实例"), LoadingSubsystem->IsLoading());
+            TestTrue(TEXT("多 PIE 并存时无归属 PostLoadMapWithWorld(nullptr) 绝不误结对照实例"), PeerSubsystem->IsLoading());
+
+            if (GEngine != nullptr) {
+                GEngine->BroadcastTravelFailure(TestWorld.GetWorld(), ETravelFailure::LoadMapFailure, TEXT("PieMapA_Failed"));
+            }
+            TestFalse(TEXT("归属主实例的 TravelFailure 应精准结算主实例"), LoadingSubsystem->IsLoading());
+            TestTrue(TEXT("归属主实例的 TravelFailure 绝不误结对照实例"), PeerSubsystem->IsLoading());
+
+            PeerWorld.BroadcastPostLoadMap();
+            TestFalse(TEXT("对照实例随后正常完成地图加载并退出加载态"), PeerSubsystem->IsLoading());
+        }
+    }
+
+    {
+        LoadingSubsystem->SetMaxLoadingTimeoutSeconds(0.0f);
+        TestTrue(TEXT("带预挂载屏障进入失败地图加载"), TestWorld.BroadcastPreLoadMap(TEXT("/Game/Maps/BadMapWithBarrier")));
+        FLoadingBarrierToken StuckCandidate = LoadingSubsystem->AcquireBarrierToken(FName(TEXT("PreTravelTargetBarrier")));
+        TestEqual(TEXT("跳转失败前活跃屏障数为 1"), LoadingSubsystem->GetActiveBarrierCount(), 1);
+        if (GEngine != nullptr) {
+            GEngine->BroadcastTravelFailure(TestWorld.GetWorld(), ETravelFailure::LoadMapFailure, TEXT("BadMapMissing"));
+        }
+        TestFalse(TEXT("TravelFailure 必须清理目标图未释放屏障并立即结束加载（即使全局超时关闭也不卡死）"), LoadingSubsystem->IsLoading());
+        TestEqual(TEXT("TravelFailure 清理后活跃屏障归零"), LoadingSubsystem->GetActiveBarrierCount(), 0);
+        TestFalse(TEXT("失败目标图屏障令牌自动失效"), StuckCandidate.IsValid());
+    }
 
     int32 IdleShutdownStateCount = 0;
     int32 IdleShutdownAbortCount = 0;
@@ -555,7 +590,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 )
 
 /**
- * @brief 验证阻塞地图加载耗时不计入屏障等待超时基线
+ * @brief 验证阻塞地图加载耗时不计入全局看门狗与单屏障等待超时基线（确定性虚拟时钟，零 Sleep 忙等）
  * @param Parameters 自动化测试参数
  * @return 新基线在等待阶段生效返回 true
  */
@@ -567,26 +602,43 @@ bool FGameLoadingWatchdogBaselineTest::RunTest([[maybe_unused]] const FString& P
     }
 
     ULoadingSubsystem* LoadingSubsystem = TestWorld.GetSubsystem();
-    LoadingSubsystem->SetMaxLoadingTimeoutSeconds(0.2f);
+    double FakeClockSeconds = 100.0;
+    LoadingSubsystem->SetTimeProvider([&FakeClockSeconds]() {
+        return FakeClockSeconds;
+    });
+    LoadingSubsystem->SetMaxLoadingTimeoutSeconds(10.0f);
 
-    const double MapLoadStart = FPlatformTime::Seconds();
     TestTrue(TEXT("进入慢加载关卡"), TestWorld.BroadcastPreLoadMap(TEXT("/Game/Maps/SlowMapLoad")));
-    while (FPlatformTime::Seconds() - MapLoadStart < 0.25) {
-        FPlatformProcess::Sleep(0.001f);
-    }
+    FLoadingBarrierToken PreMapBarrier = LoadingSubsystem->AcquireBarrierToken(FName(TEXT("PreMapBarrier")), 1.0f, 5.0f);
+    FLoadingBarrierToken GlobalOnlyBarrier = LoadingSubsystem->AcquireBarrierToken(FName(TEXT("GlobalOnlyBarrier")), 1.0f, 0.0f);
 
-    FLoadingBarrierToken Barrier = LoadingSubsystem->AcquireBarrierToken(FName(TEXT("PostMapBarrier")));
+    FakeClockSeconds = 120.0;
     TestWorld.BroadcastPostLoadMap();
     TestEqual(TEXT("地图完成后进入 WaitingBarriers"), LoadingSubsystem->GetLoadingPhase(), ELoadingTransitionPhase::WaitingBarriers);
 
-    LoadingSubsystem->CheckWatchdogTimeoutAt(FPlatformTime::Seconds());
-    TestTrue(TEXT("地图加载墙钟不应计入屏障等待超时"), LoadingSubsystem->IsLoading());
-    TestTrue(TEXT("屏障令牌仍有效"), Barrier.IsValid());
+    FakeClockSeconds = 123.0;
+    if (GEngine != nullptr) {
+        GEngine->BroadcastTravelFailure(TestWorld.GetWorld(), ETravelFailure::LoadMapFailure, TEXT("LateTravelFailureInWaitingBarriers"));
+    }
+    TestWorld.BroadcastPostLoadMap();
+    TestEqual(TEXT("WaitingBarriers 阶段收到迟到 TravelFailure 或重复 PostLoadMap 仍维持等待态"), LoadingSubsystem->GetLoadingPhase(), ELoadingTransitionPhase::WaitingBarriers);
+    LoadingSubsystem->CheckWatchdogTimeoutAt(FakeClockSeconds);
+    TestTrue(TEXT("地图加载墙钟 20s 不应计入全局看门狗超时"), LoadingSubsystem->IsLoading());
+    TestTrue(TEXT("地图加载墙钟 20s 不应提前击毙加载前登记的 5s 单屏障"), PreMapBarrier.IsValid());
+    TestTrue(TEXT("无单屏障超时的屏障保持有效"), GlobalOnlyBarrier.IsValid());
 
-    AddExpectedError(TEXT("【加载看门狗】"), EAutomationExpectedErrorFlags::Contains, 1);
-    LoadingSubsystem->CheckWatchdogTimeoutAt(FPlatformTime::Seconds() + 0.25);
-    TestFalse(TEXT("地图完成后超过新基线才触发全局熔断"), LoadingSubsystem->IsLoading());
+    AddExpectedError(TEXT("【加载看门狗】"), EAutomationExpectedErrorFlags::Contains, 2);
+    FakeClockSeconds = 125.5;
+    LoadingSubsystem->CheckWatchdogTimeoutAt(FakeClockSeconds);
+    TestFalse(TEXT("迟到事件不得重置 120s 基线，125.5s 时 5s 单屏障仍精准超时释放"), PreMapBarrier.IsValid());
+    TestTrue(TEXT("未达 10s 全局上限前仍等待剩余屏障"), LoadingSubsystem->IsLoading());
+    TestTrue(TEXT("剩余屏障保持有效"), GlobalOnlyBarrier.IsValid());
 
+    FakeClockSeconds = 130.5;
+    LoadingSubsystem->CheckWatchdogTimeoutAt(FakeClockSeconds);
+    TestFalse(TEXT("地图完成后超过 10s 新基线才触发全局熔断"), LoadingSubsystem->IsLoading());
+
+    LoadingSubsystem->SetTimeProvider(nullptr);
     return true;
 }
 

@@ -7,7 +7,7 @@
 
 - **三态流转**：`Idle` → `LoadingMap` → `WaitingBarriers`，由 `ULoadingSubsystem` 统一驱动。
 - **代际屏障**：`FLoadingBarrierToken` 为栈上 RAII 令牌，内部持有 `FLoadingBarrierHandle` 代际句柄，防过期复用。
-- **进度与遥测**：O(1) 加权进度，结束后广播 `FLoadingTelemetryReport` 并缓存最近一次报告。
+- **进度与遥测**：`O(ActiveBarriers)` 密集加权进度（已完成权重 O(1) 缓存），结束后广播 `FLoadingTelemetryReport` 并缓存最近一次报告。
 - **双轨看门狗**：全局超时（默认 `30s`）与单屏障超时并行；单屏障超时 `> 0` 时独立熔断。
 - **等待原语**：`GameFlow::WaitLoadingComplete` 协程与 `UAsyncAction_WaitForLoadingComplete` 蓝图节点。
 
@@ -106,6 +106,7 @@ void SetMaxLoadingTimeoutSeconds(float InTimeoutSeconds);
 float GetMaxLoadingTimeoutSeconds() const noexcept;
 void CheckWatchdogTimeout();
 void CheckWatchdogTimeoutAt(double CurrentTimeSeconds);
+void SetTimeProvider(TFunction<double()> InTimeProvider);
 ```
 
 | 方法 | 返回 | 说明 |
@@ -116,6 +117,7 @@ void CheckWatchdogTimeoutAt(double CurrentTimeSeconds);
 | `GetLastTelemetryReport` | `const FLoadingTelemetryReport&` | 最近一次流转报告只读引用 |
 | `SetMaxLoadingTimeoutSeconds` / `GetMaxLoadingTimeoutSeconds` | `void` / `float` | `<= 0` 或非有限值关闭全局超时，实时联动看门狗定时器 |
 | `CheckWatchdogTimeout` / `CheckWatchdogTimeoutAt` | `void` | 平台时钟巡检 / 显式时钟巡检，后者供确定性测试 |
+| `SetTimeProvider` | `void` | 注入可选单调时钟源（置空恢复默认 `FPlatformTime::Seconds()`），供确定性单测或自定义时钟驱动 |
 
 ## 屏障令牌 `FLoadingBarrierToken`
 

@@ -260,10 +260,12 @@ bool FGameFlowProgressRecalculateBenchmarkTest::RunTest([[maybe_unused]] const F
         ActiveTokens.Add(Subsystem->AcquireBarrierToken(FName(TEXT("ActiveWorker")), 1.0f));
     }
 
-    volatile float ProgressSink = 0.0f;
+    float ProgressSink = -1.0f;
+    int32 ProgressBroadcastCount = 0;
     const FDelegateHandle Handle = Subsystem->OnLoadingProgressChangedNative.AddLambda(
-        [&ProgressSink](float Progress, const FText&) {
+        [&ProgressSink, &ProgressBroadcastCount](float Progress, const FText&) {
             ProgressSink = Progress;
+            ++ProgressBroadcastCount;
         }
     );
 
@@ -284,7 +286,12 @@ bool FGameFlowProgressRecalculateBenchmarkTest::RunTest([[maybe_unused]] const F
     ActiveTokens.Reset();
     TestWorld.BroadcastPostLoadMap();
 
-    TestTrue(TEXT("进度广播已被真实消费"), ProgressSink >= 0.0f);
+    TestEqual(
+        TEXT("进度广播次数精确等于预热与正式采样总迭代次数"),
+        ProgressBroadcastCount,
+        (DefaultWarmupRounds + DefaultSampleRounds) * ProgressRecalcIterations
+    );
+    TestTrue(TEXT("最终广播进度落在有效区间 (0.0, 1.0]"), ProgressSink > 0.0f && ProgressSink <= 1.0f);
     TestTrue(
         FString::Printf(TEXT("ProgressRecalculate Median=%.2f ns/op 应低于预算 %.0f ns/op"), Metrics.MedianNs, ProgressRecalcBudgetNsPerOp),
         Metrics.MedianNs <= ProgressRecalcBudgetNsPerOp

@@ -12,6 +12,7 @@
 #include "CoreMinimal.h"
 #include "Containers/TSlotMap.h"
 #include "Core/GameFlowTypes.h"
+#include "Engine/EngineBaseTypes.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "System/FLoadingBarrierToken.h"
 
@@ -80,7 +81,7 @@ public:
 
 public:
     /**
-     * @brief 子系统初始化生命周期回调：挂钩引擎 PreLoadMapWithContext 与 PostLoadMapWithWorld 委托
+     * @brief 子系统初始化生命周期回调：挂钩引擎 PreLoadMapWithContext、PostLoadMapWithWorld 与 OnTravelFailure 委托
      * @param Collection 子系统管理器集合
      */
     void Initialize(FSubsystemCollectionBase& Collection) override;
@@ -155,6 +156,12 @@ public:
      * @param CurrentTimeSeconds 显式传入的当前时间戳（秒，须为有限正数）
      */
     void CheckWatchdogTimeoutAt(double CurrentTimeSeconds);
+
+    /**
+     * @brief 注入可选自定义单调时钟源（置空恢复默认 FPlatformTime::Seconds()，供确定性单测与外部时钟驱动）
+     * @param InTimeProvider 返回当前单调秒数的回调闭包
+     */
+    void SetTimeProvider(TFunction<double()> InTimeProvider);
 
     /**
      * @brief 查询当前是否正处于关卡流转或等待就绪屏障状态中
@@ -326,6 +333,25 @@ private:
     void OnWatchdogTimerTick();
 
     /**
+     * @brief 读取当前生效时钟秒数（优先使用自定义 TimeProvider，未设置时返回 FPlatformTime::Seconds()）
+     * @return 单调递增时间戳（秒）
+     */
+    [[nodiscard]] double GetCurrentTimeSeconds() const;
+
+    /**
+     * @brief 在地图加载完成或明确归属当前实例的跳转失败后推进至 WaitingBarriers 或直接完成收尾
+     */
+    void AdvanceAfterMapLoadEnded();
+
+    /**
+     * @brief 引擎关卡跳转失败委托回调（严格按 OwningGameInstance 隔离多 PIE 实例）
+     * @param InWorld 触发跳转失败的世界指针
+     * @param FailureType 引擎跳转失败原因枚举
+     * @param ErrorString 失败详情文案
+     */
+    void OnTravelFailure(UWorld* InWorld, ETravelFailure::Type FailureType, const FString& ErrorString);
+
+    /**
      * @brief 引擎开始加载地图上下文委托回调（严格按 OwningGameInstance 隔离多 PIE 实例）
      * @param WorldContext 触发地图加载的引擎世界上下文
      * @param MapName 即将加载的目标地图路径
@@ -333,8 +359,8 @@ private:
     void OnPreLoadMapWithContext(const FWorldContext& WorldContext, const FString& MapName);
 
     /**
-     * @brief 引擎完成加载地图委托回调（隔离异源 GameInstance 与无实例的编辑器预览世界）
-     * @param LoadedWorld 加载完成的新世界对象指针（地图加载失败时引擎传入 nullptr）
+     * @brief 引擎完成加载地图委托回调（隔离异源 GameInstance、预览世界及多 PIE 下的无归属 nullptr 广播）
+     * @param LoadedWorld 加载完成的新世界对象指针（地图加载失败时引擎可能传入 nullptr）
      */
     void OnPostLoadMap(UWorld* LoadedWorld);
 
@@ -351,6 +377,8 @@ private:
 
     float MaxLoadingTimeoutSeconds = 30.0f;
     FTimerHandle WatchdogTimerHandle;
+    FDelegateHandle TravelFailureHandle;
+    TFunction<double()> TimeProvider;
     double LoadingStartTimestamp = 0.0;
     double MapLoadFinishedTimestamp = 0.0;
     bool bIsFinishingTransition = false;
