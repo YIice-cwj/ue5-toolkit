@@ -36,6 +36,30 @@ IOnlineSessionPtr ResolveOnlineSessionInterface(const UWorld* WorldContext) {
     return DefaultOss != nullptr ? DefaultOss->GetSessionInterface() : nullptr;
 }
 
+/**
+ * @brief 清洗并校验主机连接地址是否不含空白、控制字符及 URL 注入分隔符
+ * @param InRawAddress 原始主机地址文本
+ * @param OutSanitized 校验通过时输出去首尾空白后的安全地址
+ * @return 合法返回 true，否则返回 false
+ */
+bool TrySanitizeHostAddress(const FString& InRawAddress, FString& OutSanitized) {
+    constexpr int32 MaxHostAddressLength = 255;
+    OutSanitized = InRawAddress.TrimStartAndEnd();
+    if (OutSanitized.IsEmpty() || OutSanitized.Len() > MaxHostAddressLength) {
+        OutSanitized.Reset();
+        return false;
+    }
+
+    for (const TCHAR Ch : OutSanitized) {
+        if (FChar::IsWhitespace(Ch) || FChar::IsControl(Ch)
+            || Ch == TEXT('?') || Ch == TEXT('#') || Ch == TEXT('/') || Ch == TEXT('\\')) {
+            OutSanitized.Reset();
+            return false;
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 /**
@@ -69,7 +93,7 @@ bool FOnlineSessionRoomAdapter::CreateRoom(
         return false;
     }
 
-    const IOnlineSessionPtr SessionInt = ResolveOnlineSessionInterface(WorldContext);
+    const IOnlineSessionPtr SessionInt = ResolveSessionInterface(WorldContext);
     if (!SessionInt.IsValid()) {
         GAME_LOG(Warning, TEXT("[OSS] 平台 OnlineSession 不可用，CreateRoom 降级返回 false。"));
         return false;
@@ -77,6 +101,16 @@ bool FOnlineSessionRoomAdapter::CreateRoom(
 
     if (SessionInt->GetNamedSession(DEFAULT_SESSION_NAME) != nullptr) {
         GAME_LOG(Warning, TEXT("[OSS] 命名会话 %s 已存在，拒绝重复创建。"), *DEFAULT_SESSION_NAME.ToString());
+        return false;
+    }
+
+    FString SanitizedHostAddress;
+    if (!Request.HostAddress.IsEmpty() && !TrySanitizeHostAddress(Request.HostAddress, SanitizedHostAddress)) {
+        GAME_LOG(
+            Warning,
+            TEXT("[OSS] CreateRoom 拒绝非法 HostAddress（含空白、控制字符或 URL 注入分隔符）: Room=%s"),
+            *Request.RoomName
+        );
         return false;
     }
 
@@ -89,6 +123,9 @@ bool FOnlineSessionRoomAdapter::CreateRoom(
     Settings.Set(SETTING_KEY_ROOM_NAME, Request.RoomName, EOnlineDataAdvertisementType::ViaOnlineServiceAndPing);
     Settings.Set(SETTING_KEY_MAP_PATH, Request.MapPath, EOnlineDataAdvertisementType::ViaOnlineServiceAndPing);
     Settings.Set(SETTING_KEY_GAME_PORT, Request.HostGamePort, EOnlineDataAdvertisementType::ViaOnlineServiceAndPing);
+    if (!SanitizedHostAddress.IsEmpty()) {
+        Settings.Set(SETTING_KEY_HOST_ADDRESS, SanitizedHostAddress, EOnlineDataAdvertisementType::ViaOnlineServiceAndPing);
+    }
 
     PrepareSessionInterface(SessionInt);
     if (CreateDelegateHandle.IsValid()) {
@@ -134,7 +171,7 @@ bool FOnlineSessionRoomAdapter::FindRooms(
         return false;
     }
 
-    const IOnlineSessionPtr SessionInt = ResolveOnlineSessionInterface(WorldContext);
+    const IOnlineSessionPtr SessionInt = ResolveSessionInterface(WorldContext);
     if (!SessionInt.IsValid()) {
         GAME_LOG(Warning, TEXT("[OSS] 平台 OnlineSession 不可用，FindRooms 降级返回 false。"));
         return false;
@@ -188,7 +225,7 @@ bool FOnlineSessionRoomAdapter::JoinRoomByIndex(
         return false;
     }
 
-    const IOnlineSessionPtr SessionInt = ResolveOnlineSessionInterface(WorldContext);
+    const IOnlineSessionPtr SessionInt = ResolveSessionInterface(WorldContext);
     if (!SessionInt.IsValid()) {
         GAME_LOG(Warning, TEXT("[OSS] 平台 OnlineSession 不可用，JoinRoomByIndex 降级返回 false。"));
         return false;
@@ -228,7 +265,7 @@ bool FOnlineSessionRoomAdapter::JoinRoomByIndex(
  * @return 异步流程成功发起返回 true
  */
 bool FOnlineSessionRoomAdapter::DestroyRoom(const UWorld* WorldContext) {
-    const IOnlineSessionPtr SessionInt = ResolveOnlineSessionInterface(WorldContext);
+    const IOnlineSessionPtr SessionInt = ResolveSessionInterface(WorldContext);
     if (!SessionInt.IsValid() || SessionInt->GetNamedSession(DEFAULT_SESSION_NAME) == nullptr) {
         return false;
     }
@@ -266,7 +303,7 @@ bool FOnlineSessionRoomAdapter::DestroyRoom(const UWorld* WorldContext) {
 void FOnlineSessionRoomAdapter::Shutdown(const UWorld* WorldContext) {
     if (const IOnlineSessionPtr ExactBoundSession = BoundSessionInterface.Pin()) {
         ClearAllHandlesFrom(ExactBoundSession);
-    } else if (const IOnlineSessionPtr ResolvedSession = ResolveOnlineSessionInterface(WorldContext)) {
+    } else if (const IOnlineSessionPtr ResolvedSession = ResolveSessionInterface(WorldContext)) {
         ClearAllHandlesFrom(ResolvedSession);
     }
 
@@ -277,6 +314,31 @@ void FOnlineSessionRoomAdapter::Shutdown(const UWorld* WorldContext) {
     DestroyDelegateHandle.Reset();
     CachedRooms.Empty();
     ActiveSessionSearch.Reset();
+}
+
+/**
+ * @brief 注入可选自定义 IOnlineSession 实现（供离线 Mock 单元测试或自定义会话后端覆盖；置空恢复默认 OSS 解析）
+ * @param InSessionInterfaceOverride 覆盖用的 IOnlineSession 共享指针
+ */
+void FOnlineSessionRoomAdapter::SetSessionInterfaceOverride(
+    TSharedPtr<IOnlineSession, ESPMode::ThreadSafe> InSessionInterfaceOverride
+) {
+    if (SessionInterfaceOverride != InSessionInterfaceOverride) {
+        Shutdown(nullptr);
+        SessionInterfaceOverride = MoveTemp(InSessionInterfaceOverride);
+    }
+}
+
+/**
+ * @brief 解析目标世界对应的 IOnlineSession（优先使用注入覆盖接口，否则回退至引擎 OSS）
+ * @param WorldContext 世界上下文指针
+ * @return 在线会话接口共享指针
+ */
+IOnlineSessionPtr FOnlineSessionRoomAdapter::ResolveSessionInterface(const UWorld* WorldContext) const {
+    if (SessionInterfaceOverride.IsValid()) {
+        return SessionInterfaceOverride;
+    }
+    return ResolveOnlineSessionInterface(WorldContext);
 }
 
 /**
@@ -307,7 +369,7 @@ IOnlineSessionPtr FOnlineSessionRoomAdapter::ResolveBoundOrFallbackSession(
     if (const IOnlineSessionPtr Bound = BoundSessionInterface.Pin()) {
         return Bound;
     }
-    return ResolveOnlineSessionInterface(WorldContext.Get());
+    return ResolveSessionInterface(WorldContext.Get());
 }
 
 /**
@@ -379,7 +441,21 @@ void FOnlineSessionRoomAdapter::HandleFindComplete(TWeakObjectPtr<const UWorld> 
             SearchResult.Session.SessionSettings.Get(SETTING_KEY_ROOM_NAME, Item.RoomName);
             SearchResult.Session.SessionSettings.Get(SETTING_KEY_MAP_PATH, Item.MapPath);
             SearchResult.Session.SessionSettings.Get(SETTING_KEY_GAME_PORT, Item.HostGamePort);
-            SearchResult.Session.SessionSettings.Get(SETTING_KEY_HOST_ADDRESS, Item.HostAddress);
+            FString RawHostAddress;
+            SearchResult.Session.SessionSettings.Get(SETTING_KEY_HOST_ADDRESS, RawHostAddress);
+            if (!RawHostAddress.IsEmpty()) {
+                FString ValidatedHostAddress;
+                if (TrySanitizeHostAddress(RawHostAddress, ValidatedHostAddress)) {
+                    Item.HostAddress = MoveTemp(ValidatedHostAddress);
+                } else {
+                    GAME_LOG_THROTTLE(
+                        5.0,
+                        Warning,
+                        TEXT("[OSS] 搜索结果包含非法 %s（含空白、控制字符或注入字符），已丢弃以防 Travel URL 注入。"),
+                        *SETTING_KEY_HOST_ADDRESS.ToString()
+                    );
+                }
+            }
             bAnyMissingHostAddress |= Item.HostAddress.IsEmpty();
             Item.MaxPlayers = SearchResult.Session.SessionSettings.NumPublicConnections;
             Item.CurrentPlayers = FMath::Max(0, Item.MaxPlayers - SearchResult.Session.NumOpenPublicConnections);

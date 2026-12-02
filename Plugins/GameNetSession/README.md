@@ -40,14 +40,14 @@ SessionSub.SendLanDiscoveryProbe();
 ### 局域网信标广播
 
 - `FLanBeaconBroadcaster` 组合 `FLanUdpSocketChannel`、`FLanRoomDiscoveryTable` 与 `FJsonNetSerializer`。
-- 房主在 `StartHosting` / `UpdateHostedRoom` 时预编码紧凑 JSON 负载并缓存，后续探测应答与主动宣告不再重复反射。
+- 房主在 `StartHosting` / `UpdateHostedRoom` 时预编码紧凑 JSON 负载并缓存，后续探测应答与主动宣告不再重复反射；房主探测应答内置有界每源令牌桶限频（默认突发 2 次、4 次/秒、最多追踪 256 个来源 IP）以遏制伪造源 UDP 反射放大。
 - 所有数据报复用 `FNetPacketCodec` 的 `0x5545` 魔数与 16 字节头，单包负载上限 4096 字节。
 - 长度截断、魔数不符或 JSON 损坏的杂包在入口直接丢弃。
 
 ### 房间发现与 RTT
 
 - 发现表在发出探测时分配递增 `SequenceId` 并记录本地单调时钟；多房主回显同一序号时分别计算各自 RTT。
-- 全字段校验覆盖端口范围、人数边界与主机地址防 URL 注入；未填写固定地址时自动回填 UDP 来源 IP。
+- 全字段校验覆盖端口范围、人数边界与主机地址防 URL 注入；校验通过后强制以实际 UDP 来源 IP `SenderIp` 覆盖 `HostAddress`，并拒绝异源同 `RoomId` 覆盖以防房间劫持。
 - 房间总数硬上限 `MAX_DISCOVERED_ROOMS = 256`，待回收探测上限 `MAX_PENDING_PROBES = 64`。
 - 过期房间由 `PruneExpiredRooms` 淘汰，拷贝到局部数组后再逐条触发 `OnLanRoomExpired`，允许回调内重入 `Stop()`。
 
@@ -61,7 +61,8 @@ SessionSub.SendLanDiscoveryProbe();
 ### OSS 会话适配
 
 - `FOnlineSessionRoomAdapter` 独立管理 `IOnlineSession` 异步委托，把 `FOnlineSessionSearchResult` 映射为纯值类型 `FGameNetRoomDescriptor`。
-- 内置线程安全 `AliveToken` 存活守卫与原接口 `BoundSessionInterface` 精确解绑，PIE 多实例切换时零悬空回调。
+- 通用 OSS 搜索结果默认不携带直连主机地址，业务应通过 `JoinOnlineRoomByIndex` 加入并由平台解析连接串；若直连后端需要通过 `TravelToRoom` 跳转，可在 `FGameNetCreateRoomRequest::HostAddress` 填入主机地址（非空时自动写入 `GAMENET_HOST_ADDRESS`）。
+- 内置 `AliveToken` 存活守卫与原接口 `BoundSessionInterface` 精确解绑，PIE 多实例切换时零悬空回调；退出房间由业务显式调用 `DestroyOnlineRoom()` 释放平台会话。
 - 未配置 OSS 时 `CreateOnlineRoom` 等接口安全返回 `false`，不会崩溃。
 - 兼容同步回调的状态机推进，异步成功只广播一次终态。
 

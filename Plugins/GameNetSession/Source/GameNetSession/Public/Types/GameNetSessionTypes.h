@@ -137,6 +137,9 @@ public:
     FString MapPath{TEXT("/Engine/Maps/Entry")};
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "GameNet|Session")
+    FString HostAddress;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "GameNet|Session")
     int32 HostGamePort{7777};
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "GameNet|Session")

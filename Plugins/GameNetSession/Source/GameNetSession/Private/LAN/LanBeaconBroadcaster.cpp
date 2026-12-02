@@ -122,6 +122,7 @@ void FLanBeaconBroadcaster::Stop() {
     DiscoveryTable.Reset();
     HostedRoom.Reset();
     CachedHostedRoomPayload.Reset();
+    ProbeRateLimitBuckets.Reset();
     Role = EGameNetLanRole::Inactive;
 }
 
@@ -293,6 +294,15 @@ void FLanBeaconBroadcaster::ProcessReceivedDatagram(const FLanReceivedDatagram& 
     }
 
     if (Role == EGameNetLanRole::Hosting && DecodedHeader.MessageId == LAN_DISCOVERY_PROBE_MSG_ID) {
+        if (!TryConsumeProbeReplyToken(Datagram.SenderIp)) {
+            GAME_LOG_THROTTLE(
+                1.0,
+                Verbose,
+                TEXT("[LAN/Beacon] 探测应答触发每源限频，已丢弃探测包: SenderIp=%s"),
+                *Datagram.SenderIp
+            );
+            return;
+        }
         (void)SendAnnouncementFrame(DecodedHeader.SequenceId, Datagram.SenderIp, Datagram.SenderPort);
         return;
     }
@@ -304,6 +314,49 @@ void FLanBeaconBroadcaster::ProcessReceivedDatagram(const FLanReceivedDatagram& 
         );
         HandleAnnouncementPayload(DecodedHeader, PayloadView, Datagram.SenderIp);
     }
+}
+
+/**
+ * @brief 按来源 IP 执行有界令牌桶探测应答限频，遏制伪造源 UDP 反射放大与内存洪泛
+ * @param SenderIp 探测数据报发送方 IPv4 字符串
+ * @return 仍有可用令牌并放行应答返回 true，超出限频返回 false
+ */
+bool FLanBeaconBroadcaster::TryConsumeProbeReplyToken(const FString& SenderIp) {
+    FProbeRateLimitBucket* Bucket = ProbeRateLimitBuckets.Find(SenderIp);
+    if (Bucket == nullptr) {
+        if (ProbeRateLimitBuckets.Num() >= MAX_TRACKED_PROBE_SOURCES) {
+            FString OldestIp;
+            double OldestTimestamp = TNumericLimits<double>::Max();
+            for (auto It = ProbeRateLimitBuckets.CreateIterator(); It; ++It) {
+                if ((MonotonicClockSeconds - It.Value().LastRefillSeconds) >= PROBE_SOURCE_IDLE_EVICT_SECONDS) {
+                    It.RemoveCurrent();
+                } else if (It.Value().LastRefillSeconds < OldestTimestamp) {
+                    OldestTimestamp = It.Value().LastRefillSeconds;
+                    OldestIp = It.Key();
+                }
+            }
+            if (ProbeRateLimitBuckets.Num() >= MAX_TRACKED_PROBE_SOURCES && !OldestIp.IsEmpty()) {
+                ProbeRateLimitBuckets.Remove(OldestIp);
+            }
+        }
+        FProbeRateLimitBucket NewBucket;
+        NewBucket.Tokens = FMath::Max(0.0, DEFAULT_PROBE_REPLY_BURST - 1.0);
+        NewBucket.LastRefillSeconds = MonotonicClockSeconds;
+        ProbeRateLimitBuckets.Add(SenderIp, NewBucket);
+        return true;
+    }
+
+    const double ElapsedSeconds = FMath::Max(0.0, MonotonicClockSeconds - Bucket->LastRefillSeconds);
+    Bucket->Tokens = FMath::Min(
+        DEFAULT_PROBE_REPLY_BURST,
+        Bucket->Tokens + (ElapsedSeconds * DEFAULT_PROBE_REPLY_REFILL_PER_SECOND)
+    );
+    Bucket->LastRefillSeconds = MonotonicClockSeconds;
+    if (Bucket->Tokens < 1.0) {
+        return false;
+    }
+    Bucket->Tokens -= 1.0;
+    return true;
 }
 
 /**

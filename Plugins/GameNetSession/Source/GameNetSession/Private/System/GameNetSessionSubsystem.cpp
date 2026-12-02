@@ -100,6 +100,7 @@ void UGameNetSessionSubsystem::Deinitialize() {
     }
     LanBeacon.Stop();
     SessionState = EGameNetSessionState::Idle;
+    OnSessionStateChangedNative.Clear();
 
     Super::Deinitialize();
 }
@@ -279,10 +280,7 @@ bool UGameNetSessionSubsystem::TravelToListenServer(
  * @return 本地 PlayerController 有效且发起跳转返回 true
  */
 bool UGameNetSessionSubsystem::TravelToRoom(const FGameNetRoomDescriptor& Room, const FString& ExtraOptions) {
-    const EGameNetSessionState PreviousState = SessionState;
-    SetSessionState(EGameNetSessionState::Joining);
     if (UNetTravelLibrary::ExecuteClientRoomTravel(GetWorld(), Room, ExtraOptions).IsFailure()) {
-        SetSessionState(PreviousState);
         return false;
     }
 
@@ -319,6 +317,7 @@ void UGameNetSessionSubsystem::SetSessionState(EGameNetSessionState NewState) {
     }
     SessionState = NewState;
     OnSessionStateChanged.Broadcast(SessionState);
+    OnSessionStateChangedNative.Broadcast(SessionState);
 }
 
 /**
@@ -341,6 +340,7 @@ bool UGameNetSessionSubsystem::ExecuteOnlineTransition(
     }
     if (SessionState == PendingState && PreviousState != PendingState) {
         OnSessionStateChanged.Broadcast(SessionState);
+        OnSessionStateChangedNative.Broadcast(SessionState);
     }
     return true;
 }
@@ -389,6 +389,8 @@ void UGameNetSessionSubsystem::HandleOnlineAdapterOperationCompleted(
                     *TravelResult.GetError().ToString()
                 );
                 bEffectiveSuccess = false;
+            } else {
+                LanBeacon.Stop();
             }
             SetSessionState(EGameNetSessionState::Idle);
         }

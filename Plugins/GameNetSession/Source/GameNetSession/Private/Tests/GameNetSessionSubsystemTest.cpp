@@ -40,19 +40,32 @@ bool FGameNetSessionSubsystemTest::RunTest([[maybe_unused]] const FString& Param
     );
     TestEqual(TEXT("初始会话状态为 Idle"), HostSession.GetSessionState(), EGameNetSessionState::Idle);
 
+    int32 ClientStateChanges = 0;
+    int32 HostStateChanges = 0;
+    ClientSession.OnSessionStateChangedNative.AddLambda([&ClientStateChanges](EGameNetSessionState) {
+        ++ClientStateChanges;
+    });
+    HostSession.OnSessionStateChangedNative.AddLambda([&HostStateChanges](EGameNetSessionState) {
+        ++HostStateChanges;
+    });
+
     FGameNetRoomDescriptor DummyRoom;
     DummyRoom.HostAddress = TEXT("192.168.1.25");
     DummyRoom.HostGamePort = 8888;
     TestFalse(TEXT("无本地 PlayerController 时 TravelToRoom 安全返回 false"), ClientSession.TravelToRoom(DummyRoom));
+    TestEqual(TEXT("同步失败的 TravelToRoom 保持原 Idle 状态"), ClientSession.GetSessionState(), EGameNetSessionState::Idle);
+    TestEqual(TEXT("Idle 态同步失败 TravelToRoom 必须产生 0 次虚假状态变更广播"), ClientStateChanges, 0);
     TestFalse(TEXT("非法地图路径 TravelToListenServer 安全返回 false"), HostSession.TravelToListenServer(TEXT(""), 7777));
 
     FGameNetCreateRoomRequest BadReq;
     BadReq.RoomName.Empty();
     TestFalse(TEXT("CreateOnlineRoom 非法参数安全返回 false"), HostSession.CreateOnlineRoom(BadReq, 0));
     TestEqual(TEXT("CreateOnlineRoom 失败后状态安全回滚为 Idle"), HostSession.GetSessionState(), EGameNetSessionState::Idle);
+    TestEqual(TEXT("CreateOnlineRoom 同步拒绝必须产生 0 次虚假状态广播"), HostStateChanges, 0);
     TestFalse(TEXT("FindOnlineRooms 非法条数安全返回 false"), ClientSession.FindOnlineRooms(true, 0, 0));
     TestEqual(TEXT("FindOnlineRooms 失败后状态安全回滚为 Idle"), ClientSession.GetSessionState(), EGameNetSessionState::Idle);
     TestFalse(TEXT("JoinOnlineRoomByIndex 越界下标安全返回 false"), ClientSession.JoinOnlineRoomByIndex(0, 0));
+    TestEqual(TEXT("Find/Join 同步拒绝均必须产生 0 次虚假状态广播"), ClientStateChanges, 0);
     TestFalse(TEXT("DestroyOnlineRoom 无活跃命名会话安全返回 false"), HostSession.DestroyOnlineRoom());
     TestEqual(TEXT("无在线搜索结果时返回空数组"), ClientSession.GetOnlineSearchResults().Num(), 0);
     TestEqual(TEXT("无在线搜索结果时返回空引用"), ClientSession.GetOnlineSearchResultsRef().Num(), 0);
@@ -68,6 +81,14 @@ bool FGameNetSessionSubsystemTest::RunTest([[maybe_unused]] const FString& Param
 
     TestTrue(TEXT("子系统启动局域网发现成功"), ClientSession.StartLanDiscovery(0, TEXT("127.0.0.1")));
     TestEqual(TEXT("客户端会话状态切换至 Searching"), ClientSession.GetSessionState(), EGameNetSessionState::Searching);
+    const int32 ChangesBeforeSearchingTravelFail = ClientStateChanges;
+    TestFalse(TEXT("Searching 态下同步失败的 TravelToRoom 返回 false"), ClientSession.TravelToRoom(DummyRoom));
+    TestEqual(TEXT("Searching 态下失败 TravelToRoom 保持原 Searching 状态且不破坏信标"), ClientSession.GetSessionState(), EGameNetSessionState::Searching);
+    TestEqual(
+        TEXT("Searching 态下同步失败 TravelToRoom 必须产生 0 次 Joining->Searching 虚假双广播"),
+        ClientStateChanges,
+        ChangesBeforeSearchingTravelFail
+    );
 
     TestTrue(
         TEXT("客户端子系统发出探测包成功"),

@@ -15,6 +15,7 @@
 #include "GameNetSessionSubsystem.generated.h"
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnGameNetSessionStateChanged, EGameNetSessionState, NewState);
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnGameNetSessionStateChangedNative, EGameNetSessionState);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnGameNetLanRoomDiscovered, const FGameNetRoomDescriptor&, Room);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnGameNetLanRoomExpired, const FString&, RoomId);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnGameNetOnlineOpCompleted, FName, OperationName, bool, bSucceeded);
@@ -234,6 +235,8 @@ public:
 public:
     UPROPERTY(BlueprintAssignable, Category = "GameNet|Session")
     FOnGameNetSessionStateChanged OnSessionStateChanged;
+
+    FOnGameNetSessionStateChangedNative OnSessionStateChangedNative;
 
     UPROPERTY(BlueprintAssignable, Category = "GameNet|Session")
     FOnGameNetLanRoomDiscovered OnLanRoomDiscovered;

@@ -149,6 +149,74 @@ bool FGameNetLanBeaconBroadcasterTest::RunTest([[maybe_unused]] const FString& P
     HostBeacon.Stop();
     TestEqual(TEXT("Stop 后端口归零"), HostBeacon.GetBoundPort(), 0);
     TestFalse(TEXT("Stop 后状态变为非活跃"), HostBeacon.IsActive());
+
+    FLanBeaconBroadcaster RateLimitHost(2.0f);
+    FLanBeaconBroadcaster RateLimitClient(2.0f);
+    TestTrue(TEXT("限频测试房主启动成功"), RateLimitHost.StartHosting(HostedDesc, 0, TEXT("127.0.0.1")));
+    TestTrue(TEXT("限频测试客户端启动成功"), RateLimitClient.StartDiscovery(0, TEXT("127.0.0.1")));
+
+    int32 RateLimitReplies = 0;
+    RateLimitClient.OnRoomDiscovered().AddLambda([&RateLimitReplies](const FGameNetRoomDescriptor&) {
+        ++RateLimitReplies;
+    });
+
+    FGameNetLanEndpoint RateLimitHostEp;
+    RateLimitHostEp.IpAddress = TEXT("127.0.0.1");
+    RateLimitHostEp.Port = RateLimitHost.GetBoundPort();
+    for (int32 BurstIdx = 0; BurstIdx < 6; ++BurstIdx) {
+        TestTrue(TEXT("客户端突发送探测包成功"), RateLimitClient.SendDiscoveryProbe(RateLimitHostEp));
+    }
+
+    TestTrue(TEXT("限频测试房主感知突发探测到达"), RateLimitHost.WaitForIncomingData(1.0));
+    for (int32 DrainPass = 0; DrainPass < 8; ++DrainPass) {
+        RateLimitHost.Tick(0.0f);
+        if (!RateLimitHost.WaitForIncomingData(0.02)) {
+            break;
+        }
+    }
+
+    TestTrue(TEXT("限频测试客户端感知受限频后的回包"), RateLimitClient.WaitForIncomingData(1.0));
+    for (int32 DrainPass = 0; DrainPass < 8; ++DrainPass) {
+        RateLimitClient.Tick(0.01f);
+        if (!RateLimitClient.WaitForIncomingData(0.02)) {
+            break;
+        }
+    }
+    TestEqual(
+        TEXT("单源突发 6 次探测必须被令牌桶限幅至恰好 2 次回包"),
+        RateLimitReplies,
+        static_cast<int32>(FLanBeaconBroadcaster::DEFAULT_PROBE_REPLY_BURST)
+    );
+
+    RateLimitHost.Tick(0.5f);
+    TestTrue(TEXT("时间推进令牌补充后再次探测"), RateLimitClient.SendDiscoveryProbe(RateLimitHostEp));
+    TestTrue(TEXT("房主收到补充后的新探测"), RateLimitHost.WaitForIncomingData(1.0));
+    RateLimitHost.Tick(0.0f);
+    TestTrue(TEXT("客户端收到补充令牌后的新回包"), RateLimitClient.WaitForIncomingData(1.0));
+    RateLimitClient.Tick(0.01f);
+    TestEqual(TEXT("令牌补充后允许恢复应答"), RateLimitReplies, 3);
+
+    const int32 TotalUniqueSources = FLanBeaconBroadcaster::MAX_TRACKED_PROBE_SOURCES + 24;
+    for (int32 SourceIdx = 0; SourceIdx < TotalUniqueSources; ++SourceIdx) {
+        const FString SpoofedIp = FString::Printf(TEXT("10.%d.%d.1"), SourceIdx / 256, SourceIdx % 256);
+        TestTrue(TEXT("新伪造来源首次探测获得初始突发令牌"), RateLimitHost.TestTryConsumeProbeReplyToken(SpoofedIp));
+        TestTrue(
+            TEXT("探测限频源追踪表必须严格封顶于 MAX_TRACKED_PROBE_SOURCES 防内存洪泛"),
+            RateLimitHost.GetTrackedProbeSourceCount() <= FLanBeaconBroadcaster::MAX_TRACKED_PROBE_SOURCES
+        );
+    }
+    TestEqual(
+        TEXT("持续伪造新源后追踪表容量封顶为 256"),
+        RateLimitHost.GetTrackedProbeSourceCount(),
+        FLanBeaconBroadcaster::MAX_TRACKED_PROBE_SOURCES
+    );
+
+    RateLimitHost.Tick(11.0f);
+    TestTrue(TEXT("超过静默淘汰阈值后新源触发闲置桶批量清理"), RateLimitHost.TestTryConsumeProbeReplyToken(TEXT("10.99.99.99")));
+    TestEqual(TEXT("过期闲置来源桶全部淘汰后仅余最新 1 桶"), RateLimitHost.GetTrackedProbeSourceCount(), 1);
+
+    RateLimitHost.Stop();
+    RateLimitClient.Stop();
     return true;
 }
 

@@ -109,7 +109,21 @@ public:
         return OperationCompletedDelegate;
     }
 
+    /**
+     * @brief 注入可选自定义 IOnlineSession 实现（供离线 Mock 单元测试或自定义会话后端覆盖；置空恢复默认 OSS 解析）
+     * @param InSessionInterfaceOverride 覆盖用的 IOnlineSession 共享指针
+     */
+    void SetSessionInterfaceOverride(TSharedPtr<IOnlineSession, ESPMode::ThreadSafe> InSessionInterfaceOverride);
+
 private:
+    /**
+     * @brief 解析目标世界对应的 IOnlineSession（优先使用注入覆盖接口，否则回退至引擎 OSS）
+     * @param WorldContext 世界上下文指针
+     * @return 在线会话接口共享指针
+     */
+    [[nodiscard]] TSharedPtr<IOnlineSession, ESPMode::ThreadSafe> ResolveSessionInterface(
+        const UWorld* WorldContext
+    ) const;
     /**
      * @brief 准备并绑定目标在线会话接口；若发生跨 PIE 实例切换则先从旧接口清理全部残留句柄
      * @param SessionInt 目标 IOnlineSession 智能指针
@@ -164,6 +178,7 @@ private:
 
 private:
     TSharedRef<bool, ESPMode::ThreadSafe> AliveToken;
+    TSharedPtr<IOnlineSession, ESPMode::ThreadSafe> SessionInterfaceOverride;
     TWeakPtr<IOnlineSession, ESPMode::ThreadSafe> BoundSessionInterface;
     TSharedPtr<FOnlineSessionSearch> ActiveSessionSearch;
     TArray<FGameNetRoomDescriptor> CachedRooms;

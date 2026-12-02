@@ -23,9 +23,18 @@ public:
     static constexpr int32 DEFAULT_BEACON_PORT = 15777;
     static constexpr uint32 MAX_BEACON_PAYLOAD_BYTES = 4096;
     static constexpr float DEFAULT_ROOM_EXPIRATION_SECONDS = 8.0f;
+    static constexpr double DEFAULT_PROBE_REPLY_BURST = 2.0;
+    static constexpr double DEFAULT_PROBE_REPLY_REFILL_PER_SECOND = 4.0;
+    static constexpr int32 MAX_TRACKED_PROBE_SOURCES = 256;
 
 private:
     static constexpr int32 MAX_PUMP_DATAGRAMS_PER_TICK = 64;
+    static constexpr double PROBE_SOURCE_IDLE_EVICT_SECONDS = 10.0;
+
+    struct FProbeRateLimitBucket {
+        double Tokens{DEFAULT_PROBE_REPLY_BURST};
+        double LastRefillSeconds{0.0};
+    };
 
 public:
     /**
@@ -160,6 +169,25 @@ public:
         return RoomExpiredDelegate;
     }
 
+    /**
+     * @brief 获取当前被限频追踪的探测来源 IP 桶数量（严格受 MAX_TRACKED_PROBE_SOURCES 上限约束）
+     * @return 活跃来源桶数
+     */
+    [[nodiscard]] int32 GetTrackedProbeSourceCount() const noexcept {
+        return ProbeRateLimitBuckets.Num();
+    }
+
+#if WITH_AUTOMATION_TESTS
+    /**
+     * @brief 自动化测试入口：按指定来源 IP 消费探测应答令牌以确定性验证限频与 256 桶淘汰逻辑
+     * @param SenderIp 模拟探测来源 IP
+     * @return 允许应答返回 true，触发限频返回 false
+     */
+    bool TestTryConsumeProbeReplyToken(const FString& SenderIp) {
+        return TryConsumeProbeReplyToken(SenderIp);
+    }
+#endif
+
 private:
     /**
      * @brief 校验房主广播房间描述符的核心业务字段合法性
@@ -197,6 +225,13 @@ private:
     void ProcessReceivedDatagram(const FLanReceivedDatagram& Datagram);
 
     /**
+     * @brief 按来源 IP 执行有界令牌桶探测应答限频，遏制伪造源 UDP 反射放大与内存洪泛
+     * @param SenderIp 探测数据报发送方 IPv4 字符串
+     * @return 仍有可用令牌并放行应答返回 true，超出限频返回 false
+     */
+    [[nodiscard]] bool TryConsumeProbeReplyToken(const FString& SenderIp);
+
+    /**
      * @brief 客户端处理房主宣告负载并同步更新发现缓存表与事件委托
      * @param AnnounceHeader 宣告报文头
      * @param Payload UTF-8 JSON 负载切片
@@ -215,6 +250,7 @@ private:
     EGameNetLanRole Role{EGameNetLanRole::Inactive};
     FGameNetRoomDescriptor HostedRoom;
     double MonotonicClockSeconds{0.0};
+    TMap<FString, FProbeRateLimitBucket> ProbeRateLimitBuckets;
     TArray<uint8> SendScratchBuffer;
     TArray<uint8> CachedHostedRoomPayload;
     FLanReceivedDatagram ReceivedDatagramScratch;
