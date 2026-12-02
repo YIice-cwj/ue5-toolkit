@@ -59,7 +59,7 @@ UGameplayMessageSubsystem::Get(this).BroadcastMessage(
 ```
 
 - 回调签名支持 `void (TOwner::*)(FGameplayTag, const T&)` 与 `void (TOwner::*)(const T&)`，也接受等价的 `TFunction`。
-- 工作线程改用 `EnqueueMessage` 入队，随后在 GameThread 调用 `FlushPendingMessages()` 排空派发。
+- 工作线程改用 `EnqueueMessage` 入队，由框架自动合并调度 `AsyncTask(GameThread)` 排空派发（亦可按需在 GameThread 主动调用 `FlushPendingMessages()` 提前排空）。
 
 ## 核心能力
 
@@ -77,7 +77,7 @@ UGameplayMessageSubsystem::Get(this).BroadcastMessage(
 ### 跨线程入队
 - `EnqueueMessage` 使用 `TMpscQueue` + `std::memory_order_seq_cst` 合并唤醒，任意工作线程可调用。
 - 主线程预缓存 `CachedOwnerWeak`，工作线程不触碰 `GUObjectArray`。
-- 入队后的消息需由 GameThread 调用 `FlushPendingMessages()` 完成派发。
+- 入队后自动经 `AsyncTask(GameThread)` 合并唤醒排空派发，测试或主线程同步点也可显式调用 `FlushPendingMessages()` 立即排空。
 
 ### 监听句柄与生命周期
 - `FGameplayMessageListenerHandle` 为 RAII 句柄：最后一份副本析构自动注销，也可显式 `Unregister()`。
