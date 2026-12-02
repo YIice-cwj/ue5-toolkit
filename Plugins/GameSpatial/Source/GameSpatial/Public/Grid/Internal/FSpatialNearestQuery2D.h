@@ -50,27 +50,27 @@ namespace Game::Spatial::Detail {
             }
 
             double ClosestDistSq = static_cast<double>(MaxSearchRadius) * static_cast<double>(MaxSearchRadius);
-            const TElement* BestCandidate = nullptr;
+            TOptional<TElement> BestCandidate;
 
             auto ConsiderElement = [&Center, &ClosestDistSq, &BestCandidate, &Predicate](
                 const TElement& Item,
                 const FVector2D& Loc
             ) {
                 const double DistSq = FVector2D::DistSquared(Center, Loc);
-                if (DistSq > ClosestDistSq || (BestCandidate != nullptr && DistSq == ClosestDistSq)) {
+                if (DistSq > ClosestDistSq || (BestCandidate.IsSet() && DistSq == ClosestDistSq)) {
                     return;
                 }
                 if (Game::Spatial::Private::InvokePredicate(Predicate, Item, Loc)) {
                     ClosestDistSq = DistSq;
-                    BestCandidate = &Item;
+                    BestCandidate.Emplace(Item);
                 }
             };
 
             ExpandNearestSearch(Container, Center, ClosestDistSq, ConsiderElement);
-            if (BestCandidate == nullptr) {
+            if (!BestCandidate.IsSet()) {
                 return false;
             }
-            OutNearest = *BestCandidate;
+            OutNearest = MoveTemp(*BestCandidate);
             return true;
         }
 
@@ -99,8 +99,9 @@ namespace Game::Spatial::Detail {
                 return;
             }
 
-            TSpatialKNearestBuffer<TElement, 16> Buffer(K);
-            FillKNearestBuffer(Container, Center, MaxSearchRadius, K, Buffer, Forward<TPredicate>(Predicate));
+            const int32 EffectiveK = FMath::Min(K, Container.Num());
+            TSpatialKNearestBuffer<TElement, 16> Buffer(EffectiveK);
+            FillKNearestBuffer(Container, Center, MaxSearchRadius, EffectiveK, Buffer, Forward<TPredicate>(Predicate));
             Buffer.Emit(Forward<TConsumer>(Consumer));
         }
 
@@ -129,8 +130,9 @@ namespace Game::Spatial::Detail {
                 return;
             }
 
-            TSpatialKNearestBuffer<TElement, 16> Buffer(K);
-            FillKNearestBuffer(Container, Center, MaxSearchRadius, K, Buffer, Forward<TPredicate>(Predicate));
+            const int32 EffectiveK = FMath::Min(K, Container.Num());
+            TSpatialKNearestBuffer<TElement, 16> Buffer(EffectiveK);
+            FillKNearestBuffer(Container, Center, MaxSearchRadius, EffectiveK, Buffer, Forward<TPredicate>(Predicate));
             OutNearestList.Reserve(Buffer.Num());
             Buffer.Emit([&OutNearestList](const TElement& Item) { OutNearestList.Add(Item); });
         }

@@ -50,7 +50,7 @@ bool UGameSpatialSubsystem::RegisterActor(AActor* Actor, FGameplayTag LayerTag) 
     FActorSpatialEntry& Entry = TrackedActors.FindOrAdd(ActorKey);
 
     if (!Entry.LayerTag.IsValid()) {
-        LayeredGrids.FindOrAdd(ResolvedTag).Insert(ActorKey, Location);
+        FindOrCreateLayerGrid(ResolvedTag).Insert(ActorKey, Location);
         Entry.LayerTag = ResolvedTag;
         Entry.LastLocation = Location;
         return true;
@@ -60,18 +60,19 @@ bool UGameSpatialSubsystem::RegisterActor(AActor* Actor, FGameplayTag LayerTag) 
         if (Entry.LastLocation == Location) {
             return true;
         }
-        LayeredGrids.FindChecked(ResolvedTag).Update(ActorKey, Location);
+        FindOrCreateLayerGrid(ResolvedTag).Update(ActorKey, Location);
         Entry.LastLocation = Location;
         return true;
     }
 
-    TSpatialHashGrid3D<TObjectKey<AActor>>& OldGrid = LayeredGrids.FindChecked(Entry.LayerTag);
-    OldGrid.Remove(ActorKey);
-    if (OldGrid.IsEmpty()) {
-        LayeredGrids.Remove(Entry.LayerTag);
+    if (TSpatialHashGrid3D<TObjectKey<AActor>>* OldGrid = FindMutableLayerGrid(Entry.LayerTag)) {
+        OldGrid->Remove(ActorKey);
+        if (OldGrid->IsEmpty()) {
+            LayeredGrids.Remove(Entry.LayerTag);
+        }
     }
 
-    LayeredGrids.FindOrAdd(ResolvedTag).Insert(ActorKey, Location);
+    FindOrCreateLayerGrid(ResolvedTag).Insert(ActorKey, Location);
     Entry.LayerTag = ResolvedTag;
     Entry.LastLocation = Location;
     return true;
@@ -109,10 +110,11 @@ bool UGameSpatialSubsystem::UnregisterActor(AActor* Actor) {
         return false;
     }
 
-    TSpatialHashGrid3D<TObjectKey<AActor>>& Grid = LayeredGrids.FindChecked(Entry.LayerTag);
-    Grid.Remove(ActorKey);
-    if (Grid.IsEmpty()) {
-        LayeredGrids.Remove(Entry.LayerTag);
+    if (TSpatialHashGrid3D<TObjectKey<AActor>>* Grid = FindMutableLayerGrid(Entry.LayerTag)) {
+        Grid->Remove(ActorKey);
+        if (Grid->IsEmpty()) {
+            LayeredGrids.Remove(Entry.LayerTag);
+        }
     }
     return true;
 }
@@ -153,7 +155,9 @@ bool UGameSpatialSubsystem::UpdateActorLocation(AActor* Actor, const FVector& Ne
         return true;
     }
 
-    LayeredGrids.FindChecked(Entry->LayerTag).Update(ActorKey, NewLocation);
+    if (TSpatialHashGrid3D<TObjectKey<AActor>>* Grid = FindMutableLayerGrid(Entry->LayerTag)) {
+        Grid->Update(ActorKey, NewLocation);
+    }
     Entry->LastLocation = NewLocation;
     return true;
 }
@@ -184,9 +188,10 @@ void UGameSpatialSubsystem::QueryActorsInRadius(
     FGameplayTag LayerTag
 ) const {
     OutActors.Reset();
-    ForEachActorInRadius(Center, Radius, [&OutActors](AActor* Actor) {
-        OutActors.Add(Actor);
-    }, LayerTag);
+    if (const TSpatialHashGrid3D<TObjectKey<AActor>>* Grid = FindLayerGrid(LayerTag)) {
+        auto Collector = [&OutActors](AActor* Actor) { OutActors.Add(Actor); };
+        Grid->QueryRadiusMatching(Center, Radius, MakeOperationalActorConsumer(Collector));
+    }
 }
 
 /**
@@ -207,9 +212,10 @@ void UGameSpatialSubsystem::QueryActorsInCone(
     FGameplayTag LayerTag
 ) const {
     OutActors.Reset();
-    ForEachActorInCone(Apex, Direction, Radius, HalfAngleDegrees, [&OutActors](AActor* Actor) {
-        OutActors.Add(Actor);
-    }, LayerTag);
+    if (const TSpatialHashGrid3D<TObjectKey<AActor>>* Grid = FindLayerGrid(LayerTag)) {
+        auto Collector = [&OutActors](AActor* Actor) { OutActors.Add(Actor); };
+        Grid->QueryConeMatching(Apex, Direction, Radius, HalfAngleDegrees, MakeOperationalActorConsumer(Collector));
+    }
 }
 
 /**
@@ -228,9 +234,10 @@ void UGameSpatialSubsystem::QueryActorsInCylinder(
     FGameplayTag LayerTag
 ) const {
     OutActors.Reset();
-    ForEachActorInCylinder(Center, Radius, HalfHeight, [&OutActors](AActor* Actor) {
-        OutActors.Add(Actor);
-    }, LayerTag);
+    if (const TSpatialHashGrid3D<TObjectKey<AActor>>* Grid = FindLayerGrid(LayerTag)) {
+        auto Collector = [&OutActors](AActor* Actor) { OutActors.Add(Actor); };
+        Grid->QueryCylinderMatching(Center, Radius, HalfHeight, MakeOperationalActorConsumer(Collector));
+    }
 }
 
 /**
@@ -245,9 +252,10 @@ void UGameSpatialSubsystem::QueryActorsInAABB(
     FGameplayTag LayerTag
 ) const {
     OutActors.Reset();
-    ForEachActorInAABB(Box, [&OutActors](AActor* Actor) {
-        OutActors.Add(Actor);
-    }, LayerTag);
+    if (const TSpatialHashGrid3D<TObjectKey<AActor>>* Grid = FindLayerGrid(LayerTag)) {
+        auto Collector = [&OutActors](AActor* Actor) { OutActors.Add(Actor); };
+        Grid->QueryAABBMatching(Box, MakeOperationalActorConsumer(Collector));
+    }
 }
 
 /**
@@ -328,7 +336,7 @@ void UGameSpatialSubsystem::QueryKNearestActors(
  */
 void UGameSpatialSubsystem::ClearLayer(FGameplayTag LayerTag) {
     const FGameplayTag ResolvedTag = ResolveLayerTag(LayerTag);
-    const TSpatialHashGrid3D<TObjectKey<AActor>>* Grid = LayeredGrids.Find(ResolvedTag);
+    const TSpatialHashGrid3D<TObjectKey<AActor>>* Grid = FindMutableLayerGrid(ResolvedTag);
     if (Grid == nullptr) {
         return;
     }
@@ -354,7 +362,7 @@ void UGameSpatialSubsystem::ClearAll() {
  */
 int32 UGameSpatialSubsystem::PruneStaleActors(FGameplayTag LayerTag) {
     const FGameplayTag ResolvedTag = ResolveLayerTag(LayerTag);
-    TSpatialHashGrid3D<TObjectKey<AActor>>* Grid = LayeredGrids.Find(ResolvedTag);
+    TSpatialHashGrid3D<TObjectKey<AActor>>* Grid = FindMutableLayerGrid(ResolvedTag);
     if (Grid == nullptr) {
         return 0;
     }
@@ -392,10 +400,11 @@ int32 UGameSpatialSubsystem::PruneAllStaleActors() {
             continue;
         }
         const FGameplayTag& EntryLayer = It.Value().LayerTag;
-        TSpatialHashGrid3D<TObjectKey<AActor>>& Grid = LayeredGrids.FindChecked(EntryLayer);
-        Grid.Remove(It.Key());
-        if (Grid.IsEmpty()) {
-            LayeredGrids.Remove(EntryLayer);
+        if (TSpatialHashGrid3D<TObjectKey<AActor>>* Grid = FindMutableLayerGrid(EntryLayer)) {
+            Grid->Remove(It.Key());
+            if (Grid->IsEmpty()) {
+                LayeredGrids.Remove(EntryLayer);
+            }
         }
         It.RemoveCurrent();
         ++PrunedCount;
@@ -505,7 +514,33 @@ FGameplayTag UGameSpatialSubsystem::GetDefaultLayerTag() noexcept {
 const TSpatialHashGrid3D<TObjectKey<AActor>>* UGameSpatialSubsystem::FindLayerGrid(
     const FGameplayTag& LayerTag
 ) const noexcept {
-    return LayeredGrids.Find(ResolveLayerTag(LayerTag));
+    const TUniquePtr<TSpatialHashGrid3D<TObjectKey<AActor>>>* Found = LayeredGrids.Find(ResolveLayerTag(LayerTag));
+    return Found != nullptr ? Found->Get() : nullptr;
+}
+
+/**
+ * @brief 按已解析图层标签查找可变空间网格指针
+ * @param ResolvedTag 已解析的非空图层标签
+ * @return 对应网格可变指针，未创建返回 nullptr
+ */
+TSpatialHashGrid3D<TObjectKey<AActor>>* UGameSpatialSubsystem::FindMutableLayerGrid(
+    const FGameplayTag& ResolvedTag
+) noexcept {
+    TUniquePtr<TSpatialHashGrid3D<TObjectKey<AActor>>>* Found = LayeredGrids.Find(ResolvedTag);
+    return Found != nullptr ? Found->Get() : nullptr;
+}
+
+/**
+ * @brief 按已解析图层标签获取或新建地址稳定的堆上空间网格引用
+ * @param ResolvedTag 已解析的非空图层标签
+ * @return 对应图层网格引用
+ */
+TSpatialHashGrid3D<TObjectKey<AActor>>& UGameSpatialSubsystem::FindOrCreateLayerGrid(const FGameplayTag& ResolvedTag) {
+    TUniquePtr<TSpatialHashGrid3D<TObjectKey<AActor>>>& Slot = LayeredGrids.FindOrAdd(ResolvedTag);
+    if (!Slot.IsValid()) {
+        Slot = MakeUnique<TSpatialHashGrid3D<TObjectKey<AActor>>>();
+    }
+    return *Slot;
 }
 
 /**

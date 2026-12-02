@@ -9,6 +9,7 @@
 #include "GameFramework/Actor.h"
 #include "GameplayTagContainer.h"
 #include "Subsystems/WorldSubsystem.h"
+#include "Templates/UniquePtr.h"
 #include "UObject/ObjectKey.h"
 #include "Core/SpatialQueryCommon.h"
 #include "Grid/TSpatialHashGrid3D.h"
@@ -18,7 +19,7 @@
  * @brief 世界级空间索引子系统
  *
  * 基于无物理引擎依赖的三维空间哈希网格，提供轻量高效的 Actor 分层空间索引、
- * 蓝图/C++ 统一几何查询接口与 C++ 零堆分配流式查询原语。
+ * 蓝图/C++ 统一几何查询接口与 C++ 流式查询原语（<= 64 命中栈内联零堆快照，安全支持回调内销毁/注销）。
  * 内部统一采用不可变弱身份键 TObjectKey<AActor> 持有引用，绝不阻碍垃圾回收且免疫失效键哈希碰撞。
  * 非线程安全，所有方法必须在 GameThread 调用。
  */
@@ -198,11 +199,11 @@ public:
     ) const;
 
     /**
-     * @brief C++ 零堆分配流式球形范围遍历存活 Actor（自动过滤已销毁或销毁中条目）
+     * @brief C++ 流式球形范围遍历存活 Actor（<=64 命中栈内联零堆快照，安全支持回调内销毁/注销/重入注册）
      * @tparam TConsumer 消费回调类型 (AActor*) 或 (AActor*, const FVector&)
      * @param Center 球心世界坐标
      * @param Radius 查询半径
-     * @param Consumer 就地消费者回调
+     * @param Consumer 消费者回调
      * @param LayerTag 目标空间层级（为空时查询默认层）
      */
     template <typename TConsumer>
@@ -213,18 +214,24 @@ public:
         FGameplayTag LayerTag = FGameplayTag()
     ) const {
         if (const TSpatialHashGrid3D<TObjectKey<AActor>>* Grid = FindLayerGrid(LayerTag)) {
-            Grid->QueryRadiusMatching(Center, Radius, MakeOperationalActorConsumer(Consumer));
+            TArray<TPair<TObjectKey<AActor>, FVector>, TInlineAllocator<64>> Snapshot;
+            Grid->QueryRadiusMatching(Center, Radius, [&Snapshot](const TObjectKey<AActor>& ActorKey, const FVector& Loc) {
+                if (ResolveOperationalActor(ActorKey) != nullptr) {
+                    Snapshot.Emplace(ActorKey, Loc);
+                }
+            });
+            InvokeSnapshotConsumer(Snapshot, Consumer);
         }
     }
 
     /**
-     * @brief C++ 零堆分配流式锥体范围遍历存活 Actor（自动过滤已销毁或销毁中条目）
+     * @brief C++ 流式锥体范围遍历存活 Actor（<=64 命中栈内联零堆快照，安全支持回调内销毁/注销/重入注册）
      * @tparam TConsumer 消费回调类型 (AActor*) 或 (AActor*, const FVector&)
      * @param Apex 锥体顶点世界坐标
      * @param Direction 锥体对称中轴朝向
      * @param Radius 锥体最大作用距离
      * @param HalfAngleDegrees 锥体半顶角（度数）
-     * @param Consumer 就地消费者回调
+     * @param Consumer 消费者回调
      * @param LayerTag 目标空间层级（为空时查询默认层）
      */
     template <typename TConsumer>
@@ -237,17 +244,29 @@ public:
         FGameplayTag LayerTag = FGameplayTag()
     ) const {
         if (const TSpatialHashGrid3D<TObjectKey<AActor>>* Grid = FindLayerGrid(LayerTag)) {
-            Grid->QueryConeMatching(Apex, Direction, Radius, HalfAngleDegrees, MakeOperationalActorConsumer(Consumer));
+            TArray<TPair<TObjectKey<AActor>, FVector>, TInlineAllocator<64>> Snapshot;
+            Grid->QueryConeMatching(
+                Apex,
+                Direction,
+                Radius,
+                HalfAngleDegrees,
+                [&Snapshot](const TObjectKey<AActor>& ActorKey, const FVector& Loc) {
+                    if (ResolveOperationalActor(ActorKey) != nullptr) {
+                        Snapshot.Emplace(ActorKey, Loc);
+                    }
+                }
+            );
+            InvokeSnapshotConsumer(Snapshot, Consumer);
         }
     }
 
     /**
-     * @brief C++ 零堆分配流式直立圆柱体范围遍历存活 Actor（自动过滤已销毁或销毁中条目）
+     * @brief C++ 流式直立圆柱体范围遍历存活 Actor（<=64 命中栈内联零堆快照，安全支持回调内销毁/注销/重入注册）
      * @tparam TConsumer 消费回调类型 (AActor*) 或 (AActor*, const FVector&)
      * @param Center 圆柱中心世界坐标
      * @param Radius 水平截面半径
      * @param HalfHeight 垂直半高
-     * @param Consumer 就地消费者回调
+     * @param Consumer 消费者回调
      * @param LayerTag 目标空间层级（为空时查询默认层）
      */
     template <typename TConsumer>
@@ -259,15 +278,26 @@ public:
         FGameplayTag LayerTag = FGameplayTag()
     ) const {
         if (const TSpatialHashGrid3D<TObjectKey<AActor>>* Grid = FindLayerGrid(LayerTag)) {
-            Grid->QueryCylinderMatching(Center, Radius, HalfHeight, MakeOperationalActorConsumer(Consumer));
+            TArray<TPair<TObjectKey<AActor>, FVector>, TInlineAllocator<64>> Snapshot;
+            Grid->QueryCylinderMatching(
+                Center,
+                Radius,
+                HalfHeight,
+                [&Snapshot](const TObjectKey<AActor>& ActorKey, const FVector& Loc) {
+                    if (ResolveOperationalActor(ActorKey) != nullptr) {
+                        Snapshot.Emplace(ActorKey, Loc);
+                    }
+                }
+            );
+            InvokeSnapshotConsumer(Snapshot, Consumer);
         }
     }
 
     /**
-     * @brief C++ 零堆分配流式 AABB 包围盒遍历存活 Actor（自动过滤已销毁或销毁中条目）
+     * @brief C++ 流式 AABB 包围盒遍历存活 Actor（<=64 命中栈内联零堆快照，安全支持回调内销毁/注销/重入注册）
      * @tparam TConsumer 消费回调类型 (AActor*) 或 (AActor*, const FVector&)
      * @param Box 查询轴对齐包围盒
-     * @param Consumer 就地消费者回调
+     * @param Consumer 消费者回调
      * @param LayerTag 目标空间层级（为空时查询默认层）
      */
     template <typename TConsumer>
@@ -277,7 +307,13 @@ public:
         FGameplayTag LayerTag = FGameplayTag()
     ) const {
         if (const TSpatialHashGrid3D<TObjectKey<AActor>>* Grid = FindLayerGrid(LayerTag)) {
-            Grid->QueryAABBMatching(Box, MakeOperationalActorConsumer(Consumer));
+            TArray<TPair<TObjectKey<AActor>, FVector>, TInlineAllocator<64>> Snapshot;
+            Grid->QueryAABBMatching(Box, [&Snapshot](const TObjectKey<AActor>& ActorKey, const FVector& Loc) {
+                if (ResolveOperationalActor(ActorKey) != nullptr) {
+                    Snapshot.Emplace(ActorKey, Loc);
+                }
+            });
+            InvokeSnapshotConsumer(Snapshot, Consumer);
         }
     }
 
@@ -365,6 +401,8 @@ public:
 
 private:
     [[nodiscard]] const TSpatialHashGrid3D<TObjectKey<AActor>>* FindLayerGrid(const FGameplayTag& LayerTag) const noexcept;
+    [[nodiscard]] TSpatialHashGrid3D<TObjectKey<AActor>>* FindMutableLayerGrid(const FGameplayTag& ResolvedTag) noexcept;
+    [[nodiscard]] TSpatialHashGrid3D<TObjectKey<AActor>>& FindOrCreateLayerGrid(const FGameplayTag& ResolvedTag);
 
 private:
     [[nodiscard]] static FGameplayTag ResolveLayerTag(const FGameplayTag& InTag) noexcept;
@@ -383,7 +421,16 @@ private:
         };
     }
 
+    template <typename TSnapshotArray, typename TConsumer>
+    static FORCEINLINE void InvokeSnapshotConsumer(const TSnapshotArray& Snapshot, TConsumer& Consumer) {
+        for (const TPair<TObjectKey<AActor>, FVector>& Entry : Snapshot) {
+            if (AActor* Actor = ResolveOperationalActor(Entry.Key)) {
+                Game::Spatial::Private::InvokeConsumer(Consumer, Actor, Entry.Value);
+            }
+        }
+    }
+
 private:
-    TMap<FGameplayTag, TSpatialHashGrid3D<TObjectKey<AActor>>> LayeredGrids;
+    TMap<FGameplayTag, TUniquePtr<TSpatialHashGrid3D<TObjectKey<AActor>>>> LayeredGrids;
     TMap<TObjectKey<AActor>, FActorSpatialEntry> TrackedActors;
 };

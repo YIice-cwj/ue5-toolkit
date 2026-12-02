@@ -25,7 +25,7 @@
 | `TSpatialHashGrid3D::QueryKNearest` | K 近邻按距离升序输出 | `K <= 16` 零堆分配，超出走堆分配 |
 | `UGameSpatialSubsystem::RegisterActor` | 注册 Actor 到分层索引 | 仅 GameThread；空标签归默认层 |
 | `UGameSpatialSubsystem::UnregisterActor` | 反注册 Actor | 允许在 `EndPlay` 销毁期调用 |
-| `UGameSpatialSubsystem::ForEachActorInRadius` | 零堆分配流式半径遍历 | 仅 GameThread；自动过滤已销毁条目 |
+| `UGameSpatialSubsystem::ForEachActorInRadius` | 流式半径遍历（`<= 64` 命中栈内联零堆快照） | 仅 GameThread；自动过滤已销毁条目，支持回调内销毁/注销 |
 | `FSpatialThrottleDriver::RegisterSpatialEntity` | 注册受节流的空间实体 | 仅 GameThread；返回 `0` 表示注册失败 |
 
 ## 错误码与图层标签
@@ -256,7 +256,7 @@ void ForEachActorInAABB(const FBox& Box, TConsumer&& Consumer, FGameplayTag Laye
 | `RegisterActor(s)` / `UnregisterActor(s)` | 同层已存在时原地更新位置（静止直接早退），跨层自动迁移；`UnregisterActor` 允许在 `EndPlay` 销毁期调用 |
 | `UpdateActorLocation` / `UpdateActor` | 静止未变化时跳过图层网格查找直接早退；未注册、Actor 正在销毁或坐标非有限返回 `false` |
 | `QueryActorsIn*` | 输出有效存活 Actor；`QueryNearestActor` 未命中时将 `OutNearestActor` 置 `nullptr` 并返回 `false` |
-| `ForEachActorInRadius` / `Cone` / `Cylinder` / `AABB` | C++ 零堆分配流式原语，自动过滤已销毁或销毁中条目 |
+| `ForEachActorInRadius` / `Cone` / `Cylinder` / `AABB` | C++ 流式原语（`<= 64` 命中栈内联零堆快照，安全支持回调内销毁/注销），自动过滤已销毁或销毁中条目 |
 | `ClearLayer` / `ClearAll` | `ClearLayer` 为 O(LayerSize)；`ClearAll` 清空全部图层 |
 | `PruneStaleActors` / `PruneAllStaleActors` | 清理已回收或销毁的失效条目，返回清理数量 |
 | `GetActorCount` / `GetTotalActorCount` | 含待惰性清理条目的索引数量 |

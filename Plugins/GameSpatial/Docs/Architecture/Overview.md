@@ -59,7 +59,7 @@ flowchart TD
 ### 4. 世界级分层空间子系统 (`UGameSpatialSubsystem`)
 - **静态原生默认标签**：通过 `UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_Spatial_Layer_Default, "Spatial.Layer.Default", ...)` 在模块加载期静态注册，杜绝运行期懒注册风险。
 - **不可变对象键、单次探查注册与静止早退**：内部统一采用 `TObjectKey<AActor>`（免疫已销毁弱指针哈希桶碰撞误删）；`RegisterActor` 采用 `TrackedActors.FindOrAdd` 单次哈希探查完成查重与写入，`UpdateActorLocation` 与同层重注册对静止坐标直接早退（实测见 README 性能基准表，省去图层与网格双重查找）；销毁窗口期内全部查询、探查与清理 100% 一致，同时放行 `UnregisterActor` 支持 `EndPlay`。
-- **O(LayerSize) 精准清理与零中间数组查询**：`ClearLayer` / `PruneStaleActors` 仅遍历目标图层；`GetActorsInLayer` 与 `QueryKNearestActors` 复用流式原语消除中间弱指针数组堆分配并对 `K` 预留做安全封顶；4 类 `ForEachActorIn*` 通过统一私有适配器零分配暴露给 C++。
+- **O(LayerSize) 精准清理与栈内联快照流式查询**：`ClearLayer` / `PruneStaleActors` 仅遍历目标图层；`GetActorsInLayer` 与 `QueryKNearestActors` 复用流式原语消除中间弱指针数组堆分配并对 `K` 预留做安全封顶；4 类 `ForEachActorIn*` 采用 `<= 64` 命中栈内联零堆快照安全支持回调内 `Destroy()` / `UnregisterActor`。
 
 ### 5. 视锥节流驱动器 (`FSpatialThrottleDriver`)
 - **每帧查表预计算、双上限与双向迟滞带**：最大有效距离严格取 `Min(Config.DistanceFar, ViewContext.MaxDistance)`；将预计算参数包与内联档位评估函数完全收敛于 `.cpp` 匿名命名空间（零公共头泄漏与零跨平台导出冲突），每帧一次性预计算四档距离迟滞阈值平方查表（`NearThresholdSq[4]` / `MidThresholdSq[4]` / `MaxDistEnterSq` / `MaxDistKeepSq`），500 实体稳态评估实测见 README 性能基准表。

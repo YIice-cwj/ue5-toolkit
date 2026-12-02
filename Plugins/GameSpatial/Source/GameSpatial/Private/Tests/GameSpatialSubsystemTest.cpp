@@ -432,4 +432,69 @@ bool FGameSpatialSubsystemWeakPtrAndPruningTest::RunTest([[maybe_unused]] const 
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FGameSpatialQueryReentrancyAndHugeKTest,
+    "Game.Spatial.Subsystem.QueryReentrancyAndHugeK",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+/**
+ * @brief 验证流式查询回调内销毁注销清空图层、跨层重入注册扩容，以及超大 K 值 K 近邻查询零 OOM 安全
+ * @param Parameters 自动化测试参数
+ * @return 测试全部通过返回 true
+ */
+bool FGameSpatialQueryReentrancyAndHugeKTest::RunTest([[maybe_unused]] const FString& Parameters) {
+    UWorld* World = Game::Spatial::TestHelpers::GetTestWorld();
+    TestNotNull(TEXT("测试世界有效"), World);
+    if (World == nullptr) {
+        return false;
+    }
+
+    UGameSpatialSubsystem* Subsystem = World->GetSubsystem<UGameSpatialSubsystem>();
+    TestNotNull(TEXT("空间索引子系统有效"), Subsystem);
+    if (Subsystem == nullptr) {
+        return false;
+    }
+
+    Subsystem->ClearAll();
+    const FGameplayTag ReenterLayerA = UGameplayTagsManager::Get().AddNativeGameplayTag(FName("Spatial.Layer.ReenterA"));
+    const FGameplayTag ReenterLayerB = UGameplayTagsManager::Get().AddNativeGameplayTag(FName("Spatial.Layer.ReenterB"));
+
+    TArray<AActor*> VictimActors;
+    for (int32 Index = 0; Index < 3; ++Index) {
+        AActor* Victim = Game::Spatial::TestHelpers::SpawnTestActor(World, FVector(Index * 20.0, 0.0, 0.0));
+        VictimActors.Add(Victim);
+        Subsystem->RegisterActor(Victim);
+    }
+
+    AActor* ExtraActorA = Game::Spatial::TestHelpers::SpawnTestActor(World, FVector(5.0, 5.0, 0.0));
+    AActor* ExtraActorB = Game::Spatial::TestHelpers::SpawnTestActor(World, FVector(10.0, 10.0, 0.0));
+    int32 VisitedCount = 0;
+    Subsystem->ForEachActorInRadius(FVector::ZeroVector, 200.0f, [&](AActor* HitActor) {
+        ++VisitedCount;
+        Subsystem->UnregisterActor(HitActor);
+        HitActor->Destroy();
+        if (VisitedCount == 1) {
+            Subsystem->RegisterActor(ExtraActorA, ReenterLayerA);
+            Subsystem->RegisterActor(ExtraActorB, ReenterLayerB);
+        }
+    });
+
+    TestEqual(TEXT("流式回调内逐个销毁并清空默认图层应完整访问全部 3 个目标且无 UAF"), VisitedCount, 3);
+    TestEqual(TEXT("默认层已被安全清空"), Subsystem->GetActorCount(), 0);
+    TestEqual(TEXT("回调内新建图层 A/B 均正确索引"), Subsystem->GetTotalActorCount(), 2);
+
+    TArray<AActor*> HugeKResults;
+    Subsystem->QueryKNearestActors(FVector::ZeroVector, 500.0f, 1000000000, HugeKResults, ReenterLayerA);
+    TestEqual(TEXT("极大 K=1e9 无损钳制至图层实际规模且不触发 OOM"), HugeKResults.Num(), 1);
+    if (!HugeKResults.IsEmpty()) {
+        TestEqual(TEXT("极大 K 返回正确存活 Actor"), HugeKResults[0], ExtraActorA);
+    }
+
+    Subsystem->ClearAll();
+    ExtraActorA->Destroy();
+    ExtraActorB->Destroy();
+    return true;
+}
+
 #endif

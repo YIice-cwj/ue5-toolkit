@@ -141,7 +141,7 @@ Plugins/GameSpatial/
 │       │   ├── Core/SpatialGameplayTags.cpp
 │       │   ├── Throttle/FSpatialThrottleDriver.cpp
 │       │   ├── Subsystem/UGameSpatialSubsystem.cpp
-│       │   ├── Tests/                          # 18 项自动化功能与 40 项微基准回归套件
+│       │   ├── Tests/                          # 15 项自动化功能测试 + 4 项性能测试分组（40 项微基准）
 │       │   │   ├── SpatialTestHelpers.h
 │       │   │   ├── TSpatialHashGrid2DTest.cpp
 │       │   │   ├── TSpatialHashGrid3DTest.cpp
@@ -187,7 +187,7 @@ Plugins/GameSpatial/
 
 - **线程**：`UGameSpatialSubsystem` 与 `FSpatialThrottleDriver` 均非线程安全，所有调用必须在 GameThread；网格模板也不做内部加锁。
 - **生命周期**：Actor 索引随 `UWorld` 创建与销毁，`Deinitialize` 清空全部图层与追踪表，不跨世界保留状态。
-- **坐标范围**：3D 网格默认 `500cm` 边长覆盖约 ±5,242km；超出范围或传入 `NaN` / `Inf` 会命中 `6003`，需要调整 `CellSize` 或拆分网格。
+- **坐标范围**：3D 网格默认 `500cm` 边长覆盖约 ±5,242km；有限坐标越界时会静默钳制到合法单元格边界（建议调大 `CellSize` 或拆分网格以避免边桶堆积），传入 `NaN` / `Inf` 非有限坐标会命中 `6003`。
 - **查询规模**：仅 `K <= 16` 使用栈内联零堆分配缓冲，更大的 K 不享受该路径。
 - **错误契约**：`Insert` 重复返回 `6002`，`Update` / `Remove` 未命中返回 `6001`。
 - **性能数据**：均为历史 Development 实测参考值，未纳入 CI 自动复测，不构成 Shipping 性能承诺。
@@ -200,4 +200,4 @@ Plugins/GameSpatial/
 | [API 参考](Docs/API/SpatialReference.md) | 全量公共 API 与错误码契约 |
 | [快速开始](Docs/Guides/QuickStart.md) | C++ / 蓝图接入示例与性能最佳实践 |
 
-自动化回归：`python3 .scripts/run_automation_tests.py --case Game.Spatial`（18 项功能测试 + 40 项微基准）。
+自动化回归：`python3 .scripts/run_automation_tests.py --case Game.Spatial`（15 项功能测试 + 4 项性能分组 / 40 项微基准，共 19 条自动化用例）。
