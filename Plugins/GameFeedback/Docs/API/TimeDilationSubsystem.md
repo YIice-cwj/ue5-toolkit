@@ -23,7 +23,7 @@
 | `UTimeDilationSubsystem::RequestGlobalDilation` | 按通道施加全局时间缩放 | `Duration <= 0` 持久有效；缩放钳制 `[0.0001, 20]` |
 | `UTimeDilationSubsystem::ClearGlobalDilation` | 立即清除指定通道 | 持久通道须显式清除 |
 | `UTimeDilationSubsystem::ClearAllGlobalDilations` | 清除全部全局通道 | 仅 GameThread |
-| `UTimeDilationSubsystem::GetEffectiveGlobalTimeDilation` | 查当前最终全局缩放 | 仅在 GameThread 读取 |
+| `UTimeDilationSubsystem::GetEffectiveGlobalTimeDilation` | 查当前相对混音倍率 | 乘世界基线与 `WorldSettings` 钳制前的纯混音值；仅 GameThread 读取 |
 | `UTimeDilationSubsystem::GetChannelTimeDilation` | 查指定通道缩放 | 未激活返回 `1.0f` |
 
 ## 通道优先级
@@ -131,7 +131,7 @@ public:
 
 | 方法 | 参数 | 返回 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `GetEffectiveGlobalTimeDilation` | 无 | `float` | 当前生效的最终全局时间缩放 |
+| `GetEffectiveGlobalTimeDilation` | 无 | `float` | 当前混音器相对倍率（乘以世界基线与 `WorldSettings` 钳制前的值；无活跃通道返回 `1.0f`） |
 | `IsChannelActive` | `Channel` | `bool` | 通道是否激活 |
 | `GetChannelTimeDilation` | `Channel` | `float` | 通道当前缩放；未激活返回 `1.0f` |
 | `AdvanceTime` | `RealDeltaSeconds` | `void` | 手动推进真实时间，供单测或自定义时钟驱动 |
@@ -145,7 +145,8 @@ if (UTimeDilationSubsystem* Time = UTimeDilationSubsystem::GetPtr(this)) {
 
 ## 运行逻辑与性能
 
-- **世界隔离**：`ShouldCreateSubsystem` 过滤编辑器视口与预览世界，仅在游戏世界创建；Dedicated Server 同样创建，权威端顿帧请求仍受 `bEnableFeedback` 配置门禁控制。
+- **世界隔离与权威端顿帧门禁**：`ShouldCreateSubsystem` 过滤编辑器视口与预览世界，仅在游戏世界创建；DedicatedServer / ListenServer 同样创建，但 `UGameFeedbackHitStopService` 同时受 `bEnableFeedback` 与 `bAllowAuthoritativeHitStop`（默认 `false`）门禁控制——因此默认配置下 ListenServer 宿主为 0 顿帧以保护权威模拟，若业务需要听服宿主顿帧须显式开启 `bAllowAuthoritativeHitStop`（开启后会同步改变服务端模拟时间流速）。
+- **非 1.0 基线保护与外部覆写让权**：首次激活全局通道时自动捕获 `WorldSettings->TimeDilation` 基线并以乘性关系叠加输出，记录 `SetTimeDilation` 实际钳制返回值；当检测到外部系统（如 `GM.TimeScale` / `GM.TimePause`）改写 `WorldSettings->TimeDilation` 时，子系统立即让出控制权且在后续帧推进与通道清零时均不反向覆盖外部值，直至后续显式发起新的 `RequestGlobalDilation`。
 - **空闲休眠**：`IsTickable()` 仅当存在活跃 Actor 顿帧或全局膨胀通道且非 CDO 时返回 `true`；从空闲唤醒时同步刷新 `LastRealTime`，避免首帧时间突跳。
 - **暂停仍推进**：`IsTickableWhenPaused()` 恒为 `true`，暂停期间继续刷新真实时间基准。
 - **零堆分配**：`FGlobalDilationMixer` 使用 `TStaticArray<FGlobalChannelState, 4>` 静态内联存储；`FActorHitStopTable` 以 `TObjectKey<AActor>` 与 `IsValid(ResolveObjectPtr())` 管理局部顿帧与销毁自愈。

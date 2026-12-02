@@ -146,8 +146,8 @@ public:
     void ClearAllGlobalDilations();
 
     /**
-     * @brief 获取当前生效的最终全局时间缩放值
-     * @return 最终全局时间缩放
+     * @brief 获取当前混音器生效的相对全局时间缩放倍率（乘以世界基线与 WorldSettings 钳制前的纯混音结果；无活跃通道时返回 1.0f）
+     * @return 相对混音倍率
      */
     UFUNCTION(BlueprintPure, Category = "GameFeedback|Time")
     float GetEffectiveGlobalTimeDilation() const;
@@ -181,13 +181,17 @@ private:
     void RefreshClockIfIdle();
 
     /**
-     * @brief 将混音器生效时间缩放写回世界设置（生效值未变化时直接返回）
+     * @brief 将混音器生效时间缩放按非 1.0 世界基线乘性写回世界设置；检测到外部系统覆写时主动让出控制权，不反向覆写外部值
+     * @param bAllowReclaimExternalOverride true 表示由新显式请求触发，可基于当前外部值重新捕获基线并接管
      */
-    void SyncWorldDilation();
+    void SyncWorldDilation(bool bAllowReclaimExternalOverride = false);
 
     FActorHitStopTable HitStopTable;
     FGlobalDilationMixer DilationMixer;
 
     double LastRealTime = 0.0;
+    float BaselineWorldDilation = 1.0f;
     float LastAppliedWorldDilation = 1.0f;
+    bool bHasActiveWorldDilation = false;
+    bool bExternallyOverridden = false;
 };

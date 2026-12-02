@@ -57,9 +57,10 @@ UGameFeedbackBlueprintLibrary::BroadcastClearFeedback(this, DyingCharacter);
 
 ### 分层时间膨胀与顿帧
 
-- `UTimeDilationSubsystem` 仅在游戏世界创建；`FGlobalDilationMixer` 使用 `TStaticArray` 零堆分配。
+- `UTimeDilationSubsystem` 仅在游戏世界创建；`FGlobalDilationMixer` 使用 `TStaticArray` 零堆分配；写回 `WorldSettings->TimeDilation` 时保留非 `1.0` 世界基线并在空闲时安全还原（若未被外部 GM 覆写）。
 - `IsTickable()` 在无活跃顿帧且无激活通道时自动休眠，空闲不空转。
 - `UGameFeedbackHitStopService` 采用 CDO 零堆分配与节流 `PruneIfNeeded`；致死全局定格参数（Duration / Dilation / BlendOut）全部配置化。
+- **权威端顿帧取舍**：`UGameFeedbackSettings::bAllowAuthoritativeHitStop` 默认 `false`，DedicatedServer 与 ListenServer 宿主默认整段跳过顿帧（听服宿主因此为 0 顿帧）以避免拖慢权威模拟；若需听服本地顿帧须显式置为 `true`（注意该开关会同步影响服务端模拟）。
 - 单机与联机均排除自伤的双重顿帧；`FActorHitStopTable` 承载 Actor 局部顿帧。
 
 ### 闪白与生命周期追踪
@@ -142,7 +143,7 @@ Plugins/GameFeedback/
 │       ├── Execution/                                 # 无状态表现执行器（Audio / VFX）
 │       ├── Tracker/                                   # 闪白 / 震动 / 顿帧限流 / 预测去重追踪器
 │       ├── System/                                    # Provider / HitStopService / RuntimeSubsystem 实现
-│       ├── Tests/                                     # 19 个专项测试与基准文件（42 组自动化用例）
+│       ├── Tests/                                     # 19 个专项测试与基准文件（43 组自动化用例）
 │       └── GameFeedback.cpp
 ├── Docs/
 │   ├── Architecture/
@@ -191,11 +192,11 @@ Plugins/GameFeedback/
 - **性能口径**：以上为历史 Development 构建参考值，未纳入 CI 自动复测，不构成 Shipping 性能承诺。
 
 <details>
-<summary><b>展开功能测试分组（32 组）</b></summary>
+<summary><b>展开功能测试分组（33 组）</b></summary>
 
 运行：`python3 .scripts/run_automation_tests.py --case Game.Feedback`
 
-- **时间与顿帧 (8)**：`Time.HitStopTable` · `Time.DilationMixer` · `Time.ActorHitStop` · `Time.LayeredPriorityStack` · `Time.BlendOutRecovery` · `Time.PersistentBlendOut` · `Time.DilationMixerCrossBoundary` · `HitStopService`
+- **时间与顿帧 (9)**：`Time.HitStopTable` · `Time.DilationMixer` · `Time.ActorHitStop` · `Time.LayeredPriorityStack` · `Time.BlendOutRecovery` · `Time.PersistentBlendOut` · `Time.DilationMixerCrossBoundary` · `Time.NonUnitBaselinePreservation` · `HitStopService`
 - **资产与注册表 (4)**：`RegistryLookup` · `CompositeRules` · `DefinitionIdentity` · `DefinitionProviderLifetime`
 - **执行器与追踪器 (11)**：`AudioExecutor` · `AudioDedicatedServer` · `VFXTraceOrientation` · `VFXExecutorSpawn` · `VFXDedicatedServer` · `VFXUnregisteredFallback` · `FlashTrackerLifecycle` · `FlashTrackerPruneDeadMeshes` · `HitStopLimiter` · `PredictionHistory` · `ShakeTracker`
 - **总线、视角、组件与网络 (9)**：`BlueprintLibraryAndSettings` · `Perspective` · `PlayerComponent` · `WorldComponent` · `RuntimeSubsystem` · `NetSerializeByteBudget` · `NetworkDefinitionContract` · `NetworkDispatcherRateAndCull` · `DedicatedServerServices`

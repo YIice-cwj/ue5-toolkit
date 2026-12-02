@@ -53,7 +53,10 @@ bool UTimeDilationSubsystem::ShouldCreateSubsystem(UObject* Outer) const {
 void UTimeDilationSubsystem::Initialize(FSubsystemCollectionBase& Collection) {
     Super::Initialize(Collection);
     LastRealTime = FPlatformTime::Seconds();
+    BaselineWorldDilation = 1.0f;
     LastAppliedWorldDilation = 1.0f;
+    bHasActiveWorldDilation = false;
+    bExternallyOverridden = false;
     GAME_LOG(Verbose, TEXT("[TimeDilation] 时间膨胀子系统初始化就绪。"));
 }
 
@@ -170,7 +173,7 @@ void UTimeDilationSubsystem::ClearAllHitStops() {
 void UTimeDilationSubsystem::RequestGlobalDilation(ETimeDilationChannel Channel, float Duration, float TimeDilation, float BlendOutDuration) {
     RefreshClockIfIdle();
     DilationMixer.Request(Channel, Duration, TimeDilation, BlendOutDuration);
-    SyncWorldDilation();
+    SyncWorldDilation(true);
 
     GAME_LOG_THROTTLE(0.5, Verbose, TEXT("[TimeDilation] 设置全局通道膨胀: 通道=%d, 系数=%.4f, 时长=%.3f 秒, 淡出时长=%.3f 秒"),
         static_cast<int32>(Channel), DilationMixer.GetChannelDilation(Channel), Duration, BlendOutDuration);
@@ -219,8 +222,8 @@ void UTimeDilationSubsystem::ClearAllGlobalDilations() {
 }
 
 /**
- * @brief 获取当前生效的最终全局时间缩放值
- * @return 最终全局时间缩放
+ * @brief 获取当前混音器生效的相对全局时间缩放倍率（乘以世界基线与 WorldSettings 钳制前的纯混音结果；无活跃通道时返回 1.0f）
+ * @return 相对混音倍率
  */
 float UTimeDilationSubsystem::GetEffectiveGlobalTimeDilation() const {
     return DilationMixer.GetEffectiveDilation();
@@ -268,18 +271,60 @@ void UTimeDilationSubsystem::RefreshClockIfIdle() {
 }
 
 /**
- * @brief 将混音器生效时间缩放写回世界设置（生效值未变化时直接返回）
+ * @brief 将混音器生效时间缩放按非 1.0 世界基线乘性写回世界设置；检测到外部系统覆写时主动让出控制权，不反向覆写外部值
+ * @param bAllowReclaimExternalOverride true 表示由新显式请求触发，可基于当前外部值重新捕获基线并接管
  */
-void UTimeDilationSubsystem::SyncWorldDilation() {
-    const float EffectiveDilation = DilationMixer.GetEffectiveDilation();
-    if (FMath::IsNearlyEqual(LastAppliedWorldDilation, EffectiveDilation)) {
+void UTimeDilationSubsystem::SyncWorldDilation(bool bAllowReclaimExternalOverride) {
+    UWorld* World = GetWorld();
+    AWorldSettings* WorldSettings = World ? World->GetWorldSettings() : nullptr;
+    if (WorldSettings == nullptr) {
         return;
     }
 
-    if (UWorld* World = GetWorld()) {
-        if (AWorldSettings* WorldSettings = World->GetWorldSettings()) {
-            WorldSettings->SetTimeDilation(EffectiveDilation);
-            LastAppliedWorldDilation = EffectiveDilation;
+    const bool bMixerActive = DilationMixer.HasActive();
+    if (!bMixerActive) {
+        if (!bHasActiveWorldDilation) {
+            bExternallyOverridden = false;
+            return;
         }
+        const bool bShouldRestoreBaseline = !bExternallyOverridden
+            && FMath::IsNearlyEqual(WorldSettings->TimeDilation, LastAppliedWorldDilation);
+        bHasActiveWorldDilation = false;
+        bExternallyOverridden = false;
+        if (bShouldRestoreBaseline) {
+            LastAppliedWorldDilation = WorldSettings->SetTimeDilation(BaselineWorldDilation);
+        } else {
+            LastAppliedWorldDilation = WorldSettings->TimeDilation;
+        }
+        return;
+    }
+
+    if (!bHasActiveWorldDilation) {
+        BaselineWorldDilation = WorldSettings->TimeDilation;
+        bHasActiveWorldDilation = true;
+        bExternallyOverridden = false;
+    } else if (!FMath::IsNearlyEqual(WorldSettings->TimeDilation, LastAppliedWorldDilation)) {
+        if (bAllowReclaimExternalOverride) {
+            BaselineWorldDilation = WorldSettings->TimeDilation;
+            bExternallyOverridden = false;
+        } else {
+            bExternallyOverridden = true;
+            LastAppliedWorldDilation = WorldSettings->TimeDilation;
+            return;
+        }
+    } else if (bExternallyOverridden) {
+        if (bAllowReclaimExternalOverride) {
+            BaselineWorldDilation = WorldSettings->TimeDilation;
+            bExternallyOverridden = false;
+        } else {
+            return;
+        }
+    }
+
+    const float TargetDilation = BaselineWorldDilation * DilationMixer.GetEffectiveDilation();
+    if (!FMath::IsNearlyEqual(WorldSettings->TimeDilation, TargetDilation)) {
+        LastAppliedWorldDilation = WorldSettings->SetTimeDilation(TargetDilation);
+    } else {
+        LastAppliedWorldDilation = WorldSettings->TimeDilation;
     }
 }

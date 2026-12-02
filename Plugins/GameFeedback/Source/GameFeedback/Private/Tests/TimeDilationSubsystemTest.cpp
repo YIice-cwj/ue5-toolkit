@@ -6,6 +6,7 @@
 
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "GameFramework/WorldSettings.h"
 #include "Misc/AutomationTest.h"
 #include "Tests/GameFeedbackTestHelpers.h"
 
@@ -233,6 +234,70 @@ bool FGameTimeDilationMixerCrossBoundaryTest::RunTest([[maybe_unused]] const FSt
     TestTrue(TEXT("跨越持续边界后淡出通道仍激活"), Mixer.IsActive(ETimeDilationChannel::SlowMo));
     TestNearlyEqual(TEXT("剩余半秒用于淡出插值"), Mixer.GetChannelDilation(ETimeDilationChannel::SlowMo), 0.6f, 0.0001f);
     TestNearlyEqual(TEXT("生效值同步到跨阶段插值"), Mixer.GetEffectiveDilation(), 0.6f, 0.0001f);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGameTimeNonUnitBaselinePreservationTest, "Game.Feedback.Time.NonUnitBaselinePreservation",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+/**
+ * @brief 验证非 1.0 世界基线缩放的乘性叠加、钳制值追踪、空闲精准恢复与外部覆写保护
+ * @param Parameters 自动化框架参数（未使用）
+ * @return 全部断言通过返回 true
+ */
+bool FGameTimeNonUnitBaselinePreservationTest::RunTest([[maybe_unused]] const FString& Parameters) {
+    GameFeedbackTestHelpers::FScopedLightweightGameWorld WorldGuard;
+    UWorld* World = WorldGuard.GetWorld();
+    TestNotNull(TEXT("测试世界有效"), World);
+    if (!World) {
+        return false;
+    }
+
+    AWorldSettings* WorldSettings = World->GetWorldSettings();
+    UTimeDilationSubsystem* TimeSubsystem = World->GetSubsystem<UTimeDilationSubsystem>();
+    TestNotNull(TEXT("WorldSettings 有效"), WorldSettings);
+    TestNotNull(TEXT("时间膨胀子系统有效"), TimeSubsystem);
+    if (!WorldSettings || !TimeSubsystem) {
+        return false;
+    }
+
+    WorldSettings->SetTimeDilation(0.9f);
+    TimeSubsystem->RequestGlobalDilation(ETimeDilationChannel::SlowMo, 1.0f, 0.5f);
+    TestNearlyEqual(TEXT("非 1.0 世界基线应与混音器乘性叠加为 0.45"), WorldSettings->TimeDilation, 0.45f, 0.001f);
+
+    TimeSubsystem->AdvanceTime(1.1f);
+    TestFalse(TEXT("慢放结束后通道关闭"), TimeSubsystem->IsChannelActive(ETimeDilationChannel::SlowMo));
+    TestNearlyEqual(TEXT("全部通道归零后应还原原始 0.9 世界基线"), WorldSettings->TimeDilation, 0.9f, 0.001f);
+
+    const float OriginalMaxDilation = WorldSettings->MaxGlobalTimeDilation;
+    WorldSettings->MaxGlobalTimeDilation = 2.0f;
+    TimeSubsystem->RequestGlobalDilation(ETimeDilationChannel::WorldModifier, 1.0f, 5.0f);
+    TestNearlyEqual(TEXT("超出 WorldSettings 上限时应接受引擎钳制值 2.0"), WorldSettings->TimeDilation, 2.0f, 0.001f);
+    TimeSubsystem->AdvanceTime(0.5f);
+    TestNearlyEqual(TEXT("记录实际钳制返回值后推进期间不误判为外部改写"), WorldSettings->TimeDilation, 2.0f, 0.001f);
+    TimeSubsystem->ClearGlobalDilation(ETimeDilationChannel::WorldModifier);
+    TestNearlyEqual(TEXT("钳制通道清除后仍准确恢复 0.9 基线"), WorldSettings->TimeDilation, 0.9f, 0.001f);
+    WorldSettings->MaxGlobalTimeDilation = OriginalMaxDilation;
+
+    TimeSubsystem->RequestGlobalDilation(ETimeDilationChannel::SlowMo, 0.0f, 0.5f);
+    TestNearlyEqual(TEXT("激活慢放后世界缩放为 0.45"), WorldSettings->TimeDilation, 0.45f, 0.001f);
+    WorldSettings->SetTimeDilation(1.5f);
+    TimeSubsystem->AdvanceTime(0.016f);
+    TestNearlyEqual(TEXT("外部 GM 覆写后下一帧推进不得反向乘回 0.75"), WorldSettings->TimeDilation, 1.5f, 0.001f);
+    TimeSubsystem->AdvanceTime(0.1f);
+    TestNearlyEqual(TEXT("外部 GM 覆写后持续推进保持外部 1.5 值"), WorldSettings->TimeDilation, 1.5f, 0.001f);
+    TimeSubsystem->ClearGlobalDilation(ETimeDilationChannel::SlowMo);
+    TestNearlyEqual(TEXT("外部 GM 覆写世界时间缩放后，清除通道不得反向覆盖外部 1.5 值"), WorldSettings->TimeDilation, 1.5f, 0.001f);
+
+    WorldSettings->SetTimeDilation(1.0f);
+    TimeSubsystem->RequestGlobalDilation(ETimeDilationChannel::WorldModifier, 1.0f, 10.0f);
+    TestTrue(TEXT("高速倍率激活后世界缩放 > 1.0"), WorldSettings->TimeDilation > 1.0f);
+    WorldSettings->SetTimeDilation(0.0001f);
+    TimeSubsystem->AdvanceTime(0.016f);
+    TestNearlyEqual(TEXT("模拟 GM.TimePause(0.0001) 后下一帧推进不得被 10x 通道放大解除暂停"), WorldSettings->TimeDilation, 0.0001f, 0.00005f);
+    TimeSubsystem->AdvanceTime(1.1f);
+    TestNearlyEqual(TEXT("通道到期退出后仍保持 GM.TimePause 的 0.0001 值"), WorldSettings->TimeDilation, 0.0001f, 0.00005f);
+
     return true;
 }
 

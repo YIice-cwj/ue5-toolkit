@@ -83,3 +83,10 @@ flowchart TD
    - 匹配成功的记录从队列中移除（`RemoveAtSwap`），并在回灌本地总线时标记 `bSuppressed = true`；
 3. **抑制执行**：
    - 监听到 `bSuppressed == true` 的 `PlayerComponent`、`WorldComponent` 与 `HitStopService` 自动整段跳过执行，既保留了首击零延迟的丝滑手感，又确保了远端旁观者与其他客户端的表现完整性。
+
+---
+
+## 5. 权威端顿帧取舍（DedicatedServer / ListenServer）
+
+- `UGameFeedbackHitStopService` 通过 `UGameFeedbackSettings::bAllowAuthoritativeHitStop`（默认 `false`）隔离权威端时间缩放，避免 `CustomTimeDilation` 与全局 `WorldSettings->TimeDilation` 修改拖慢服务端物理、AI 与同步节拍。
+- 在默认配置下，DedicatedServer 与 ListenServer 宿主均跳过顿帧执行（即 ListenServer 宿主玩家本地为 0 顿帧）；若合作联机项目接受听服宿主顿帧同步影响权威模拟，可显式在项目设置中启用 `bAllowAuthoritativeHitStop = true`。

@@ -167,6 +167,47 @@ bool FGameFeedbackHitStopServiceTest::RunTest([[maybe_unused]] const FString& Pa
     TimeSubsystem->ClearAllGlobalDilations();
     LocalPC->UnPossess();
     LocalPC->Player = nullptr;
+
+    {
+        GameFeedbackTestHelpers::FScopedStandaloneFeedbackWorld ListenServerEnv(FName(TEXT("GameFeedbackHitStopListenServerContractWorld")));
+        UWorld* ListenWorld = ListenServerEnv.GetWorld();
+        if (TestNotNull(TEXT("ListenServer 契约测试世界有效"), ListenWorld)) {
+            ListenWorld->WorldType = EWorldType::PIE;
+            ListenWorld->SetPlayInEditorInitialNetMode(NM_ListenServer);
+            UGameFeedbackHitStopService* ListenService = ListenWorld->GetSubsystem<UGameFeedbackHitStopService>();
+            UTimeDilationSubsystem* ListenTime = ListenWorld->GetSubsystem<UTimeDilationSubsystem>();
+            if (TestNotNull(TEXT("ListenServer HitStopService 有效"), ListenService)
+                && TestNotNull(TEXT("ListenServer TimeDilationSubsystem 有效"), ListenTime)) {
+                ListenService->OnWorldBeginPlay(*ListenWorld);
+                APlayerController* HostPC = ListenWorld->SpawnActor<APlayerController>();
+                ULocalPlayer* HostLP = NewObject<ULocalPlayer>(GEngine);
+                HostPC->SetPlayer(HostLP);
+                APawn* HostPawn = ListenWorld->SpawnActor<APawn>();
+                HostPC->Possess(HostPawn);
+                ListenWorld->AddController(HostPC);
+                AActor* ListenEnemy = ListenWorld->SpawnActor<AActor>();
+
+                FGameFeedbackSignal ListenSignal;
+                ListenSignal.PrimaryChannel = Channel;
+                ListenSignal.Instigator = HostPawn;
+                ListenSignal.Target = ListenEnemy;
+                ListenSignal.Magnitude = 20.0f;
+
+                Settings->bAllowAuthoritativeHitStop = false;
+                UGameFeedbackBlueprintLibrary::BroadcastFeedback(ListenWorld, ListenSignal);
+                TestFalse(TEXT("ListenServer 默认 bAllowAuthoritativeHitStop=false 时跳过顿帧以保护权威模拟"), ListenTime->IsActorInHitStop(ListenEnemy));
+
+                Settings->bAllowAuthoritativeHitStop = true;
+                UGameFeedbackBlueprintLibrary::BroadcastFeedback(ListenWorld, ListenSignal);
+                TestTrue(TEXT("显式开启 bAllowAuthoritativeHitStop=true 后 ListenServer 允许施加顿帧"), ListenTime->IsActorInHitStop(ListenEnemy));
+
+                ListenTime->ClearAllHitStops();
+                HostPC->UnPossess();
+                HostPC->Player = nullptr;
+            }
+        }
+    }
+
     return true;
 }
 
