@@ -10,7 +10,7 @@
   - `Public/Generated` / `Private/Generated` 中由 `Tools/Excel` 生成的 Item、Shop 两套域代码；
   - `UGamePlayerDataRegistry` 管理等级 / 经验 / 金币等玩家动态数据；
   - `UGamePlayerProfileSaveAdapter` 以 `Player.Profile` 段接入 `USaveGameSubsystem`；
-  - 示例域查询、冷启动与存档适配器自动化测试。
+  - 快照存储、静态数据冷启动/热重载、玩家动态数据中心与存档适配器自动化测试。
 - **什么时候用**：学习或验证 Excel → C++ → 快照 → 存档的完整链路，或作为新业务域的起点。
 - **什么时候不用**：通用安装与生产部署不需要本插件；`.scripts/install.sh --all` 默认跳过，示例生成代码也不会自动重绑。
 
@@ -62,7 +62,7 @@ Adapter->Setup(USaveGameSubsystem::GetPtr(this), Registry);
 
 ### 测试与导出
 
-- `Private/Tests` 覆盖示例域查询、冷启动与存档适配器。
+- `Private/Tests` 覆盖快照存储（`FStaticDataSnapshotStoreTest`）、冷启动/热重载（`StaticDataSubsystemColdStartTest`）与玩家动态数据及存档适配器（`GamePlayerDataRegistryTest`）。
 - 静态数据导出命令 `UGameStaticDataExportCommandlet` 与生成注册代码 `FStaticDataRegistration` 演示 Cook 前置导出流程。
 - 自动化前缀 `Game.Data` 同时包含示例域测试与通用存档测试；示例域用例仅在安装本插件后可执行。
 

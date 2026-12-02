@@ -22,24 +22,36 @@ public:
     FStaticDataCache& operator=(FStaticDataCache&&) = delete;
 
     /**
-     * @brief 获取 Item 域聚合缓存
-     * @return 缓存引用（逻辑只读，const 快照上同样可查找）
+     * @brief 获取 Item 域聚合缓存（可变访问，供暂存构建阶段 Rebuild 使用）
+     * @return 可变缓存引用
      */
-    [[nodiscard]] FVersionedCache<FItemCompositeData>& ItemComposites() const;
+    [[nodiscard]] FVersionedCache<FItemCompositeData>& ItemComposites();
 
     /**
-     * @brief 获取 Shop 域聚合缓存
-     * @return 缓存引用（逻辑只读，const 快照上同样可查找）
+     * @brief 获取 Item 域聚合缓存（只读访问，const 快照仅允许查找 FindShared）
+     * @return 只读缓存常引用
      */
-    [[nodiscard]] FVersionedCache<FShopCompositeData>& ShopComposites() const;
+    [[nodiscard]] const FVersionedCache<FItemCompositeData>& ItemComposites() const;
+
+    /**
+     * @brief 获取 Shop 域聚合缓存（可变访问，供暂存构建阶段 Rebuild 使用）
+     * @return 可变缓存引用
+     */
+    [[nodiscard]] FVersionedCache<FShopCompositeData>& ShopComposites();
+
+    /**
+     * @brief 获取 Shop 域聚合缓存（只读访问，const 快照仅允许查找 FindShared）
+     * @return 只读缓存常引用
+     */
+    [[nodiscard]] const FVersionedCache<FShopCompositeData>& ShopComposites() const;
 
 private:
     /**
-     * @brief Item 域逻辑只读聚合缓存（mutable：const 快照上允许查找与惰性填充）
+     * @brief Item 域聚合缓存
      */
-    mutable FVersionedCache<FItemCompositeData> ItemCompositesCache{FName(TEXT("Item"))};
+    FVersionedCache<FItemCompositeData> ItemCompositesCache{FName(TEXT("Item"))};
     /**
-     * @brief Shop 域逻辑只读聚合缓存（mutable：const 快照上允许查找与惰性填充）
+     * @brief Shop 域聚合缓存
      */
-    mutable FVersionedCache<FShopCompositeData> ShopCompositesCache{FName(TEXT("Shop"))};
+    FVersionedCache<FShopCompositeData> ShopCompositesCache{FName(TEXT("Shop"))};
 };
