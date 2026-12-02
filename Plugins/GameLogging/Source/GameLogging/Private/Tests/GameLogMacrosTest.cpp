@@ -72,6 +72,11 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
  * @return 全部断言通过时返回 true
  */
 bool FGameLogMacrosConcurrencyTest::RunTest([[maybe_unused]] const FString& Parameters) {
+    const auto RestoreGuard = MakeCancelableScopeGuard([]() {
+        Game::Log::FGameLogRegistry::RegisterCategory(UE_MODULE_NAME, &LogGame);
+    });
+    Game::Log::FGameLogRegistry::RegisterCategory(UE_MODULE_NAME, &LogUnitTestCatA);
+
     constexpr int32 WorkerCount = 64;
     constexpr int32 TaskCount = 16;
     constexpr int32 IterationsPerTask = WorkerCount / TaskCount;
@@ -81,6 +86,8 @@ bool FGameLogMacrosConcurrencyTest::RunTest([[maybe_unused]] const FString& Para
         const bool bIsFirstEverIteration = !bHasCompletedTestRun && IterationIndex == 0;
         const int32 ExpectedOnceCount = bIsFirstEverIteration ? 1 : 0;
         std::atomic<int32> CompletedWorkers{0};
+        std::atomic<bool> LocalOnceFlag{false};
+        std::atomic<int32> LocalOnceWinners{0};
         FCriticalSection ThreadIdsLock;
         TSet<uint32> ThreadIds;
 
@@ -95,7 +102,12 @@ bool FGameLogMacrosConcurrencyTest::RunTest([[maybe_unused]] const FString& Para
         for (int32 TaskIndex = 0; TaskIndex < TaskCount; ++TaskIndex) {
             Futures.Add(Async(
                 EAsyncExecution::ThreadPool,
-                [TaskIndex, IterationsPerTask, &CompletedWorkers, &ThreadIdsLock, &ThreadIds]() {
+                [TaskIndex, IterationsPerTask, &CompletedWorkers, &LocalOnceFlag, &LocalOnceWinners, &ThreadIdsLock, &ThreadIds]() {
+                    for (int32 Step = 0; Step < IterationsPerTask; ++Step) {
+                        if (Game::Log::Private::TryConsumeOnce(LocalOnceFlag)) {
+                            LocalOnceWinners.fetch_add(1, std::memory_order_relaxed);
+                        }
+                    }
                     RunConcurrentMacroWorkerStep(
                         TaskIndex,
                         IterationsPerTask,
@@ -112,6 +124,7 @@ bool FGameLogMacrosConcurrencyTest::RunTest([[maybe_unused]] const FString& Para
         }
 
         TestEqual(TEXT("全部并发工作线程均应安全完成日志宏调用"), CompletedWorkers.load(std::memory_order_relaxed), WorkerCount);
+        TestEqual(TEXT("可复跑局部 TTAS TryConsumeOnce 在 64 次并发竞争中必须恰好 1 次胜出"), LocalOnceWinners.load(std::memory_order_relaxed), 1);
         TestTrue(TEXT("日志宏应实际跨多个线程执行"), ThreadIds.Num() > 1);
         TestEqual(TEXT("GAME_LOG 应精确输出全部 64 次"), LogCapture.GetTotalCount(), WorkerCount);
         TestEqual(TEXT("GAME_CLOG 应精确输出满足偶数条件的 32 次"), ClogCapture.GetTotalCount(), WorkerCount / 2);
@@ -134,9 +147,9 @@ bool FGameLogMacrosConcurrencyTest::RunTest([[maybe_unused]] const FString& Para
             );
         }
         TestEqual(
-            TEXT("并发调用后当前模块分类仍应保持有效"),
+            TEXT("并发调用后当前模块专属测试分类槽位仍应保持精确指向 LogUnitTestCatA"),
             &Game::Log::FGameLogRegistry::GetCategory(UE_MODULE_NAME),
-            &Game::Log::FGameLogRegistry::GetFallbackCategory()
+            static_cast<FLogCategoryBase*>(&LogUnitTestCatA)
         );
     }
 
@@ -190,6 +203,29 @@ bool FGameLogMacrosSemanticsTest::RunTest([[maybe_unused]] const FString& Parame
         bHasRunClogOnceSection = true;
     }
 
+    {
+        std::atomic<bool> RepeatableOnceFlag{false};
+        int32 RepeatableEvalCount = 0;
+        int32 RepeatableTriggerCount = 0;
+        const auto InvokeRealClogOnceHelper = [&RepeatableOnceFlag, &RepeatableEvalCount, &RepeatableTriggerCount](bool bCond) {
+            if (Game::Log::Private::TryConsumeClogOnce(RepeatableOnceFlag, [&RepeatableEvalCount, bCond]() -> bool {
+                ++RepeatableEvalCount;
+                return bCond;
+            })) {
+                ++RepeatableTriggerCount;
+            }
+        };
+        InvokeRealClogOnceHelper(false);
+        InvokeRealClogOnceHelper(false);
+        TestEqual(TEXT("可复跑验证：TryConsumeClogOnce 条件为假时触发次数为 0"), RepeatableTriggerCount, 0);
+        TestEqual(TEXT("可复跑验证：TryConsumeClogOnce 条件为假时求值 2 次"), RepeatableEvalCount, 2);
+        InvokeRealClogOnceHelper(true);
+        TestEqual(TEXT("可复跑验证：TryConsumeClogOnce 条件翻转为真触发 1 次"), RepeatableTriggerCount, 1);
+        InvokeRealClogOnceHelper(true);
+        InvokeRealClogOnceHelper(false);
+        TestEqual(TEXT("可复跑验证：TryConsumeClogOnce TTAS 短路生效不再重复求值"), RepeatableEvalCount, 3);
+    }
+
     std::atomic<double> DeterministicLastTime{-1.0e9};
     TestTrue(TEXT("负哨兵初值保证 t=0.0 首触即打"), Game::Log::Private::TryConsumeThrottleAt(DeterministicLastTime, 0.0, 1.0));
     TestFalse(TEXT("t=0.5 未达间隔应被限频拦截"), Game::Log::Private::TryConsumeThrottleAt(DeterministicLastTime, 0.5, 1.0));
@@ -234,6 +270,25 @@ bool FGameLogMacrosSemanticsTest::RunTest([[maybe_unused]] const FString& Parame
         TestEqual(TEXT("开启后同窗口第二次调用应被 60 秒限频拦截"), SuppressThrottleCapture.GetTotalCount(), 1);
 
         bHasRunSuppressThrottleSection = true;
+    }
+
+    {
+        std::atomic<double> RepeatableThrottleLastTime{-1.0e9};
+        LogUnitTestSuppressCat.SetVerbosity(ELogVerbosity::Log);
+        const bool bSuppressedGate =
+            !Game::Log::Private::IsCategorySuppressed(LogUnitTestSuppressCat, ELogVerbosity::Verbose)
+            && Game::Log::Private::TryConsumeThrottleAt(RepeatableThrottleLastTime, 100.0, 60.0);
+        TestFalse(TEXT("可复跑验证：Verbose 被抑制时前置门控短路拦截"), bSuppressedGate);
+
+        LogUnitTestSuppressCat.SetVerbosity(ELogVerbosity::Verbose);
+        const bool bFirstAfterEnable =
+            !Game::Log::Private::IsCategorySuppressed(LogUnitTestSuppressCat, ELogVerbosity::Verbose)
+            && Game::Log::Private::TryConsumeThrottleAt(RepeatableThrottleLastTime, 100.0, 60.0);
+        const bool bSecondInWindow =
+            !Game::Log::Private::IsCategorySuppressed(LogUnitTestSuppressCat, ELogVerbosity::Verbose)
+            && Game::Log::Private::TryConsumeThrottleAt(RepeatableThrottleLastTime, 105.0, 60.0);
+        TestTrue(TEXT("可复跑验证：抑制期未消耗节流窗口，放开 Verbose 后同时间戳首次立即放行"), bFirstAfterEnable);
+        TestFalse(TEXT("可复跑验证：放开后同 60 秒窗口第二次调用被限频拦截"), bSecondInWindow);
     }
 
     Game::Log::FGameLogRegistry::RegisterCategory(UE_MODULE_NAME, &LogGame);

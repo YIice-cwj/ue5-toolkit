@@ -82,6 +82,27 @@ namespace Game::Log::Private {
 }
 
 /**
+ * @brief TTAS 短路求值条件单次触发消费辅助函数（已被 GAME_CLOG_ONCE 直接复用）
+ * @tparam TConditionEvaluator 无参条件求值闭包类型
+ * @param InOutHasLogged 调用点静态触发标记原子变量
+ * @param EvaluateCondition 条件求值闭包（已触发后短路不再求值）
+ * @return 条件首次为真且 CAS/exchange 胜出返回 true，否则返回 false
+ */
+template <typename TConditionEvaluator>
+[[nodiscard]] FORCEINLINE bool TryConsumeClogOnce(
+    std::atomic<bool>& InOutHasLogged,
+    TConditionEvaluator&& EvaluateCondition
+) {
+    if (LIKELY(InOutHasLogged.load(std::memory_order_relaxed))) {
+        return false;
+    }
+    if (!static_cast<bool>(EvaluateCondition())) {
+        return false;
+    }
+    return !InOutHasLogged.exchange(true, std::memory_order_relaxed);
+}
+
+/**
  * @brief 基于显式时间戳的 CAS 无锁限频消费辅助函数（兼顾确定性单元测试）
  * @param InOutLastLogTime 调用点静态上次输出时间原子变量
  * @param CurrentSeconds 当前时间戳（秒）
@@ -216,9 +237,9 @@ namespace Game::Log::Private {
     do { \
         if constexpr (::Game::Config::bEnableLog) { \
             static std::atomic<bool> bGameLogPrivateHasLogged{false}; \
-            if (UNLIKELY(!bGameLogPrivateHasLogged.load(std::memory_order_relaxed)) \
-                && (Condition) \
-                && !bGameLogPrivateHasLogged.exchange(true, std::memory_order_relaxed)) { \
+            if (UNLIKELY(::Game::Log::Private::TryConsumeClogOnce( \
+                bGameLogPrivateHasLogged, \
+                [&]() -> bool { return static_cast<bool>(Condition); }))) { \
                 GAME_LOG(Verbosity, Format, ##__VA_ARGS__); \
             } \
         } \
