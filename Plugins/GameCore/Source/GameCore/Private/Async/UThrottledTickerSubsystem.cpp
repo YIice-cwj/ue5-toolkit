@@ -21,12 +21,13 @@ FThrottledTickHandle::FThrottledTickHandle(UThrottledTickerSubsystem* InSubsyste
  * @return 注销成功返回 true
  */
 bool FThrottledTickHandle::Unregister() {
-    if (UThrottledTickerSubsystem* Subsystem = SubsystemWeak.Get()) {
-        const uint64 OldId = HandleId;
-        HandleId = 0ULL;
+    const uint64 OldId = HandleId;
+    HandleId = 0ULL;
+    UThrottledTickerSubsystem* Subsystem = SubsystemWeak.Get();
+    SubsystemWeak.Reset();
+    if (OldId != 0ULL && Subsystem != nullptr) {
         return Subsystem->GetScheduler().UnregisterTick(OldId);
     }
-    HandleId = 0ULL;
     return false;
 }
 
@@ -62,6 +63,9 @@ bool FThrottledTickHandle::SetInterval(float NewIntervalSeconds) {
  * @return 活跃返回 true
  */
 bool FThrottledTickHandle::IsActive() const {
+    if (HandleId == 0ULL) {
+        return false;
+    }
     if (const UThrottledTickerSubsystem* Subsystem = SubsystemWeak.Get()) {
         return Subsystem->GetScheduler().IsTickActive(HandleId);
     }

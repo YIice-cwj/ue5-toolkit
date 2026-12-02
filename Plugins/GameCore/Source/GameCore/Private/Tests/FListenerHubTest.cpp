@@ -187,12 +187,13 @@ bool FGameListenerHubConcurrentStressTest::RunTest([[maybe_unused]] const FStrin
     constexpr int32 TransientThreads = 4;
     std::atomic<bool> bStopTransients{false};
     std::atomic<int32> TransientReceivedCount{0};
+    std::atomic<int32> TransientCycleCount{0};
 
     TArray<TFuture<void>> TransientFutures;
     TransientFutures.Reserve(TransientThreads);
     for (int32 WorkerIdx = 0; WorkerIdx < TransientThreads; ++WorkerIdx) {
-        TransientFutures.Add(Async(EAsyncExecution::Thread, [&Hub, &bStopTransients, &TransientReceivedCount]() {
-            while (!bStopTransients.load(std::memory_order_relaxed)) {
+        TransientFutures.Add(Async(EAsyncExecution::Thread, [&Hub, &bStopTransients, &TransientReceivedCount, &TransientCycleCount]() {
+            do {
                 TSharedRef<FObserverSubscription> Sub = Hub.Subscribe<int32>(
                     StressEvent,
                     [&TransientReceivedCount](const int32&) {
@@ -201,7 +202,8 @@ bool FGameListenerHubConcurrentStressTest::RunTest([[maybe_unused]] const FStrin
                 );
                 FPlatformProcess::Yield();
                 Sub->Reset();
-            }
+                TransientCycleCount.fetch_add(1, std::memory_order_relaxed);
+            } while (!bStopTransients.load(std::memory_order_relaxed));
         }));
     }
 
@@ -219,7 +221,12 @@ bool FGameListenerHubConcurrentStressTest::RunTest([[maybe_unused]] const FStrin
     PersistentSub->Reset();
 
     TestEqual(TEXT("常驻订阅者精确收到全部 10000 次并发广播零丢失"), ReceivedCount.load(), ExpectedTotalEmits);
-    TestTrue(TEXT("瞬态订阅者在并发订阅与退订期间正常捕获广播且未崩溃"), TransientReceivedCount.load() >= 0);
+    TestTrue(TEXT("瞬态工作线程必须真实完成并发订阅与退订周期"), TransientCycleCount.load() >= TransientThreads);
+    TestTrue(
+        TEXT("瞬态订阅者累计收到次数处于合法边界 [0, 理论上限]"),
+        TransientReceivedCount.load() >= 0 && TransientReceivedCount.load() <= ExpectedTotalEmits * TransientThreads
+    );
+    TestEqual(TEXT("全部订阅者退订后目标通道监听器归零无泄漏"), Hub.NumListeners(StressEvent), 0);
 
     return true;
 }

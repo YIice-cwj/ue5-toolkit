@@ -226,6 +226,56 @@ bool FGameCacheInvalidateTest::RunTest([[maybe_unused]] const FString& Parameter
 
     TestFalse(TEXT("重复失效已不存在的键返回 false"), Cache.Invalidate(KeyA));
 
+    static const FName LazyDomain(TEXT("UnitTestCacheInvalidateLazy"));
+    Registry.SetConfig<FString>(FName(TEXT("Cache.UnitTestCacheInvalidateLazy.Strategy")), TEXT("lazy"));
+    FVersionedCache<FUnitTestCacheValue> LazyCache(LazyDomain);
+    int32 LazyBuildCount = 0;
+    LazyCache.Rebuild(Keys, [&LazyBuildCount](FName Key) {
+        ++LazyBuildCount;
+        return FUnitTestCacheValue{Key, LazyBuildCount};
+    });
+
+    const TSharedPtr<const FUnitTestCacheValue> LazyFirst = LazyCache.FindShared(KeyA);
+    TestTrue(TEXT("Lazy 首次查询构建 KeyA"), LazyFirst.IsValid());
+    TestEqual(TEXT("Lazy 首次构建计数为 1"), LazyBuildCount, 1);
+    TestTrue(TEXT("Lazy 失效已缓存 KeyA 返回 true"), LazyCache.Invalidate(KeyA));
+    TestFalse(TEXT("Lazy 重复失效未缓存 KeyA 返回 false"), LazyCache.Invalidate(KeyA));
+
+    const TSharedPtr<const FUnitTestCacheValue> LazyRebuilt = LazyCache.FindShared(KeyA);
+    TestTrue(TEXT("Lazy 失效后再次查询应按 ValidKeys 重建 KeyA"), LazyRebuilt.IsValid());
+    TestEqual(TEXT("Lazy 重建后构建计数递增为 2"), LazyBuildCount, 2);
+    if (LazyRebuilt.IsValid()) {
+        TestEqual(TEXT("Lazy 重建返回新代次值"), LazyRebuilt->Generation, 2);
+    }
+
+    static const FName LruDomain(TEXT("UnitTestCacheInvalidateLru"));
+    Registry.SetConfig<FString>(FName(TEXT("Cache.UnitTestCacheInvalidateLru.Strategy")), TEXT("lru"));
+    Registry.SetConfig<int64>(FName(TEXT("Cache.UnitTestCacheInvalidateLru.LruCapacity")), 2);
+    const FName KeyC(TEXT("KeyC"));
+    const TArray<FName> LruKeys = {KeyA, KeyB, KeyC};
+    FVersionedCache<FUnitTestCacheValue> LruCache(LruDomain);
+    int32 LruBuildCount = 0;
+    LruCache.Rebuild(LruKeys, [&LruBuildCount](FName Key) {
+        ++LruBuildCount;
+        return FUnitTestCacheValue{Key, LruBuildCount};
+    });
+
+    const TSharedPtr<const FUnitTestCacheValue> LruFirst = LruCache.FindShared(KeyA);
+    TestTrue(TEXT("LRU 首次查询构建 KeyA"), LruFirst.IsValid());
+    TestTrue(TEXT("LRU 失效已缓存 KeyA 返回 true"), LruCache.Invalidate(KeyA));
+    TestFalse(TEXT("LRU 重复失效未缓存 KeyA 返回 false"), LruCache.Invalidate(KeyA));
+    TestEqual(TEXT("LRU 失效后条目数归零"), LruCache.Num(), 0);
+
+    const TSharedPtr<const FUnitTestCacheValue> LruRebuilt = LruCache.FindShared(KeyA);
+    TestTrue(TEXT("LRU 失效后再次查询应重建 KeyA"), LruRebuilt.IsValid());
+    TestEqual(TEXT("LRU 重建后构建计数递增为 2"), LruBuildCount, 2);
+    TestTrue(TEXT("LRU 加载 KeyB 命中容量上限"), LruCache.FindShared(KeyB).IsValid());
+    TestEqual(TEXT("LRU 装满容量 2"), LruCache.Num(), 2);
+    TestTrue(TEXT("LRU 再次失效 KeyB 归还节点"), LruCache.Invalidate(KeyB));
+    TestTrue(TEXT("LRU 加载 KeyC 不应溢出"), LruCache.FindShared(KeyC).IsValid());
+    TestTrue(TEXT("LRU 再次加载 KeyB 触发满容量淘汰且不越界"), LruCache.FindShared(KeyB).IsValid());
+    TestEqual(TEXT("LRU 淘汰后条目数严格维持在容量 2"), LruCache.Num(), 2);
+
     return true;
 }
 
@@ -265,6 +315,28 @@ bool FGameCacheGenerationGuardTest::RunTest([[maybe_unused]] const FString& Para
         TestEqual(TEXT("旧代构建结果被丢弃，返回新代内容"), Value->Generation, 2);
     }
     TestEqual(TEXT("旧构建与重试各执行一次"), BuildCount, 2);
+
+    static const FName InvalidateGuardDomain(TEXT("UnitTestCacheInvalidateGenGuard"));
+    Registry.SetConfig<FString>(FName(TEXT("Cache.UnitTestCacheInvalidateGenGuard.Strategy")), TEXT("lazy"));
+    FVersionedCache<FUnitTestCacheValue> InvalidateCache(InvalidateGuardDomain);
+    int32 SourceVersion = 1;
+    int32 InvalidateBuildCount = 0;
+    InvalidateCache.Rebuild(Keys, [&InvalidateCache, &SourceVersion, &InvalidateBuildCount](FName Key) {
+        ++InvalidateBuildCount;
+        const int32 CapturedVersion = SourceVersion;
+        if (InvalidateBuildCount == 1) {
+            SourceVersion = 2;
+            InvalidateCache.Invalidate(Key);
+        }
+        return FUnitTestCacheValue{Key, CapturedVersion};
+    });
+
+    const TSharedPtr<const FUnitTestCacheValue> FreshAfterInvalidate = InvalidateCache.FindShared(Keys[0]);
+    TestTrue(TEXT("构建期遭遇单键 Invalidate 应重试并返回有效值"), FreshAfterInvalidate.IsValid());
+    if (FreshAfterInvalidate.IsValid()) {
+        TestEqual(TEXT("单键 Invalidate 推进代际，避免旧构建结果污染缓存"), FreshAfterInvalidate->Generation, 2);
+    }
+    TestEqual(TEXT("构建期遭遇单键 Invalidate 时构建与重试共执行 2 次"), InvalidateBuildCount, 2);
     return true;
 }
 

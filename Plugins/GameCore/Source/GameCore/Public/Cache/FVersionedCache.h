@@ -267,14 +267,14 @@ bool FVersionedCache<T>::Invalidate(FName Key) {
     bool bRemoved = false;
     {
         FWriteScopeLock WriteLock(CacheLock);
-        if (ValidKeys.Remove(Key) > 0) {
-            bRemoved = true;
-        }
         if (Entries.RemoveAndCopyValue(Key, RetiredValue)) {
             bRemoved = true;
         }
         if (EffectiveStrategy == ECacheStrategy::Lru) {
             LruPool.Remove(Key);
+        }
+        if (EffectiveStrategy != ECacheStrategy::Eager && ValidKeys.Contains(Key)) {
+            ++Generation;
         }
     }
 

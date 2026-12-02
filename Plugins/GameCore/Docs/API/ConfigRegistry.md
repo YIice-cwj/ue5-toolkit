@@ -127,7 +127,7 @@ ESetConfigResult SetConfig(FName Name, T NewValue);
 | `NewValue` | `SetConfig` 的新值；键未注册时自动注册 |
 
 - **语义**：`RegisterConfig` 幂等，已注册键保持原值；`SetConfig` 每次成功写入都会自增条目版本与全局版本。
-- **只读规则**：`Env.*` 恒只读；`GAME_ENABLE_DEBUG_DRAW == 0`（默认 Shipping）时 `Dev.*` 只读；`GAME_ENABLE_GM == 0`（默认 Shipping）时 `Feature.GM` 只读。
+- **只读规则**：`Env.*` 恒只读；`GAME_ENABLE_DEBUG_DRAW == 0`（默认 Shipping 与非 Editor 的 Test 构建）时 `Dev.*` 只读；`GAME_ENABLE_GM == 0`（默认 Shipping）时 `Feature.GM` 只读。
 - **派发时序**：写入在写锁内完成，出锁后才派发订阅回调，持锁期间不调用用户代码。
 - **失败语义**：只读键返回 `RejectedReadOnly` 且不修改值。
 
