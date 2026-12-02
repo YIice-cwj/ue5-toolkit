@@ -35,7 +35,7 @@ const TGameStatusResult<uint32> SendResult = NetService.SendStructRequest<FShopB
     5.0f,
     [](ENetRequestResult Result, const FShopBuyRsp* Rsp) {
         if (Result == ENetRequestResult::Success && Rsp != nullptr) {
-            // 回调保证在 GameThread 执行，可直接刷新 UI 或修改 UObject
+            // 异步响应回调保证在 GameThread 执行；在 GameThread 发起调用时同步失败/预取消回调亦在 GameThread
         }
     }
 );
@@ -62,6 +62,7 @@ const TGameStatusResult<uint32> SendResult = NetService.SendStructRequest<FShopB
 - `FNetReconnectConfig` 默认：基础等待 1 s、上限 30 s、最多 5 次、抖动比例 0.25。
 - 默认使用运行时熵种子生成双向随机抖动，避免同步重连雪崩；测试可注入确定性种子复现。
 - `FNetHeartbeatConfig` 默认：间隔 15 s、静默超时 45 s，Ping / Pong 使用预留 ID `1` / `2`。
+- 应用层连接握手超时 `SetConnectTimeoutSeconds` 默认 10 s（`<= 0` 关闭），防止 TCP/TLS 半开静默卡死在 `Connecting`，超时后主动断开并接入指数退避重连周期。
 - `FMovingAverageSampler<8>` 维护滑动平均 RTT，超时失步触发断线结算。
 
 ### 请求追踪与消息分发
@@ -136,7 +137,7 @@ Plugins/GameNetService/
 - **线程**：后台 Socket 线程只入队，解帧、反序列化、超时结算与回调全部在主线程。
 - **连接默认值**：未注入驱动时使用 `FMockNetTransport`；真实联机需 `SetTransport(CreateWebSocketTransport())`。
 - **请求结算**：断线、超时、主动取消或子系统 `Deinitialize` 都会结算全部挂起请求并回调。
-- **回调线程**：`SendStructRequest` 回调保证在 GameThread 执行，可直接操作 `UObject`。
+- **回调线程**：异步响应、超时与断线结算回调均在 GameThread 执行；`SendStructRequest` 须在 GameThread 发起（同步失败与预取消回调在调用线程立即触发）。
 - **日志防循环**：`LogGameNetService` 已纳入远程日志输出设备黑名单，避免转发死循环。
 
 <details>

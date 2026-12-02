@@ -82,6 +82,7 @@ void UGameNetServiceSubsystem::Deinitialize() {
     RemoteLogListenerHandle.Unregister();
     bManualDisconnect = true;
     bInReconnectCycle = false;
+    bTrackingConnectTimeout = false;
     TargetEndpoint.Reset();
     ReconnectPolicy.Reset();
     HeartbeatKeeper.Reset();
@@ -109,6 +110,7 @@ void UGameNetServiceSubsystem::SetTransport(TSharedPtr<INetTransport> NewTranspo
 
     bManualDisconnect = true;
     bInReconnectCycle = false;
+    bTrackingConnectTimeout = false;
     TargetEndpoint.Reset();
     ReconnectPolicy.Reset();
     HeartbeatKeeper.Reset();
@@ -164,6 +166,14 @@ void UGameNetServiceSubsystem::SetHeartbeatConfig(const FNetHeartbeatConfig& InC
 }
 
 /**
+ * @brief 配置应用层连接握手超时阈值（<= 0 表示关闭应用层握手超时）
+ * @param InTimeoutSeconds 握手超时秒数
+ */
+void UGameNetServiceSubsystem::SetConnectTimeoutSeconds(float InTimeoutSeconds) {
+    ConnectTimeoutSeconds = (FMath::IsFinite(InTimeoutSeconds) && InTimeoutSeconds > 0.0f) ? InTimeoutSeconds : 0.0f;
+}
+
+/**
  * @brief 发起向目标服务端（或单机回环虚拟地址）的连接
  * @param Endpoint 目标连接地址
  * @return 成功触发连接流程返回 true
@@ -183,12 +193,14 @@ bool UGameNetServiceSubsystem::Connect(const FString& Endpoint) {
 
     bManualDisconnect = false;
     bInReconnectCycle = false;
+    bTrackingConnectTimeout = false;
     TargetEndpoint = Endpoint;
     ReconnectPolicy.Reset();
     HeartbeatKeeper.Reset();
 
     const TGameStatusResult<void> ConnectResult = Transport->Connect(Endpoint);
     if (ConnectResult.IsFailure()) {
+        bTrackingConnectTimeout = false;
         if (!bInReconnectCycle) {
             bManualDisconnect = true;
             TargetEndpoint.Reset();
@@ -200,6 +212,10 @@ bool UGameNetServiceSubsystem::Connect(const FString& Endpoint) {
             *ConnectResult.GetError().ToString()
         );
         return false;
+    }
+    if (Transport->GetState() == ENetConnectionState::Connecting && !bTrackingConnectTimeout) {
+        bTrackingConnectTimeout = true;
+        ConnectStartClockSeconds = MonotonicClockSeconds;
     }
     return true;
 }
@@ -213,6 +229,7 @@ void UGameNetServiceSubsystem::Disconnect(int32 ReasonCode, const FString& Reaso
     bManualDisconnect = true;
     const bool bWasReconnecting = bInReconnectCycle;
     bInReconnectCycle = false;
+    bTrackingConnectTimeout = false;
     ReconnectPolicy.Reset();
     HeartbeatKeeper.Reset();
 
@@ -448,6 +465,10 @@ void UGameNetServiceSubsystem::Tick(float DeltaTimeSeconds) {
         return;
     }
 
+    if (TickConnectTimeout()) {
+        return;
+    }
+
     TickReconnect(DeltaTimeSeconds);
 }
 
@@ -516,6 +537,36 @@ void UGameNetServiceSubsystem::TickHeartbeat(float DeltaTimeSeconds) {
 }
 
 /**
+ * @brief 检查处于 Connecting 阶段的连接是否超出应用层握手超时，超时后断开并触发重连状态机
+ * @return 触发握手超时断开返回 true
+ */
+bool UGameNetServiceSubsystem::TickConnectTimeout() {
+    if (!bTrackingConnectTimeout || ConnectTimeoutSeconds <= 0.0f) {
+        return false;
+    }
+
+    const TSharedPtr<INetTransport> Transport = ActiveTransport;
+    if (!Transport.IsValid() || Transport->GetState() != ENetConnectionState::Connecting) {
+        bTrackingConnectTimeout = false;
+        return false;
+    }
+
+    if ((MonotonicClockSeconds - ConnectStartClockSeconds) < static_cast<double>(ConnectTimeoutSeconds)) {
+        return false;
+    }
+
+    bTrackingConnectTimeout = false;
+    GAME_LOG(
+        Warning,
+        TEXT("[Service] 连接握手超时 (%.2fs)，主动断开并尝试重连 (Endpoint=%s)。"),
+        ConnectTimeoutSeconds,
+        *TargetEndpoint
+    );
+    Transport->Disconnect(1006, TEXT("ConnectTimeout"));
+    return true;
+}
+
+/**
  * @brief 驱动断线后的指数退避重连倒计时与重试发起
  * @param DeltaTimeSeconds 帧间隔秒数
  */
@@ -535,6 +586,10 @@ void UGameNetServiceSubsystem::TickReconnect(float DeltaTimeSeconds) {
     );
     const TSharedPtr<INetTransport> Transport = ActiveTransport;
     const bool bStarted = Transport.IsValid() && Transport->Connect(TargetEndpoint).IsSuccess();
+    if (bStarted && Transport->GetState() == ENetConnectionState::Connecting && !bTrackingConnectTimeout) {
+        bTrackingConnectTimeout = true;
+        ConnectStartClockSeconds = MonotonicClockSeconds;
+    }
     if (!bStarted && !ReconnectPolicy.IsWaitingForRetry() && !ReconnectPolicy.IsExhausted()) {
         TryEnterReconnectCycle();
     }
@@ -589,6 +644,13 @@ void UGameNetServiceSubsystem::UnbindActiveTransportEvents() {
  * @param NewTransportState 底层驱动最新状态
  */
 void UGameNetServiceSubsystem::HandleTransportStateChanged(ENetConnectionState NewTransportState) {
+    if (NewTransportState == ENetConnectionState::Connecting) {
+        bTrackingConnectTimeout = true;
+        ConnectStartClockSeconds = MonotonicClockSeconds;
+    } else if (NewTransportState == ENetConnectionState::Connected || NewTransportState == ENetConnectionState::Disconnected) {
+        bTrackingConnectTimeout = false;
+    }
+
     if (NewTransportState == ENetConnectionState::Connected) {
         bInReconnectCycle = false;
         ReconnectPolicy.Reset();

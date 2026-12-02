@@ -670,33 +670,166 @@ bool FGameNetServiceHotSwapInCallbackTest::RunTest([[maybe_unused]] const FStrin
     GameInstance->InitializeStandalone(FName(TEXT("GameNetServiceHotSwapTestWorld")));
 
     UGameNetServiceSubsystem& NetService = UGameNetServiceSubsystem::Get(GameInstance);
-    const TSharedRef<FMockNetTransport> TransportA = MakeShared<FMockNetTransport>();
     const TSharedRef<FMockNetTransport> TransportB = MakeShared<FMockNetTransport>();
+    TWeakPtr<FMockNetTransport> WeakTransportA;
 
-    NetService.SetTransport(TransportA);
-    TestTrue(TEXT("应成功连接传输 A"), NetService.Connect(TEXT("mock://hot-swap-a")));
+    {
+        const TSharedRef<FMockNetTransport> TransportA = MakeShared<FMockNetTransport>();
+        WeakTransportA = TransportA;
+        NetService.SetTransport(TransportA);
+        TestTrue(TEXT("应成功连接传输 A"), NetService.Connect(TEXT("mock://hot-swap-a")));
+        TestTrue(TEXT("应成功注入服务端推送"), TransportA->SimulateServerPush(6001, {}, 0));
+    }
+
+    TestTrue(TEXT("Tick 前仅子系统持有旧传输 A"), WeakTransportA.IsValid());
 
     bool bSwappedInCallback = false;
+    bool bOldTransportAliveDuringSwap = false;
     NetService.RegisterRawHandler(
         6001,
-        [&NetService, TransportB, &bSwappedInCallback](
+        [&NetService, TransportB, WeakTransportA, &bSwappedInCallback, &bOldTransportAliveDuringSwap](
             [[maybe_unused]] const FNetPacketHeader& Header,
             [[maybe_unused]] TConstArrayView<uint8> Payload
         ) {
             NetService.SetTransport(TransportB);
             bSwappedInCallback = true;
+            bOldTransportAliveDuringSwap = WeakTransportA.IsValid();
         }
     );
 
-    TestTrue(TEXT("应成功注入服务端推送"), TransportA->SimulateServerPush(6001, {}, 0));
     NetService.Tick(0.05f);
 
     TestTrue(TEXT("收包回调内应完成热切换"), bSwappedInCallback);
+    TestTrue(TEXT("热切换回调执行期间 Tick 局部强引用应保活旧传输 A"), bOldTransportAliveDuringSwap);
+    TestFalse(TEXT("Tick 返回后旧传输 A 应已彻底析构释放"), WeakTransportA.IsValid());
     TestEqual(
         TEXT("热切换后当前传输应为 B"),
         NetService.GetTransport().Get(),
         static_cast<INetTransport*>(&TransportB.Get())
     );
+
+    GameInstance->Shutdown();
+    return true;
+}
+
+namespace {
+
+/**
+ * @brief 模拟握手永不响应的传输驱动桩，用于验证应用层 Connecting 超时与重连联动
+ */
+class FStallingConnectTransport final : public INetTransport {
+public:
+    TGameStatusResult<void> Connect(const FString& Endpoint) override {
+        if (Endpoint.IsEmpty()) {
+            return TGameStatusResult<void>::Failure(
+                Game::ModuleId::Net,
+                Game::NetErrorCodes::InvalidEndpoint,
+                TEXT("Empty endpoint")
+            );
+        }
+        ++ConnectCount;
+        CurrentState = ENetConnectionState::Connecting;
+        StateChangedEvent.Broadcast(CurrentState);
+        return TGameStatusResult<void>::Success();
+    }
+
+    void Disconnect(int32 ReasonCode, const FString& ReasonDetail) override {
+        if (CurrentState == ENetConnectionState::Disconnected) {
+            return;
+        }
+        LastDisconnectCode = ReasonCode;
+        LastDisconnectReason = ReasonDetail;
+        CurrentState = ENetConnectionState::Disconnected;
+        StateChangedEvent.Broadcast(CurrentState);
+    }
+
+    TGameStatusResult<void> Send(const FNetPacketHeader&, TConstArrayView<uint8>) override {
+        return TGameStatusResult<void>::Failure(
+            Game::ModuleId::Net,
+            Game::NetErrorCodes::NotConnected,
+            TEXT("Not connected")
+        );
+    }
+
+    [[nodiscard]] ENetConnectionState GetState() const noexcept override {
+        return CurrentState;
+    }
+
+    void Tick([[maybe_unused]] float DeltaTimeSeconds) override {
+    }
+
+    FOnNetConnectionStateChanged& OnStateChanged() override {
+        return StateChangedEvent;
+    }
+
+    FOnNetPacketReceived& OnPacketReceived() override {
+        return PacketReceivedEvent;
+    }
+
+    FOnNetTransportError& OnTransportError() override {
+        return TransportErrorEvent;
+    }
+
+public:
+    int32 ConnectCount{0};
+    int32 LastDisconnectCode{0};
+    FString LastDisconnectReason;
+
+private:
+    ENetConnectionState CurrentState{ENetConnectionState::Disconnected};
+    FOnNetConnectionStateChanged StateChangedEvent;
+    FOnNetPacketReceived PacketReceivedEvent;
+    FOnNetTransportError TransportErrorEvent;
+};
+
+}  // namespace
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FGameNetServiceConnectTimeoutTest,
+    "Game.Net.Service.ConnectTimeout",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+/**
+ * @brief 验证底层传输停留在 Connecting 无响应时，子系统应用层握手超时能断开并衔接重连策略
+ * @param Parameters 自动化测试参数
+ * @return 测试是否全部通过
+ */
+bool FGameNetServiceConnectTimeoutTest::RunTest([[maybe_unused]] const FString& Parameters) {
+    UGameInstance* GameInstance = NewObject<UGameInstance>(GEngine);
+    GameInstance->InitializeStandalone(FName(TEXT("GameNetServiceConnectTimeoutTestWorld")));
+
+    UGameNetServiceSubsystem& NetService = UGameNetServiceSubsystem::Get(GameInstance);
+    const TSharedRef<FStallingConnectTransport> StallingTransport = MakeShared<FStallingConnectTransport>();
+    NetService.SetTransport(StallingTransport);
+    NetService.SetConnectTimeoutSeconds(1.5f);
+
+    FNetReconnectConfig ReconnectCfg;
+    ReconnectCfg.bEnableAutoReconnect = true;
+    ReconnectCfg.BaseDelaySeconds = 1.0f;
+    ReconnectCfg.MaxDelaySeconds = 2.0f;
+    ReconnectCfg.MaxRetryAttempts = 1;
+    ReconnectCfg.JitterRatio = 0.0f;
+    NetService.SetReconnectConfig(ReconnectCfg, 42);
+
+    TestTrue(TEXT("发起阻塞握手连接成功"), NetService.Connect(TEXT("wss://blackhole.example.com/ws")));
+    TestEqual(TEXT("进入 Connecting 状态"), NetService.GetConnectionState(), ENetConnectionState::Connecting);
+    TestEqual(TEXT("初始连接次数为 1"), StallingTransport->ConnectCount, 1);
+
+    NetService.Tick(1.0f);
+    TestEqual(TEXT("未达超时阈值前维持 Connecting"), NetService.GetConnectionState(), ENetConnectionState::Connecting);
+
+    NetService.Tick(0.6f);
+    TestEqual(TEXT("超出握手超时后底层以 1006 断开"), StallingTransport->LastDisconnectCode, 1006);
+    TestEqual(TEXT("超时断开后自动转入 Reconnecting 状态"), NetService.GetConnectionState(), ENetConnectionState::Reconnecting);
+    TestEqual(TEXT("已调度第 1 次自动重连"), NetService.GetReconnectAttempt(), 1);
+
+    NetService.Tick(1.1f);
+    TestEqual(TEXT("退避到期后重新发起第 2 次连接尝试"), StallingTransport->ConnectCount, 2);
+    TestEqual(TEXT("重连阶段继续按 Connecting 追踪超时"), StallingTransport->GetState(), ENetConnectionState::Connecting);
+
+    NetService.Tick(1.6f);
+    TestEqual(TEXT("重连握手再次超时且配额耗尽后落回 Disconnected"), NetService.GetConnectionState(), ENetConnectionState::Disconnected);
 
     GameInstance->Shutdown();
     return true;

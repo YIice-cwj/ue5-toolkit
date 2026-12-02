@@ -13,6 +13,21 @@ FWebSocketFragmentAssembler::FWebSocketFragmentAssembler(uint32 InMaxPayloadByte
 }
 
 /**
+ * @brief 按单条 WebSocket 消息总字节上限构造分片重组器（允许单条消息携带多个合法协议帧）
+ * @param InMaxMessageBytes 单条 WebSocket 消息允许累积的最大总字节数
+ * @return 构造完成的分片重组器实例
+ */
+FWebSocketFragmentAssembler FWebSocketFragmentAssembler::CreateWithMaxMessageBytes(int64 InMaxMessageBytes) noexcept {
+    FWebSocketFragmentAssembler Assembler(0);
+    Assembler.MaxFrameBytes = FMath::Clamp<int64>(
+        InMaxMessageBytes,
+        static_cast<int64>(FNetPacketHeader::WIRE_HEADER_BYTES),
+        static_cast<int64>(MAX_int32)
+    );
+    return Assembler;
+}
+
+/**
  * @brief 追加一帧 WebSocket 二进制分片并在末分片到达时输出只读视图
  * @param FragmentBytes 当前到达的分片字节切片
  * @param bIsLastFragment 是否为当前 WebSocket 消息的最后一个分片

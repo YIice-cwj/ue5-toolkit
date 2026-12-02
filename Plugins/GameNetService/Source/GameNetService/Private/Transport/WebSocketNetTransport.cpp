@@ -41,8 +41,8 @@ TSharedPtr<IWebSocket> CreateEngineWebSocket(
 FWebSocketNetTransport::FWebSocketNetTransport(uint32 InMaxPayloadBytes, FWebSocketFactory InCustomFactory)
     : SocketFactory(InCustomFactory ? MoveTemp(InCustomFactory) : FWebSocketFactory(&CreateEngineWebSocket))
     , EventChannel(MakeShared<FInboundEventChannel, ESPMode::ThreadSafe>())
-    , FragmentAssembler(InMaxPayloadBytes)
-    , ReceiveRingBuffer(FNetPacketRingBuffer::DEFAULT_INITIAL_CAPACITY_BYTES, InMaxPayloadBytes) {
+    , ReceiveRingBuffer(FNetPacketRingBuffer::DEFAULT_INITIAL_CAPACITY_BYTES, InMaxPayloadBytes)
+    , FragmentAssembler(FWebSocketFragmentAssembler::CreateWithMaxMessageBytes(ReceiveRingBuffer.GetMaxBufferCapacityBytes())) {
 }
 
 /**

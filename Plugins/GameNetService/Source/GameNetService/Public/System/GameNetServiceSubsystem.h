@@ -146,6 +146,20 @@ public:
     void SetHeartbeatConfig(const FNetHeartbeatConfig& InConfig);
 
     /**
+     * @brief 配置应用层连接握手超时阈值（<= 0 表示关闭应用层握手超时）
+     * @param InTimeoutSeconds 握手超时秒数
+     */
+    void SetConnectTimeoutSeconds(float InTimeoutSeconds);
+
+    /**
+     * @brief 查询当前生效的应用层连接握手超时阈值（秒）
+     * @return 握手超时秒数（0 表示关闭）
+     */
+    [[nodiscard]] float GetConnectTimeoutSeconds() const noexcept {
+        return ConnectTimeoutSeconds;
+    }
+
+    /**
      * @brief 发起向目标服务端（或单机回环虚拟地址）的连接（已连接或连接中时安全拒绝且不破坏现有会话状态）
      * @param Endpoint 目标连接地址
      * @return 成功触发连接流程返回 true
@@ -358,6 +372,12 @@ private:
     void TickHeartbeat(float DeltaTimeSeconds);
 
     /**
+     * @brief 检查处于 Connecting 阶段的连接是否超出应用层握手超时，超时后断开并触发重连状态机
+     * @return 触发握手超时断开返回 true
+     */
+    bool TickConnectTimeout();
+
+    /**
      * @brief 驱动断线后的指数退避重连倒计时与重试发起
      * @param DeltaTimeSeconds 帧间隔秒数
      */
@@ -408,10 +428,13 @@ private:
     FGameplayMessageListenerHandle RemoteLogListenerHandle;
     FString TargetEndpoint;
     double MonotonicClockSeconds{0.0};
+    double ConnectStartClockSeconds{0.0};
+    float ConnectTimeoutSeconds{10.0f};
     TArray<uint8> SendScratchBuffer;
     bool bSendScratchInUse{false};
     bool bManualDisconnect{true};
     bool bInReconnectCycle{false};
+    bool bTrackingConnectTimeout{false};
     bool bRemoteLogForwardingEnabled{true};
     FDelegateHandle TransportStateHandle;
     FDelegateHandle TransportPacketHandle;

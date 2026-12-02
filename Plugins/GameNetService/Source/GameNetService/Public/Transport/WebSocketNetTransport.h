@@ -233,8 +233,8 @@ private:
     FWebSocketFactory SocketFactory;
     TSharedRef<FInboundEventChannel, ESPMode::ThreadSafe> EventChannel;
     TSharedPtr<IWebSocket> ActiveSocket;
-    FWebSocketFragmentAssembler FragmentAssembler;
     FNetPacketRingBuffer ReceiveRingBuffer;
+    FWebSocketFragmentAssembler FragmentAssembler;
     TArray<uint8> OutboundScratchBuffer;
     FString SubProtocol;
     TMap<FString, FString> UpgradeHeaders;

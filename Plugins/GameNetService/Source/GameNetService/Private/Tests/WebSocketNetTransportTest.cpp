@@ -264,15 +264,51 @@ bool FGameNetWebSocketTransportTest::RunTest([[maybe_unused]] const FString& Par
     TestEqual(TEXT("IO 线程超限单分片零分配拦截并触发熔断断开"), Transport.GetState(), ENetConnectionState::Disconnected);
     TestEqual(TEXT("底层 Socket 收到协议错误关闭码 1002"), LatestFakeSocket->LastCloseCode, 1002);
 
-    TestTrue(TEXT("重连验证多分片累计超限熔断"), Transport.Connect(TEXT("wss://gate.example.com/ws")).IsSuccess());
+    TestTrue(TEXT("重连验证单条 WS 消息承载多个合法小帧且总量超出单帧上限时正常解包"), Transport.Connect(TEXT("wss://gate.example.com/ws")).IsSuccess());
     LatestFakeSocket->TriggerConnected();
     Transport.Tick(0.016f);
-    TArray<uint8> HundredBytes;
-    HundredBytes.SetNumZeroed(100);
-    LatestFakeSocket->TriggerBinaryFragment(HundredBytes, false);
-    LatestFakeSocket->TriggerBinaryFragment(HundredBytes, true);
+    TArray<uint8> HundredBytePayload;
+    HundredBytePayload.SetNumZeroed(100);
+    FNetPacketHeader BatchHeaderA;
+    BatchHeaderA.MessageId = 8011;
+    BatchHeaderA.SequenceId = 11;
+    FNetPacketHeader BatchHeaderB;
+    BatchHeaderB.MessageId = 8012;
+    BatchHeaderB.SequenceId = 12;
+    TArray<uint8> BatchFrameA;
+    TArray<uint8> BatchFrameB;
+    FNetPacketCodec::EncodeFrameTo(BatchHeaderA, HundredBytePayload, BatchFrameA);
+    FNetPacketCodec::EncodeFrameTo(BatchHeaderB, HundredBytePayload, BatchFrameB);
+    const int32 PacketsBeforeBatch = Packets.Num();
+    LatestFakeSocket->TriggerBinaryFragment(BatchFrameA, false);
+    LatestFakeSocket->TriggerBinaryFragment(BatchFrameB, true);
     Transport.Tick(0.016f);
-    TestEqual(TEXT("多分片累计超限触发 FrameExceedsLimit 熔断断开"), Transport.GetState(), ENetConnectionState::Disconnected);
+    TestEqual(TEXT("单条 WS 合帧消息总长 232B (> 144B 单帧上限) 保持 Connected"), Transport.GetState(), ENetConnectionState::Connected);
+    TestEqual(TEXT("合帧消息两帧均完整派发"), Packets.Num(), PacketsBeforeBatch + 2);
+    if (Packets.Num() >= PacketsBeforeBatch + 2) {
+        TestEqual(TEXT("合帧首帧协议 ID 为 8011"), Packets[PacketsBeforeBatch].Header.MessageId, 8011u);
+        TestEqual(TEXT("合帧次帧协议 ID 为 8012"), Packets[PacketsBeforeBatch + 1].Header.MessageId, 8012u);
+    }
+
+    FNetPacketHeader OversizedSingleFrameHeader;
+    OversizedSingleFrameHeader.MessageId = 8013;
+    OversizedSingleFrameHeader.PayloadLength = 129;
+    uint8 OversizedSingleFrameHeaderBytes[FNetPacketHeader::WIRE_HEADER_BYTES];
+    FNetPacketCodec::EncodeHeaderTo(OversizedSingleFrameHeader, OversizedSingleFrameHeaderBytes);
+    LatestFakeSocket->TriggerBinaryFragment(OversizedSingleFrameHeaderBytes, true);
+    Transport.Tick(0.016f);
+    TestEqual(TEXT("单帧声明 PayloadLength 超出 128B 仍由解码器熔断断开"), Transport.GetState(), ENetConnectionState::Disconnected);
+    TestEqual(TEXT("单帧超限触发 1002 关闭码"), LatestFakeSocket->LastCloseCode, 1002);
+
+    TestTrue(TEXT("重连验证多分片累计超过消息容量上限熔断"), Transport.Connect(TEXT("wss://gate.example.com/ws")).IsSuccess());
+    LatestFakeSocket->TriggerConnected();
+    Transport.Tick(0.016f);
+    TArray<uint8> HalfOverflowBytes;
+    HalfOverflowBytes.SetNumZeroed(3000);
+    LatestFakeSocket->TriggerBinaryFragment(HalfOverflowBytes, false);
+    LatestFakeSocket->TriggerBinaryFragment(HalfOverflowBytes, true);
+    Transport.Tick(0.016f);
+    TestEqual(TEXT("多分片累计 6000B 超过 4096B 消息上限触发 FrameExceedsLimit 熔断断开"), Transport.GetState(), ENetConnectionState::Disconnected);
 
     TestTrue(TEXT("重连验证畸形魔数熔断"), Transport.Connect(TEXT("wss://gate.example.com/ws")).IsSuccess());
     LatestFakeSocket->TriggerConnected();
