@@ -27,7 +27,10 @@ bool FGameNetPacketRingBufferTest::RunTest([[maybe_unused]] const FString& Param
     TestEqual(TEXT("低于最小容量阈值时自动钳制到 64 字节（2 的幂）"), RingBuffer.GetCapacityBytes(), 64);
     TestEqual(TEXT("最大单包负载上限符合构造实参"), RingBuffer.GetMaxPayloadBytes(), 256u);
     TestEqual(TEXT("初始可读字节为 0"), RingBuffer.GetReadableBytes(), 0);
-    TestTrue(TEXT("最大缓冲容量上限为合法 2 的幂"), RingBuffer.GetMaxBufferCapacityBytes() >= 544);
+    TestTrue(
+        TEXT("最大缓冲容量上限为合法 2 的幂且不小于单帧最小需求"),
+        FMath::IsPowerOfTwo(RingBuffer.GetMaxBufferCapacityBytes()) && RingBuffer.GetMaxBufferCapacityBytes() >= 544
+    );
 
     FNetPacketRingBuffer NonPow2Buffer(100, 256);
     TestEqual(TEXT("非 2 的幂初始容量 100 自动向上规整为 128"), NonPow2Buffer.GetCapacityBytes(), 128);
@@ -120,7 +123,10 @@ bool FGameNetPacketRingBufferTest::RunTest([[maybe_unused]] const FString& Param
 
     TestTrue(TEXT("追加大包触发 2 的幂线性化扩容"), RingBuffer.Append(FrameA));
     TestTrue(TEXT("紧接着粘包追加 FrameC"), RingBuffer.Append(FrameC));
-    TestTrue(TEXT("扩容后容量为 2 的幂且足够容纳"), RingBuffer.GetCapacityBytes() >= 256);
+    TestTrue(
+        TEXT("扩容后容量严格为 2 的幂且足够容纳"),
+        FMath::IsPowerOfTwo(RingBuffer.GetCapacityBytes()) && RingBuffer.GetCapacityBytes() >= 256
+    );
 
     int32 StickyCount = 0;
     TArray<uint8> PoppedPayloadC;

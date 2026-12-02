@@ -101,7 +101,7 @@ ENetFrameParseStatus FNetPacketRingBuffer::PeekNextFrame(FNetPacketHeader& OutHe
 }
 
 /**
- * @brief 单次解头探测并就地以只读切片回调消费一帧数据包（零拷贝快路径 + 重入安全 + 畸形熔断）
+ * @brief 单次解头探测并就地以只读切片回调消费一帧数据包（零拷贝快路径 + 回调内 Reset 重入安全 + 畸形熔断）
  * @param Consumer 消费回调
  * @return 解析与消费状态枚举
  */

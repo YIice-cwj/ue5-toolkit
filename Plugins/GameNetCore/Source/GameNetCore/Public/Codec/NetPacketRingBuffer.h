@@ -10,7 +10,7 @@
 #include "Packet/NetPacketTypes.h"
 
 /**
- * @brief 2 的幂对齐环形字节流缓冲区与零拷贝帧消费器（位掩码寻址、有界背压与重入安全）
+ * @brief 2 的幂对齐环形字节流缓冲区与零拷贝帧消费器（位掩码寻址、有界背压与回调内 Reset 重入安全）
  */
 class GAMENETCORE_API FNetPacketRingBuffer final {
 public:
@@ -47,8 +47,8 @@ public:
     [[nodiscard]] ENetFrameParseStatus PeekNextFrame(FNetPacketHeader& OutHeader) const noexcept;
 
     /**
-     * @brief 单次解头探测并就地以只读切片回调消费一帧数据包（零拷贝快路径 + 重入安全 + 畸形熔断）
-     * @param Consumer 消费回调：接收报文头与负载切片。数据物理连续时零拷贝直通，跨环回边界时复用内部重组缓冲
+     * @brief 单次解头探测并就地以只读切片回调消费一帧数据包（零拷贝快路径 + 回调内 Reset 重入安全 + 畸形熔断）
+     * @param Consumer 消费回调：接收报文头与负载切片。数据物理连续时零拷贝直通，跨环回边界时复用内部重组缓冲；回调内严禁重入 Append / TryConsumePacket
      * @return 消费成功返回 CompleteFrame，半包返回 NeedMoreData，遇到畸形帧自动清空熔断并返回精确违例枚举
      */
     [[nodiscard]] ENetFrameParseStatus TryConsumePacket(

@@ -283,7 +283,7 @@ bool FGameNetRingBufferWrapAndStickyPerfTest::RunTest([[maybe_unused]] const FSt
 
     constexpr double BudgetNsPerBatch = 1500.0;
     TestTrue(
-        FString::Printf(TEXT("4 帧粘包解帧中位耗时应低于 %.1f ns (实测: %.2f ns)"), BudgetNsPerBatch, Metrics.MedianNs),
+        FString::Printf(TEXT("5 帧粘包解帧中位耗时应低于 %.1f ns (实测: %.2f ns)"), BudgetNsPerBatch, Metrics.MedianNs),
         Metrics.MedianNs < BudgetNsPerBatch
     );
     return true;
@@ -328,7 +328,11 @@ bool FGameNetMockTransportPerfTest::RunTest([[maybe_unused]] const FString& Para
         }
     );
 
-    TestTrue(TEXT("回环累计收包大于零"), ReceivedCount > 0);
+    TestEqual(
+        TEXT("回环累计收包精确等于预热与正式采样总发包次数"),
+        ReceivedCount,
+        (DefaultWarmupRounds + DefaultSampleRounds) * IterationsPerRound
+    );
     AddInfo(FString::Printf(
         TEXT("【基准】MockTransportLoopback: Median=%.2f ns/pkt, Mean=%.2f ns, CV=%.1f%%, 吞吐=%.2f Mops/s"),
         Metrics.MedianNs,

@@ -139,7 +139,7 @@ Plugins/GameNetCore/
 | :--- | :--- | :--- |
 | `Game.Net.Core.Perf.PacketCodecEncode` | 帧就地编码 | < 200 ns |
 | `Game.Net.Core.Perf.PacketCodecDecode` | 报文头反解 | < 50 ns |
-| `Game.Net.Core.Perf.RingBufferWrapAndSticky` | 4 帧跨界粘包解帧 | < 1500 ns |
+| `Game.Net.Core.Perf.RingBufferWrapAndSticky` | 5 帧跨界粘包解帧（含 12B 半包驱动环回） | < 1500 ns |
 | `Game.Net.Core.Perf.MockTransportLoopback` | 单包回环 | < 2000 ns |
 | `Game.Net.Core.Perf.MemoryArchiveRoundTrip` | 二进制 Archive 往返 | < 30 μs |
 | `Game.Net.Core.Perf.JsonRoundTrip` | JSON 往返 | < 200 μs |
