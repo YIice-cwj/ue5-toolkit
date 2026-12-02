@@ -53,7 +53,7 @@ graph TD
 
 ### 2.4 真 $O(1)$ 环形轨迹缓冲与零拷贝快照采样
 - `FGameDebugTrailRecorder` 构造期一次分配 `MaxSamples` 槽位，满容覆写与过期清理仅无除法推进 `HeadIndex`，容量从 64 增至 256 时单次写入耗时稳定保持 `~3.7 ns/op`。
-- `FGameDebugWatchHub` 将观察项闭包包装为 `TSharedPtr<const FValueGetter>`，`TickDisplay` 使用 `TInlineAllocator` 栈缓冲快照与 `TStringBuilder<512>` 格式化，消除每帧 `TFunction` 闭包深拷贝与临时 `FString` 分配。
+- `FGameDebugWatchHub` 将观察项闭包包装为 `TSharedPtr<const FValueGetter>`，`TickDisplay` 使用 `TInlineAllocator` 栈缓冲快照与 `TStringBuilder<512>` 拼装正文，消除每帧 `TFunction` 闭包深拷贝与多段中间字符串拼接（最终仅构造单次 `FString` 交予引擎屏幕消息接口）。
 
 ### 2.5 分级日志契约 (`LogGameDebug`)
 - **`Log`**：模块启停里程碑；

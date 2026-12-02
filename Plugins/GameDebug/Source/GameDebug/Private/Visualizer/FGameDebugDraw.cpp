@@ -10,6 +10,7 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 
+#if ENABLE_DRAW_DEBUG
 namespace {
 
 [[nodiscard]] FORCEINLINE bool IsPositiveFinite(float Value) noexcept {
@@ -21,6 +22,7 @@ namespace {
 }
 
 }  // namespace
+#endif
 
 void FGameDebugDraw::DrawLine(
     const UWorld* World,
@@ -30,6 +32,7 @@ void FGameDebugDraw::DrawLine(
     float Duration,
     float Thickness
 ) {
+#if ENABLE_DRAW_DEBUG
     if constexpr (!Game::Config::bEnableDebugDraw) {
         return;
     }
@@ -39,6 +42,14 @@ void FGameDebugDraw::DrawLine(
     }
 
     DrawDebugLine(World, LineStart, LineEnd, Color, false, Duration, 0, Thickness);
+#else
+    (void)World;
+    (void)LineStart;
+    (void)LineEnd;
+    (void)Color;
+    (void)Duration;
+    (void)Thickness;
+#endif
 }
 
 void FGameDebugDraw::DrawSphere(
@@ -50,6 +61,7 @@ void FGameDebugDraw::DrawSphere(
     float Duration,
     float Thickness
 ) {
+#if ENABLE_DRAW_DEBUG
     if constexpr (!Game::Config::bEnableDebugDraw) {
         return;
     }
@@ -59,6 +71,15 @@ void FGameDebugDraw::DrawSphere(
     }
 
     DrawDebugSphere(World, Center, Radius, Segments, Color, false, Duration, 0, Thickness);
+#else
+    (void)World;
+    (void)Center;
+    (void)Radius;
+    (void)Color;
+    (void)Segments;
+    (void)Duration;
+    (void)Thickness;
+#endif
 }
 
 void FGameDebugDraw::DrawBox(
@@ -70,6 +91,7 @@ void FGameDebugDraw::DrawBox(
     float Duration,
     float Thickness
 ) {
+#if ENABLE_DRAW_DEBUG
     if constexpr (!Game::Config::bEnableDebugDraw) {
         return;
     }
@@ -81,6 +103,15 @@ void FGameDebugDraw::DrawBox(
     }
 
     DrawDebugBox(World, Center, Extent, Rotation.GetNormalized(), Color, false, Duration, 0, Thickness);
+#else
+    (void)World;
+    (void)Center;
+    (void)Extent;
+    (void)Rotation;
+    (void)Color;
+    (void)Duration;
+    (void)Thickness;
+#endif
 }
 
 void FGameDebugDraw::DrawCapsule(
@@ -93,6 +124,7 @@ void FGameDebugDraw::DrawCapsule(
     float Duration,
     float Thickness
 ) {
+#if ENABLE_DRAW_DEBUG
     if constexpr (!Game::Config::bEnableDebugDraw) {
         return;
     }
@@ -103,6 +135,16 @@ void FGameDebugDraw::DrawCapsule(
     }
 
     DrawDebugCapsule(World, Center, HalfHeight, Radius, Rotation.GetNormalized(), Color, false, Duration, 0, Thickness);
+#else
+    (void)World;
+    (void)Center;
+    (void)HalfHeight;
+    (void)Radius;
+    (void)Rotation;
+    (void)Color;
+    (void)Duration;
+    (void)Thickness;
+#endif
 }
 
 void FGameDebugDraw::DrawCylinder(
@@ -115,6 +157,7 @@ void FGameDebugDraw::DrawCylinder(
     float Duration,
     float Thickness
 ) {
+#if ENABLE_DRAW_DEBUG
     if constexpr (!Game::Config::bEnableDebugDraw) {
         return;
     }
@@ -125,6 +168,16 @@ void FGameDebugDraw::DrawCylinder(
     }
 
     DrawDebugCylinder(World, Start, End, Radius, Segments, Color, false, Duration, 0, Thickness);
+#else
+    (void)World;
+    (void)Start;
+    (void)End;
+    (void)Radius;
+    (void)Segments;
+    (void)Color;
+    (void)Duration;
+    (void)Thickness;
+#endif
 }
 
 void FGameDebugDraw::DrawCone(
@@ -139,6 +192,7 @@ void FGameDebugDraw::DrawCone(
     float Duration,
     float Thickness
 ) {
+#if ENABLE_DRAW_DEBUG
     if constexpr (!Game::Config::bEnableDebugDraw) {
         return;
     }
@@ -163,6 +217,18 @@ void FGameDebugDraw::DrawCone(
         0,
         Thickness
     );
+#else
+    (void)World;
+    (void)Origin;
+    (void)Direction;
+    (void)Length;
+    (void)AngleWidthRad;
+    (void)AngleHeightRad;
+    (void)NumSides;
+    (void)Color;
+    (void)Duration;
+    (void)Thickness;
+#endif
 }
 
 void FGameDebugDraw::DrawArrow(
@@ -174,6 +240,7 @@ void FGameDebugDraw::DrawArrow(
     float Duration,
     float Thickness
 ) {
+#if ENABLE_DRAW_DEBUG
     if constexpr (!Game::Config::bEnableDebugDraw) {
         return;
     }
@@ -184,6 +251,15 @@ void FGameDebugDraw::DrawArrow(
     }
 
     DrawDebugDirectionalArrow(World, LineStart, LineEnd, ArrowSize, Color, false, Duration, 0, Thickness);
+#else
+    (void)World;
+    (void)LineStart;
+    (void)LineEnd;
+    (void)ArrowSize;
+    (void)Color;
+    (void)Duration;
+    (void)Thickness;
+#endif
 }
 
 void FGameDebugDraw::DrawCoordinateSystem(
@@ -194,6 +270,7 @@ void FGameDebugDraw::DrawCoordinateSystem(
     float Duration,
     float Thickness
 ) {
+#if ENABLE_DRAW_DEBUG
     if constexpr (!Game::Config::bEnableDebugDraw) {
         return;
     }
@@ -204,6 +281,14 @@ void FGameDebugDraw::DrawCoordinateSystem(
     }
 
     DrawDebugCoordinateSystem(World, AxisLoc, AxisRot, Scale, false, Duration, 0, Thickness);
+#else
+    (void)World;
+    (void)AxisLoc;
+    (void)AxisRot;
+    (void)Scale;
+    (void)Duration;
+    (void)Thickness;
+#endif
 }
 
 void FGameDebugDraw::DrawString(
@@ -216,6 +301,7 @@ void FGameDebugDraw::DrawString(
     bool bDrawShadow,
     float FontScale
 ) {
+#if ENABLE_DRAW_DEBUG
     if constexpr (!Game::Config::bEnableDebugDraw) {
         return;
     }
@@ -227,4 +313,14 @@ void FGameDebugDraw::DrawString(
     }
 
     DrawDebugString(World, TextLocation, Text, TestActor, TextColor, Duration, bDrawShadow, FontScale);
+#else
+    (void)World;
+    (void)TextLocation;
+    (void)Text;
+    (void)TestActor;
+    (void)TextColor;
+    (void)Duration;
+    (void)bDrawShadow;
+    (void)FontScale;
+#endif
 }

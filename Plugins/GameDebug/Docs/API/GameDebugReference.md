@@ -17,7 +17,7 @@
 
 | 接口 | 用途 | 关键约束 |
 | :--- | :--- | :--- |
-| `FGameCheatRegistry::RegisterCheat` | 注册 GM 控制台指令 | 仅 GameThread；重名或空回调返回 `false`，Shipping 剥离 |
+| `FGameCheatRegistry::RegisterCheat` | 注册 GM 控制台指令 | 依赖 `IConsoleManager` 仅限 GameThread（内部 `ConsoleSyncLock` 串行化控制台同步）；重名或空回调返回 `false`，Shipping 剥离 |
 | `FGameCheatRegistry::ExecuteCheat` | 执行 GM 命令行 | 支持引号含空格参数与转义；锁外派发 |
 | `FGameDebugPrint::Print` | 追加或按 Key 原地刷新屏幕消息 | 仅 GameThread；负 / 非有限 `Duration` 钳制为 `0` |
 | `FGameDebugPrint::PrintChannel` | 按通道域原地刷新 | 64 位域盐键；与 `WatchHub` 槽位正交 |

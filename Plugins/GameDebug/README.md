@@ -72,7 +72,7 @@ GAME_DEBUG_PRINT_CHANNEL(FName(TEXT("Player")), "Taken Damage: %.1f", 12.5f);
 
 - `FGameDebugWatchHub` 由模块对称调用 `Initialize()` / `Shutdown()` 挂载与注销 `GM.Watch`；`bGlobalEnabled` 使用 `std::atomic<bool>`。
 - 关闭分类、全局关闭、清空或项数归零时即时撤销对应屏幕面板，空分类自动回收；`Watch` 返回 `bool`。
-- `TickDisplay` 使用 `TSharedPtr<const FValueGetter>` + 栈内联快照 + `TStringBuilder<512>`，避免每帧闭包深拷贝与临时 `FString`；驻留时长自适应 `FMath::Max(0.1f, DeltaTime * 2.0f)`。
+- `TickDisplay` 使用 `TSharedPtr<const FValueGetter>` + 栈内联快照 + `TStringBuilder<512>` 拼装正文，避免每帧闭包深拷贝并减少中间字符串拼接分配（最终仍构造一次 `FString` 传入引擎 `AddOnScreenDebugMessage`）；驻留时长自适应 `FMath::Max(0.1f, DeltaTime * 2.0f)`。
 - `FScopedDebugStopwatch` 复用 `FScopedCpuTimer`（`Cycles64`），由 `GAME_ENABLE_CPU_PROFILER` 门控；超阈值时经 `LogGameDebug` 告警并在屏幕通道高亮（`>= 2x` 阈值为红，普通超阈为橙）。
 
 ### 蓝图函数库
@@ -133,7 +133,7 @@ Plugins/GameDebug/
 │       │   │   ├── FGameDebugDraw.cpp
 │       │   │   └── FGameDebugTrailRecorder.cpp
 │       │   ├── Watcher/FGameDebugWatchHub.cpp
-│       │   ├── Tests/                          # 16 项自动化真测试与 9 项微基准回归套件
+│       │   ├── Tests/                          # 11 项自动化功能测试 + 5 项微基准测试分组（覆盖 9 项基准指标，共 16 条用例）
 │       │   │   ├── GameDebugTestUtils.h
 │       │   │   ├── FGameCheatRegistryTest.cpp
 │       │   │   ├── FGameDebugPrintTest.cpp
@@ -188,4 +188,4 @@ Plugins/GameDebug/
 | [API 参考](Docs/API/GameDebugReference.md) | 8 大组件公共 API、常量与宏契约 |
 | [快速开始](Docs/Guides/QuickStart.md) | C++ / 蓝图 / GM 指令接入指南 |
 
-自动化回归：`python3 .scripts/run_automation_tests.py --case Game.Debug`（16 项功能测试 + 9 项微基准）。
+自动化回归：`python3 .scripts/run_automation_tests.py --case Game.Debug`（11 项功能测试 + 5 项微基准分组 / 9 项基准指标，共 16 条自动化用例）。
