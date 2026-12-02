@@ -87,14 +87,14 @@ void UCombatVfxDirector::PlayTransientComboVfx(const TSoftObjectPtr<UObject>& Vf
 
 ### 事件驱动 C++20 协程
 
-- `LoadAsyncCoro` / `LoadClassAsyncCoro` / `LoadBatchAsyncCoro` 通过内部 `FStreamableAssetAwaiter` / `FStreamableBatchAwaiter` 直接挂钩 `FStreamableDelegate` 与 `FGameCoroSuspensionGuard`，零逐帧轮询、零 `UWorld` 子系统依赖。
+- `LoadAsyncCoro` / `LoadClassAsyncCoro` / `LoadBatchAsyncCoro` 通过内部 `FStreamableAssetAwaiter` / `FStreamableBatchAwaiter` 直接挂钩 `FStreamableDelegate` 与 `FGameCoroSuspensionGuard`，零逐帧轮询、零 `UWorld` 子系统依赖；返回裸指针须同帧消费，跨帧保活请使用 `LoadAsyncWithHandleCoro` / `LoadBatchAsyncWithHandleCoro`。
 - 目标资产或整个批次已驻留时走零挂起快路径，不创建流式句柄。
 - `FCancellationTokenSource::Cancel()`、`Task.Cancel()` 与宿主销毁均立即触发底层 `CancelHandle()` 并安全销毁协程帧。
 - 适用于无 `UWorld` 的 `UGameInstance` 或普通 `UObject` 宿主。
 
 ### 加载控制句柄
 
-- `Cancel()` 立即释放底层资产并保留 `WasCanceled() == true` 可查；`Reset()` 仅释放保活引用，允许后续正常 GC。
+- `Cancel()` 立即释放底层资产并保留 `WasCanceled() == true` 可查；`Reset()` 仅释放保活引用，允许后续正常 GC；在非 GameThread 调用 `Cancel` / `Reset` / 赋值或析构时自动通过 `FGameThreadTaskRunner` 回投主线程安全释放。
 - 状态查询：`IsValid()`、`IsLoading()`、`HasCompleted()`、`HasError()`、`GetProgress()`。
 - 结果提取：`GetLoadedAsset()` / `GetLoadedAsset<T>()`，以及 `ForEachLoadedAsset` 与单遍零中间数组分配的 `GetLoadedAssets<T>`。
 
@@ -103,7 +103,7 @@ void UCombatVfxDirector::PlayTransientComboVfx(const TSoftObjectPtr<UObject>& Vf
 - `FPinnedAssetStorage` 使用 `std::construct_at` 原地构造，免疫静态析构顺序（SIOF）问题。
 - 单一 `FGCObject` 收集器向引擎上报全部 `TObjectPtr<UObject>` 强引用，涵盖无磁盘包体的动态内存对象。
 - `PinAsset` 直接返回 `TGameStatusResult<UObject*>`；`FScopedPinnedAsset` 在已驻留热路径仅需 1 次加锁即可缓存原生指针。
-- 已驻留资产的增减计数与查询支持多线程；非主线程对未驻留资产请求同步加载返回 `InvalidThread (3005)`。
+- 已 Pin 资产的增减计数与查询支持多线程；未 Pin 资产的首次 `PinAsset` 与未驻留资产的 `LoadSync` 仅限 GameThread（非主线程调用返回 `InvalidThread (3005)`）。
 
 ### 蓝图集成
 
@@ -121,7 +121,7 @@ void UCombatVfxDirector::PlayTransientComboVfx(const TSoftObjectPtr<UObject>& Vf
 | `3002` | `LoadFailed` | 磁盘包体不存在或 `FStreamableManager` 加载报错 |
 | `3003` | `TypeMismatch` | 资产已加载但与目标 `TAsset` 或基类 `TClass`（`IsChildOf`）不兼容 |
 | `3004` | `AssetNotPinned` | 对未处于常驻保活状态的资产调用 `UnpinAsset` |
-| `3005` | `InvalidThread` | 在非 GameThread 工作线程对未驻留资产请求同步磁盘加载 |
+| `3005` | `InvalidThread` | 在非 GameThread 工作线程对未驻留资产请求同步加载，或对未 Pin 资产首次调用 `PinAsset` |
 
 - 日志经 `LogGameAssetCore` 输出：模块启停为 `Log`，流送失败 / 类型不匹配 / 非主线程冷加载为 `Warning`，流送与常驻生命周期为 `Verbose`。
 - 驻留短路与高频引用计数热路径零日志输出。
@@ -212,7 +212,7 @@ Plugins/GameAssetCore/
 
 </details>
 
-- **线程**：已驻留资产的 Pin / Unpin / 查询支持多线程并发；非 GameThread 对未驻留资产请求同步加载返回 `InvalidThread (3005)`。
+- **线程**：已 Pin 资产的 Pin / Unpin / 查询支持多线程并发；未 Pin 资产的首次 `PinAsset` 与未驻留资产的同步加载仅限 GameThread（非 GT 返回 `InvalidThread (3005)`）；`FGameAssetLoadHandle` 跨线程释放自动回投主线程。
 - **生命周期**：`FGameAssetPinner::Startup` / `Shutdown` 由模块自动调用；协程在 `BindContext` 宿主销毁或取消时销毁帧；`FScopedPinnedAsset` 析构自动递减引用计数。
 - **内存**：`FPinnedAssetStorage` 通过单一 `FGCObject` 上报 `TObjectPtr<UObject>` 强引用，动态内存对象同样受保护。
 - **Shipping**：日志受 `Game::Config::bEnableLog` 编译期开关控制；驻留短路与引用计数热路径零日志。

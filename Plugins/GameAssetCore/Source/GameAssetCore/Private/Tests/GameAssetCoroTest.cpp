@@ -22,6 +22,12 @@ namespace {
 struct FCoroLatentTestState {
     TStrongObjectPtr<UGameInstance> AliveOwner;
     TOptional<TGameCoroTask<UStaticMesh*>> SingleTask;
+    TOptional<TGameCoroTask<TGameCoroLoadedAsset<UGameInstance>>> KeepAliveSingleTask;
+    TOptional<TGameCoroTask<TGameCoroLoadedBatch<UGameInstance>>> KeepAliveBatchTask;
+    TOptional<TGameCoroTask<TGameCoroLoadedBatch<UStaticMesh>>> EmptyKeepAliveBatchTask;
+    TWeakObjectPtr<UGameInstance> UnrootedSingleWeak;
+    TWeakObjectPtr<UGameInstance> UnrootedBatchWeakA;
+    TWeakObjectPtr<UGameInstance> UnrootedBatchWeakB;
     TOptional<TGameCoroTask<TArray<UStaticMesh*>>> BatchTask;
     int32 FramesWaited = 0;
 };
@@ -40,7 +46,11 @@ bool FWaitForCoroDiskSingleCommand::Update() {
         const TGameStatusResult<UStaticMesh*> Result = SharedState->SingleTask->GetResult();
         TestRunner.TestTrue(TEXT("真实磁盘单资产协程结果成功"), Result.IsSuccess());
         if (Result.IsSuccess()) {
-            TestRunner.TestNotNull(TEXT("真实磁盘单资产协程解析出 Cylinder UStaticMesh"), Result.GetValue());
+            UStaticMesh* LoadedMesh = Result.GetValue();
+            TestRunner.TestNotNull(TEXT("真实磁盘单资产协程解析出 Cylinder UStaticMesh"), LoadedMesh);
+            if (LoadedMesh != nullptr) {
+                TestRunner.TestEqual(TEXT("单资产协程结果同帧可安全解引用"), LoadedMesh->GetClass(), UStaticMesh::StaticClass());
+            }
         }
         SharedState->AliveOwner.Reset();
         return true;
@@ -49,6 +59,99 @@ bool FWaitForCoroDiskSingleCommand::Update() {
     ++SharedState->FramesWaited;
     if (SharedState->FramesWaited > 300) {
         TestRunner.AddError(TEXT("等待真实磁盘单资产协程完成超时"));
+        SharedState->AliveOwner.Reset();
+        return true;
+    }
+    return false;
+}
+
+DEFINE_LATENT_AUTOMATION_COMMAND_TWO_PARAMETER(
+    FWaitForCoroKeepAliveGcCommand,
+    FAutomationTestBase&,
+    TestRunner,
+    TSharedRef<FCoroLatentTestState>,
+    SharedState
+);
+
+bool FWaitForCoroKeepAliveGcCommand::Update() {
+    const bool bSingleDone = SharedState->KeepAliveSingleTask.IsSet() && SharedState->KeepAliveSingleTask->IsDone();
+    const bool bBatchDone = SharedState->KeepAliveBatchTask.IsSet() && SharedState->KeepAliveBatchTask->IsDone();
+    const bool bEmptyBatchDone = SharedState->EmptyKeepAliveBatchTask.IsSet() && SharedState->EmptyKeepAliveBatchTask->IsDone();
+    if (bSingleDone && bBatchDone && bEmptyBatchDone) {
+        TestRunner.TestTrue(TEXT("单资产保活协程进入 Completed 终态"), SharedState->KeepAliveSingleTask->IsCompleted());
+        {
+            TGameCoroLoadedAsset<UGameInstance> Loaded;
+            {
+                const TGameStatusResult<TGameCoroLoadedAsset<UGameInstance>> Result = SharedState->KeepAliveSingleTask->GetResult();
+                TestRunner.TestTrue(TEXT("单资产保活协程返回成功"), Result.IsSuccess());
+                if (Result.IsSuccess()) {
+                    Loaded = Result.GetValue();
+                }
+            }
+            SharedState->KeepAliveSingleTask.Reset();
+
+            TestRunner.TestEqual(TEXT("单资产保活协程解析出无根临时对象"), Loaded.Asset, SharedState->UnrootedSingleWeak.Get());
+            TestRunner.TestTrue(TEXT("单资产保活协程结果持有有效 KeepAliveHandle"), Loaded.KeepAliveHandle.IsValid());
+            CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+            TestRunner.TestTrue(TEXT("历经完整 CollectGarbage 后受 KeepAliveHandle 保活的无根对象依然存活"), SharedState->UnrootedSingleWeak.IsValid());
+            TestRunner.TestTrue(TEXT("GC 后单资产保活对象 IsValid 为真"), IsValid(Loaded.Asset));
+
+            Loaded.KeepAliveHandle.Reset();
+            CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+            TestRunner.TestFalse(TEXT("释放 KeepAliveHandle 并再次 GC 后无根对象被正常回收（反空洞证明）"), SharedState->UnrootedSingleWeak.IsValid());
+        }
+
+        TestRunner.TestTrue(TEXT("批量保活协程进入 Completed 终态"), SharedState->KeepAliveBatchTask->IsCompleted());
+        {
+            TGameCoroLoadedBatch<UGameInstance> LoadedBatch;
+            {
+                const TGameStatusResult<TGameCoroLoadedBatch<UGameInstance>> BatchRes = SharedState->KeepAliveBatchTask->GetResult();
+                TestRunner.TestTrue(TEXT("批量保活协程返回成功"), BatchRes.IsSuccess());
+                if (BatchRes.IsSuccess()) {
+                    LoadedBatch = BatchRes.GetValue();
+                }
+            }
+            SharedState->KeepAliveBatchTask.Reset();
+
+            TestRunner.TestEqual(TEXT("批量保活协程返回等长 3 项结果"), LoadedBatch.Assets.Num(), 3);
+            if (LoadedBatch.Assets.Num() == 3) {
+                TestRunner.TestEqual(TEXT("批量保活槽位 0 对齐对象 A"), LoadedBatch.Assets[0], SharedState->UnrootedBatchWeakA.Get());
+                TestRunner.TestNull(TEXT("批量保活槽位 1 空项对齐 nullptr"), LoadedBatch.Assets[1]);
+                TestRunner.TestEqual(TEXT("批量保活槽位 2 对齐对象 B"), LoadedBatch.Assets[2], SharedState->UnrootedBatchWeakB.Get());
+            }
+            TestRunner.TestTrue(TEXT("批量保活协程持有有效 KeepAliveHandle"), LoadedBatch.KeepAliveHandle.IsValid());
+            CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+            TestRunner.TestTrue(TEXT("批量保活对象 A 跨 GC 存活"), SharedState->UnrootedBatchWeakA.IsValid());
+            TestRunner.TestTrue(TEXT("批量保活对象 B 跨 GC 存活"), SharedState->UnrootedBatchWeakB.IsValid());
+
+            LoadedBatch.KeepAliveHandle.Reset();
+            CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+            TestRunner.TestFalse(TEXT("释放批量 KeepAliveHandle 后对象 A 被 GC 回收"), SharedState->UnrootedBatchWeakA.IsValid());
+            TestRunner.TestFalse(TEXT("释放批量 KeepAliveHandle 后对象 B 被 GC 回收"), SharedState->UnrootedBatchWeakB.IsValid());
+        }
+
+        TestRunner.TestTrue(TEXT("全失败批量保活协程进入 Completed 终态"), SharedState->EmptyKeepAliveBatchTask->IsCompleted());
+        {
+            const TGameStatusResult<TGameCoroLoadedBatch<UStaticMesh>> EmptyRes = SharedState->EmptyKeepAliveBatchTask->GetResult();
+            TestRunner.TestTrue(TEXT("全失败批量保活协程返回成功结构体"), EmptyRes.IsSuccess());
+            if (EmptyRes.IsSuccess()) {
+                const TGameCoroLoadedBatch<UStaticMesh>& EmptyBatch = EmptyRes.GetValue();
+                TestRunner.TestEqual(TEXT("全失败批量保活数组等长为 1"), EmptyBatch.Assets.Num(), 1);
+                if (EmptyBatch.Assets.Num() == 1) {
+                    TestRunner.TestNull(TEXT("全失败批量保活元素为 nullptr"), EmptyBatch.Assets[0]);
+                }
+                TestRunner.TestFalse(TEXT("全元素解析为空时自动重置 KeepAliveHandle"), EmptyBatch.KeepAliveHandle.IsValid());
+            }
+            SharedState->EmptyKeepAliveBatchTask.Reset();
+        }
+
+        SharedState->AliveOwner.Reset();
+        return true;
+    }
+
+    ++SharedState->FramesWaited;
+    if (SharedState->FramesWaited > 300) {
+        TestRunner.AddError(TEXT("等待保活协程 GC 存活验证超时"));
         SharedState->AliveOwner.Reset();
         return true;
     }
@@ -329,6 +432,81 @@ bool FGameAssetCoroBatchAndCancellationTest::RunTest([[maybe_unused]] const FStr
     ));
     DyingCoroOwner->MarkAsGarbage();
     ADD_LATENT_AUTOMATION_COMMAND(FWaitForCoroDyingOwnerAbortCommand(*this, DyingState));
+
+    TSharedRef<FCoroLatentTestState> KeepAliveState = MakeShared<FCoroLatentTestState>();
+    KeepAliveState->AliveOwner = TStrongObjectPtr<UGameInstance>(NewObject<UGameInstance>());
+    UGameInstance* UnrootedSingle = NewObject<UGameInstance>();
+    KeepAliveState->UnrootedSingleWeak = UnrootedSingle;
+    KeepAliveState->KeepAliveSingleTask.Emplace(FGameAssetLoader::LoadAsyncWithHandleCoro<UGameInstance>(
+        TSoftObjectPtr<UGameInstance>(FSoftObjectPath(UnrootedSingle)),
+        KeepAliveState->AliveOwner.Get()
+    ));
+
+    UGameInstance* UnrootedBatchA = NewObject<UGameInstance>();
+    UGameInstance* UnrootedBatchB = NewObject<UGameInstance>();
+    KeepAliveState->UnrootedBatchWeakA = UnrootedBatchA;
+    KeepAliveState->UnrootedBatchWeakB = UnrootedBatchB;
+    KeepAliveState->KeepAliveBatchTask.Emplace(FGameAssetLoader::LoadBatchAsyncWithHandleCoro<UGameInstance>(
+        TArray<TSoftObjectPtr<UGameInstance>>{
+            TSoftObjectPtr<UGameInstance>(FSoftObjectPath(UnrootedBatchA)),
+            TSoftObjectPtr<UGameInstance>(),
+            TSoftObjectPtr<UGameInstance>(FSoftObjectPath(UnrootedBatchB))
+        },
+        KeepAliveState->AliveOwner.Get()
+    ));
+
+    KeepAliveState->EmptyKeepAliveBatchTask.Emplace(FGameAssetLoader::LoadBatchAsyncWithHandleCoro<UStaticMesh>(
+        TArray<TSoftObjectPtr<UStaticMesh>>{
+            TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(UnrootedSingle))
+        },
+        KeepAliveState->AliveOwner.Get()
+    ));
+    ADD_LATENT_AUTOMATION_COMMAND(FWaitForCoroKeepAliveGcCommand(*this, KeepAliveState));
+
+    {
+        FGameAssetLoadHandle OffThreadCancelHandle = FGameAssetLoader::LoadBatchAsync(
+            TArray<FSoftObjectPath>{FSoftObjectPath(TEXT("/Game/__UnitTest_OffThreadHandle.__UnitTest_OffThreadHandle"))},
+            Owner,
+            []() {}
+        );
+        TestTrue(TEXT("非主线程取消测试前置：句柄初始有效"), OffThreadCancelHandle.IsValid());
+        FGameAssetLoadHandle GtObserver = OffThreadCancelHandle;
+
+        FGameAssetLoadHandle OffThreadDestructHandle = FGameAssetLoader::LoadBatchAsync(
+            TArray<FSoftObjectPath>{FSoftObjectPath(TEXT("/Game/__UnitTest_OffThreadDestruct.__UnitTest_OffThreadDestruct"))},
+            Owner,
+            []() {}
+        );
+        TestTrue(TEXT("非主线程析构测试前置：句柄初始有效"), OffThreadDestructHandle.IsValid());
+
+        FGameAssetLoadHandle OffThreadAssignHandle = FGameAssetLoader::LoadBatchAsync(
+            TArray<FSoftObjectPath>{FSoftObjectPath(TEXT("/Game/__UnitTest_OffThreadAssign.__UnitTest_OffThreadAssign"))},
+            Owner,
+            []() {}
+        );
+        TestTrue(TEXT("非主线程赋值测试前置：句柄初始有效"), OffThreadAssignHandle.IsValid());
+
+        TFuture<void> OffThreadFuture = Async(
+            EAsyncExecution::ThreadPool,
+            [CancelHandle = MoveTemp(OffThreadCancelHandle),
+             DestructHandle = MoveTemp(OffThreadDestructHandle),
+             AssignHandle = MoveTemp(OffThreadAssignHandle)]() mutable {
+                CancelHandle.Cancel();
+                CancelHandle.Reset();
+
+                FGameAssetLoadHandle CopyTarget = AssignHandle;
+                CopyTarget = FGameAssetLoadHandle();
+                AssignHandle = MoveTemp(CopyTarget);
+                (void)DestructHandle;
+            }
+        );
+        OffThreadFuture.Wait();
+        FGameThreadTaskRunner::CancelAllPendingTasks();
+        FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+
+        TestTrue(TEXT("非主线程 Cancel 经 AsyncTask 回投且不受全局取消纪元跳过，句柄已置取消态"), GtObserver.WasCanceled());
+        TestFalse(TEXT("非主线程 Cancel 生效后主线程观测句柄失效"), GtObserver.IsValid());
+    }
 
     Owner->MarkAsGarbage();
     Resident1->MarkAsGarbage();

@@ -1,7 +1,7 @@
 # GameAssetCore API 参考
 
 > **一句话**：资产异步加载、取消、GC 常驻保活与蓝图入口的公共 API。
-> **头文件**：`GameAssetCore.h`（聚合入口）或按子域包含 · **线程**：同步加载与 Pin 仅限 GameThread；异步回调与协程恢复在 GameThread · **失败语义**：`TGameStatusResult<T>` + `Game::AssetErrorCodes`
+> **头文件**：`GameAssetCore.h`（聚合入口）或按子域包含 · **线程**：同步加载、未 Pin 资产的首次 `PinAsset` 仅限 GameThread（已 Pin 资产重复 `PinAsset` / `UnpinAsset` 与查询支持多线程）；异步回调与协程恢复在 GameThread；`FGameAssetLoadHandle` 写操作/析构在非 GameThread 自动回投主线程 · **失败语义**：`TGameStatusResult<T>` + `Game::AssetErrorCodes`
 
 ## 30 秒速览
 
@@ -16,15 +16,16 @@
 | 接口 | 用途 | 关键约束 |
 | :--- | :--- | :--- |
 | `FGameAssetLoader::LoadAsync` | 回调式异步加载资产 / 类 | 回调在 GameThread；Owner 失效自动丢弃 |
-| `FGameAssetLoader::LoadAsyncCoro` | 协程式加载，`co_await` 解包结果 | 取消回投 GameThread 恢复 |
+| `FGameAssetLoader::LoadAsyncCoro` | 协程式加载，`co_await` 解包裸指针结果 | 返回裸指针须同帧消费或转存 `UPROPERTY`；跨帧保活请改用 `LoadAsyncWithHandleCoro` |
+| `FGameAssetLoader::LoadAsyncWithHandleCoro` | 协程式加载并返回资产指针 + 保活句柄 | 返回 `TGameCoroLoadedAsset<T>`，经 `KeepAliveHandle` 跨帧抵御 GC |
 | `FGameAssetLoader::LoadSync` | GameThread 同步加载 | 非 GameThread 冷加载返回 `3005` |
-| `FGameAssetLoadHandle::Cancel` | 取消请求并释放引用 | 之后 `IsValid() == false`、`WasCanceled() == true` |
+| `FGameAssetLoadHandle::Cancel` | 取消请求并释放引用 | 之后 `IsValid() == false`、`WasCanceled() == true`；非 GT 调用自动回投主线程 |
 | `FGameAssetLoadHandle::GetProgress` | 查询 `[0,1]` 进度 | 空 / 取消返回 `0`，完成返回 `1` |
-| `FGameAssetPinner::PinAsset` | 常驻计数 +1，返回对象 | 冷加载仅 GameThread |
+| `FGameAssetPinner::PinAsset` | 常驻计数 +1，返回对象 | 首次 Pin（未入表）仅限 GameThread，非 GT 返回 `3005`；已 Pin 资产支持多线程增减计数 |
 | `FGameAssetPinner::UnpinAsset` | 常驻计数 -1，归零解绑 | 未锁定返回 `3004` |
 | `FScopedPinnedAsset` | 栈上 RAII 常驻守卫 | `Get()` 为 O(1) 零锁读取 |
 | `UAsyncAction_LoadGameAsset` | 蓝图异步加载节点 | 支持在 `OnProgress` 中重入 `Cancel()` |
-| `UGameAssetBlueprintLibrary` | 蓝图常驻查询与批量管理 | 空路径返回 `3001` |
+| `UGameAssetBlueprintLibrary` | 蓝图常驻查询与批量管理 | 蓝图函数返回 `bool` / 对象指针（不直接暴露 `TGameStatusResult` 错误码） |
 
 ## 错误码
 
@@ -36,7 +37,7 @@
 | `LoadFailed` | `3002` | 目标磁盘资产不存在，或底层 `FStreamableManager` 加载报错 |
 | `TypeMismatch` | `3003` | 资产已加载，但无法 `Cast<TAsset>`，或 `UClass` 不满足 `IsChildOf(TClass::StaticClass())` |
 | `AssetNotPinned` | `3004` | 对当前未处于常驻锁定状态的资产路径调用 `UnpinAsset` |
-| `InvalidThread` | `3005` | 在非 GameThread 对尚未驻留内存的资产调用 `LoadSync` / `PinAsset` |
+| `InvalidThread` | `3005` | 在非 GameThread 对未驻留资产调用 `LoadSync`，或在非 GameThread 对尚未 Pin 的资产首次调用 `PinAsset` |
 
 ## 优先级
 
@@ -86,14 +87,22 @@ static FGameAssetLoadHandle LoadAsync(
 ```cpp
 template <typename TAsset>
 static TGameCoroTask<TAsset*> LoadAsyncCoro(
-    const TSoftObjectPtr<TAsset>& SoftAsset,
-    TWeakObjectPtr<UObject> Owner,
-    const FCancellationToken& CancellationToken = FCancellationToken::None(),
+    TSoftObjectPtr<TAsset> SoftAsset,
+    UObject* Owner,
+    FCancellationToken CancellationToken = FCancellationToken::None(),
+    EGameAssetPriority Priority = EGameAssetPriority::Normal
+);
+
+template <typename TAsset>
+static TGameCoroTask<TGameCoroLoadedAsset<TAsset>> LoadAsyncWithHandleCoro(
+    TSoftObjectPtr<TAsset> SoftAsset,
+    UObject* Owner,
+    FCancellationToken CancellationToken = FCancellationToken::None(),
     EGameAssetPriority Priority = EGameAssetPriority::Normal
 );
 ```
 
-在父协程内 `co_await` 解包为 `TGameStatusResult<T>`；跨线程取消令牌触发时投递回 GameThread 唤醒父协程并销毁帧。另有 `LoadClassAsyncCoro` 与 `LoadBatchAsyncCoro`。
+在父协程内 `co_await` 解包为 `TGameStatusResult<T>`；参数按值捕获避免协程挂起后悬垂引用，跨线程取消令牌触发时投递回 GameThread 唤醒父协程并销毁帧。`LoadAsyncCoro` / `LoadClassAsyncCoro` / `LoadBatchAsyncCoro` 返回的裸指针须同帧消费或转入 `UPROPERTY` / `TStrongObjectPtr` / `FGameAssetPinner`；如需跨越多个 `co_await` 或 GC 周期保活，请使用 `LoadAsyncWithHandleCoro` / `LoadBatchAsyncWithHandleCoro`。
 
 ### 同步加载
 
@@ -159,11 +168,11 @@ void UCombatVfxDirector::PlayTransientComboVfx(const TSoftObjectPtr<UObject>& Vf
 
 ## 常见错误与边界
 
-- **空路径**：所有入口先校验路径，空或非法返回 `InvalidAssetPath (3001)`。
+- **空路径**：C++ 同步与常驻 `TGameStatusResult` 入口（`LoadSync` / `LoadClassSync` / `FGameAssetPinner::PinAsset` / `UnpinAsset`）先校验路径并返回 `InvalidAssetPath (3001)`；协程式 `*Coro` 对空路径返回成功态 `nullptr` / 空结构体 / 空数组；回调式 `LoadAsync*` 与蓝图库对空路径直接返回空句柄 / `false` / `nullptr`。
 - **类型不匹配**：类加载统一用 `IsChildOf(TClass::StaticClass())` 校验，失败返回 `TypeMismatch (3003)`。
 - **取消语义**：`Cancel()` 后句柄 `IsValid() == false` 且 `WasCanceled() == true`；已完成请求取消不会回滚。
 - **宿主生命周期**：`Owner` 为弱引用，宿主销毁后回调自动丢弃，不触发 UAF。
-- **线程边界**：异步完成回调与协程恢复均在 GameThread；同步加载与 Pin 的冷路径仅允许 GameThread。
+- **线程边界**：异步完成回调与协程恢复均在 GameThread；`LoadSync` 冷路径及未 Pin 资产的首次 `PinAsset` 仅允许 GameThread（非 GT 返回 `3005`）；`FGameAssetLoadHandle` 的 `Cancel` / `Reset` / 赋值 / 析构在非 GT 时自动通过主线程异步任务队列（`AsyncTask`）回投主线程释放，不受全局任务取消纪元跳过。
 
 ## 相关文档
 

@@ -195,6 +195,22 @@ bool FGameAssetPinnerConcurrencyAndScopedTest::RunTest([[maybe_unused]] const FS
     TestEqual(TEXT("8 线程并发 4000 次增减后引用计数严格收敛回 1"), FGameAssetPinner::GetPinRefCount(SharedPath), 1);
     TestTrue(TEXT("解除基础锁定成功"), FGameAssetPinner::UnpinAsset(SharedPath).IsSuccess());
 
+    UGameInstance* WorkerOnlyResident = NewObject<UGameInstance>();
+    const FSoftObjectPath WorkerOnlyPath(WorkerOnlyResident);
+    TFuture<TGameStatusResult<UObject*>> WorkerFirstPinFuture =
+        Async(EAsyncExecution::ThreadPool, [WorkerOnlyPath]() {
+            return FGameAssetPinner::PinAsset(WorkerOnlyPath);
+        });
+    const TGameStatusResult<UObject*> WorkerFirstPinRes = WorkerFirstPinFuture.Get();
+    TestTrue(TEXT("工作线程对未建项已驻留资产首次 PinAsset 被拒绝"), WorkerFirstPinRes.IsFailure());
+    TestEqual(
+        TEXT("工作线程首次 PinAsset 返回 InvalidThread 错误码"),
+        WorkerFirstPinRes.GetError().ErrorCode,
+        Game::AssetErrorCodes::InvalidThread
+    );
+    TestFalse(TEXT("工作线程拒绝后未残留条目"), FGameAssetPinner::IsAssetPinned(WorkerOnlyPath));
+    WorkerOnlyResident->MarkAsGarbage();
+
     {
         FScopedPinnedAsset EmptyGuard;
         TestFalse(TEXT("默认构造守卫未锁定"), EmptyGuard.IsPinned());

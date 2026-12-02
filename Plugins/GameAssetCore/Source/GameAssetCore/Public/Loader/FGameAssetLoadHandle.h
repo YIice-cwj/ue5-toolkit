@@ -14,6 +14,7 @@ struct FStreamableHandle;
 
 /**
  * @brief 封装引擎 FStreamableHandle 的强类型加载操作与观测句柄
+ * @note 查询接口应在 GameThread 调用；Cancel/Reset/析构在非 GameThread 调用时自动回投至 GameThread 安全执行。
  */
 class GAMEASSETCORE_API FGameAssetLoadHandle {
 public:
@@ -24,6 +25,37 @@ public:
      * @param InHandle 引擎流式加载句柄共享指针
      */
     explicit FGameAssetLoadHandle(TSharedPtr<FStreamableHandle> InHandle) noexcept;
+
+    /**
+     * @brief 拷贝构造函数
+     * @param Other 源句柄实例
+     */
+    FGameAssetLoadHandle(const FGameAssetLoadHandle& Other) = default;
+
+    /**
+     * @brief 移动构造函数
+     * @param Other 源句柄实例
+     */
+    FGameAssetLoadHandle(FGameAssetLoadHandle&& Other) noexcept = default;
+
+    /**
+     * @brief 拷贝赋值运算符（非主线程覆写旧句柄时安全回投主线程释放）
+     * @param Other 源句柄实例
+     * @return 本句柄引用
+     */
+    FGameAssetLoadHandle& operator=(const FGameAssetLoadHandle& Other);
+
+    /**
+     * @brief 移动赋值运算符（非主线程覆写旧句柄时安全回投主线程释放）
+     * @param Other 源句柄实例
+     * @return 本句柄引用
+     */
+    FGameAssetLoadHandle& operator=(FGameAssetLoadHandle&& Other) noexcept;
+
+    /**
+     * @brief 析构函数（非主线程释放最后一个流式句柄副本时自动回投至 GameThread 销毁）
+     */
+    ~FGameAssetLoadHandle();
 
     /**
      * @brief 取消正在进行或已激活的流式加载（立即阻止完成回调并释放底层资产引用，且保持 WasCanceled 状态可查）

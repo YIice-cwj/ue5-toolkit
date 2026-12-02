@@ -13,7 +13,7 @@
 
 /**
  * @brief 资产内存常驻保活与引用计数静态管理器
- * @note 已驻留内存资产的常驻锁定、引用计数增减与状态查询均支持多线程并发调用；对尚未驻留内存的磁盘资产首次同步加载须在 GameThread 调用。
+ * @note 首次为未常驻资产建立保活条目（含已驻留或冷加载）须在 GameThread 调用；已建立条目的重复 PinAsset、UnpinAsset 与状态查询均支持多线程并发调用。
  */
 class GAMEASSETCORE_API FGameAssetPinner {
 public:
@@ -32,7 +32,7 @@ public:
     /**
      * @brief 锁定指定资产路径常驻内存并递增引用计数（经 FGCObject 强引用保护防止被引擎 GC 回收）
      * @param AssetPath 待锁定的目标资产软路径
-     * @return 成功返回已常驻保活的资产实例指针，路径非法、非主线程冷加载或磁盘加载失败返回对应 FGameError
+     * @return 成功返回已常驻保活的资产实例指针，路径非法、非主线程首次建项或磁盘加载失败返回对应 FGameError
      */
     static TGameStatusResult<UObject*> PinAsset(const FSoftObjectPath& AssetPath);
 

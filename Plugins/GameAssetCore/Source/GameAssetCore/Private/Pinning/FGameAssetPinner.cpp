@@ -8,7 +8,7 @@
 #include <cstddef>
 #include <memory>
 
-#include "Async/FGameThreadTaskRunner.h"
+#include "Async/Async.h"
 #include "Core/AssetErrorCodes.h"
 #include "Engine/AssetManager.h"
 #include "Engine/StreamableManager.h"
@@ -20,12 +20,20 @@ using Game::Asset::Private::FPinnedAssetStorage;
 
 namespace {
 
+/**
+ * @brief 获取 SIOF 免疫的常驻资产存储单例
+ * @return 常驻资产存储引用
+ */
 FPinnedAssetStorage& GetPinnedStorage() {
     alignas(FPinnedAssetStorage) static std::byte StorageBuffer[sizeof(FPinnedAssetStorage)];
     static FPinnedAssetStorage* Instance = std::construct_at(reinterpret_cast<FPinnedAssetStorage*>(StorageBuffer));
     return *Instance;
 }
 
+/**
+ * @brief 确保在 GameThread 释放单个流式加载句柄（非主线程通过 AsyncTask 回投，不受全局取消纪元影响）
+ * @param InHandle 待释放的流式句柄
+ */
 void ReleaseStreamableHandleOnGameThread(TSharedPtr<FStreamableHandle> InHandle) {
     if (!InHandle.IsValid()) {
         return;
@@ -36,13 +44,17 @@ void ReleaseStreamableHandleOnGameThread(TSharedPtr<FStreamableHandle> InHandle)
         }
         return;
     }
-    FGameThreadTaskRunner::RunOnGameThread([Handle = MoveTemp(InHandle)]() mutable {
+    AsyncTask(ENamedThreads::GameThread, [Handle = MoveTemp(InHandle)]() mutable {
         if (Handle.IsValid() && Handle->IsActive()) {
             Handle->ReleaseHandle();
         }
     });
 }
 
+/**
+ * @brief 确保在 GameThread 批量释放多个流式加载句柄（非主线程通过 AsyncTask 回投，不受全局取消纪元影响）
+ * @param InHandles 待释放的流式句柄数组
+ */
 void ReleaseStreamableHandlesOnGameThread(TArray<TSharedPtr<FStreamableHandle>> InHandles) {
     if (InHandles.IsEmpty()) {
         return;
@@ -55,7 +67,7 @@ void ReleaseStreamableHandlesOnGameThread(TArray<TSharedPtr<FStreamableHandle>> 
         }
         return;
     }
-    FGameThreadTaskRunner::RunOnGameThread([Handles = MoveTemp(InHandles)]() mutable {
+    AsyncTask(ENamedThreads::GameThread, [Handles = MoveTemp(InHandles)]() mutable {
         for (TSharedPtr<FStreamableHandle>& Handle : Handles) {
             if (Handle.IsValid() && Handle->IsActive()) {
                 Handle->ReleaseHandle();
@@ -112,20 +124,20 @@ TGameStatusResult<UObject*> FGameAssetPinner::PinAsset(const FSoftObjectPath& As
     }
     ReleaseStreamableHandleOnGameThread(MoveTemp(StaleHandle));
 
+    if (!IsInGameThread()) {
+        const FString PathText = AssetPath.ToString();
+        GAME_LOG(Warning, TEXT("【资产常驻】拒绝在非游戏线程为未常驻资产首次建立 Pin 条目: %s"), *PathText);
+        return TGameStatusResult<UObject*>::Failure(
+            Game::ModuleId::Asset,
+            Game::AssetErrorCodes::InvalidThread,
+            FString::Printf(TEXT("Cannot create new pin entry for asset '%s' off the GameThread."), *PathText)
+        );
+    }
+
     UObject* LoadedAsset = ::GetValid(AssetPath.ResolveObject());
     TSharedPtr<FStreamableHandle> SyncHandle;
 
     if (LoadedAsset == nullptr) {
-        if (!IsInGameThread()) {
-            const FString PathText = AssetPath.ToString();
-            GAME_LOG(Warning, TEXT("【资产常驻】拒绝在非游戏线程对未驻留资产执行同步磁盘加载: %s"), *PathText);
-            return TGameStatusResult<UObject*>::Failure(
-                Game::ModuleId::Asset,
-                Game::AssetErrorCodes::InvalidThread,
-                FString::Printf(TEXT("Cannot synchronously load unresident asset '%s' off the GameThread."), *PathText)
-            );
-        }
-
         if (UAssetManager::IsInitialized()) {
             FStreamableManager& Streamable = UAssetManager::GetStreamableManager();
             SyncHandle = Streamable.RequestSyncLoad(AssetPath);

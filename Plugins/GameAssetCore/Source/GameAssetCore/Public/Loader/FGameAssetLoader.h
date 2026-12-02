@@ -26,6 +26,26 @@ class UAsyncAction_LoadGameAsset;
 class UAsyncAction_LoadGameAssetsBatch;
 
 /**
+ * @brief 携带流式保活句柄的单资产协程加载结果（持有 KeepAliveHandle 期间资产受 GC 强引用保护）
+ * @tparam TAsset 目标 UObject 派生资产类型
+ */
+template <typename TAsset>
+struct TGameCoroLoadedAsset {
+    TAsset* Asset = nullptr;
+    FGameAssetLoadHandle KeepAliveHandle;
+};
+
+/**
+ * @brief 携带流式保活句柄的批量资产协程加载结果（持有 KeepAliveHandle 期间整批资产受 GC 强引用保护）
+ * @tparam TAsset 目标 UObject 派生资产类型
+ */
+template <typename TAsset>
+struct TGameCoroLoadedBatch {
+    TArray<TAsset*> Assets;
+    FGameAssetLoadHandle KeepAliveHandle;
+};
+
+/**
  * @brief 宿主弱引用防悬垂的软引用资产异步流式、事件驱动协程与同步加载静态门面
  */
 class GAMEASSETCORE_API FGameAssetLoader {
@@ -195,9 +215,27 @@ public:
      * @param CancellationToken 协同取消令牌（按值存入协程帧，默认 None）
      * @param Priority 业务语义加载优先级（默认 Normal）
      * @return 协程任务，成功返回强类型资产指针，取消、路径不存在或类型不兼容返回 nullptr
+     * @warning 返回裸指针不承担完成后 GC 保活，须在恢复当帧消费或转存 UPROPERTY/TStrongObjectPtr；跨 GC 持有请改用 LoadAsyncWithHandleCoro
      */
     template <typename TAsset>
     static TGameCoroTask<TAsset*> LoadAsyncCoro(
+        TSoftObjectPtr<TAsset> SoftAsset,
+        UObject* Owner,
+        FCancellationToken CancellationToken = FCancellationToken::None(),
+        EGameAssetPriority Priority = EGameAssetPriority::Normal
+    );
+
+    /**
+     * @brief 基于事件驱动 C++20 协程的保活单资产异步加载原语（结果携带 FGameAssetLoadHandle，跨 GC 安全）
+     * @tparam TAsset 目标 UObject 派生资产类型
+     * @param SoftAsset 目标资产软引用（按值存入协程帧）
+     * @param Owner 关联存活守卫的宿主 UObject
+     * @param CancellationToken 协同取消令牌（按值存入协程帧，默认 None）
+     * @param Priority 业务语义加载优先级（默认 Normal）
+     * @return 协程任务，返回含强类型资产指针与 GC 保活句柄的结果结构体
+     */
+    template <typename TAsset>
+    static TGameCoroTask<TGameCoroLoadedAsset<TAsset>> LoadAsyncWithHandleCoro(
         TSoftObjectPtr<TAsset> SoftAsset,
         UObject* Owner,
         FCancellationToken CancellationToken = FCancellationToken::None(),
@@ -212,6 +250,7 @@ public:
      * @param CancellationToken 协同取消令牌（按值存入协程帧，默认 None）
      * @param Priority 业务语义加载优先级（默认 Normal）
      * @return 协程任务，成功返回 TSubclassOf<TClass>，取消、路径不存在或基类不兼容返回 nullptr
+     * @warning 返回类引用不承担完成后 GC 保活，须在恢复当帧消费或转存 UPROPERTY/TStrongObjectPtr
      */
     template <typename TClass>
     static TGameCoroTask<TSubclassOf<TClass>> LoadClassAsyncCoro(
@@ -222,16 +261,34 @@ public:
     );
 
     /**
-     * @brief 基于事件驱动 C++20 协程的软引用资产批量异步加载原语（按值传参、全驻留零挂起、异步全程 GC 保活）
+     * @brief 基于事件驱动 C++20 协程的软引用资产批量异步加载原语（按值传参、全驻留零挂起、加载期 GC 保活）
      * @tparam TAsset 目标 UObject 派生资产类型（默认 UObject）
      * @param SoftAssets 待加载的软引用资产数组（按值存入协程帧，安全支持临时列表入参）
      * @param Owner 关联存活守卫的宿主 UObject
      * @param CancellationToken 协同取消令牌（按值存入协程帧，默认 None）
      * @param Priority 业务语义加载优先级（默认 Normal）
      * @return 协程任务，返回与输入等长且顺序 1:1 对齐的已解析资产数组（空项、失败项或类型不兼容项对应位置为 nullptr）
+     * @warning 返回裸指针数组不承担完成后 GC 保活，须在恢复当帧消费或转存 UPROPERTY；跨 GC 持有请改用 LoadBatchAsyncWithHandleCoro
      */
     template <typename TAsset = UObject>
     static TGameCoroTask<TArray<TAsset*>> LoadBatchAsyncCoro(
+        TArray<TSoftObjectPtr<TAsset>> SoftAssets,
+        UObject* Owner,
+        FCancellationToken CancellationToken = FCancellationToken::None(),
+        EGameAssetPriority Priority = EGameAssetPriority::Normal
+    );
+
+    /**
+     * @brief 基于事件驱动 C++20 协程的保活批量资产异步加载原语（结果携带 FGameAssetLoadHandle，跨 GC 安全）
+     * @tparam TAsset 目标 UObject 派生资产类型（默认 UObject）
+     * @param SoftAssets 待加载的软引用资产数组（按值存入协程帧）
+     * @param Owner 关联存活守卫的宿主 UObject
+     * @param CancellationToken 协同取消令牌（按值存入协程帧，默认 None）
+     * @param Priority 业务语义加载优先级（默认 Normal）
+     * @return 协程任务，返回含按序对齐资产数组与 GC 保活句柄的结果结构体
+     */
+    template <typename TAsset = UObject>
+    static TGameCoroTask<TGameCoroLoadedBatch<TAsset>> LoadBatchAsyncWithHandleCoro(
         TArray<TSoftObjectPtr<TAsset>> SoftAssets,
         UObject* Owner,
         FCancellationToken CancellationToken = FCancellationToken::None(),
@@ -500,6 +557,35 @@ TGameCoroTask<TAsset*> FGameAssetLoader::LoadAsyncCoro(
     co_return CastCheckedAssetOrLog<TAsset>(TargetPath, LoadedObject);
 }
 
+template <typename TAsset>
+TGameCoroTask<TGameCoroLoadedAsset<TAsset>> FGameAssetLoader::LoadAsyncWithHandleCoro(
+    TSoftObjectPtr<TAsset> SoftAsset,
+    UObject* Owner,
+    FCancellationToken CancellationToken,
+    EGameAssetPriority Priority
+) {
+    co_await Game::Coro::BindContext(Owner, CancellationToken);
+    if (SoftAsset.IsNull()) {
+        co_return TGameCoroLoadedAsset<TAsset>{};
+    }
+
+    const FSoftObjectPath TargetPath = SoftAsset.ToSoftObjectPath();
+    TArray<FSoftObjectPath> SinglePathList;
+    SinglePathList.Add(TargetPath);
+    FGameAssetLoadHandle KeepAlive =
+        co_await FStreamableBatchAwaiter(MoveTemp(SinglePathList), CancellationToken, Priority);
+
+    UObject* LoadedObject = KeepAlive.GetLoadedAsset();
+    if (LoadedObject == nullptr) {
+        LoadedObject = ResolveResidentObject(TargetPath);
+    }
+    TAsset* TypedAsset = CastCheckedAssetOrLog<TAsset>(TargetPath, LoadedObject);
+    if (TypedAsset == nullptr) {
+        KeepAlive.Reset();
+    }
+    co_return TGameCoroLoadedAsset<TAsset>{TypedAsset, MoveTemp(KeepAlive)};
+}
+
 template <typename TClass>
 TGameCoroTask<TSubclassOf<TClass>> FGameAssetLoader::LoadClassAsyncCoro(
     TSoftClassPtr<TClass> SoftClass,
@@ -545,6 +631,31 @@ TGameCoroTask<TArray<TAsset*>> FGameAssetLoader::LoadBatchAsyncCoro(
     const FGameAssetLoadHandle BatchKeepAlive =
         co_await FStreamableBatchAwaiter(MoveTemp(UniquePaths), CancellationToken, Priority);
     co_return ResolveTypedBatchAssets(SoftAssets);
+}
+
+template <typename TAsset>
+TGameCoroTask<TGameCoroLoadedBatch<TAsset>> FGameAssetLoader::LoadBatchAsyncWithHandleCoro(
+    TArray<TSoftObjectPtr<TAsset>> SoftAssets,
+    UObject* Owner,
+    FCancellationToken CancellationToken,
+    EGameAssetPriority Priority
+) {
+    co_await Game::Coro::BindContext(Owner, CancellationToken);
+    if (SoftAssets.IsEmpty()) {
+        co_return TGameCoroLoadedBatch<TAsset>{};
+    }
+
+    TArray<FSoftObjectPath> UniquePaths = CollectUniqueValidPaths(CollectAllValidPaths(SoftAssets));
+    FGameAssetLoadHandle BatchKeepAlive =
+        co_await FStreamableBatchAwaiter(MoveTemp(UniquePaths), CancellationToken, Priority);
+    TArray<TAsset*> TypedAssets = ResolveTypedBatchAssets(SoftAssets);
+    const bool bAnyResolved = TypedAssets.ContainsByPredicate([](const TAsset* Asset) {
+        return Asset != nullptr;
+    });
+    if (!bAnyResolved) {
+        BatchKeepAlive.Reset();
+    }
+    co_return TGameCoroLoadedBatch<TAsset>{MoveTemp(TypedAssets), MoveTemp(BatchKeepAlive)};
 }
 
 template <typename TAsset>
