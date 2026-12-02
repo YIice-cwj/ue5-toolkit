@@ -612,14 +612,37 @@ def inject_ini_array_entry(ini_path: str, section: str, key: str, entry: str) ->
         return False
 
 
+def _is_path_within(path: str, root: str) -> bool:
+    """检查规范化后的目标路径是否位于根目录之内（兼容 Windows 跨盘符场景）"""
+    try:
+        return os.path.commonpath([root, path]) == root
+    except ValueError:
+        return False
+
+
 def configure_generator_config(target_project_root: str) -> None:
     """把目标工程内的 Excel 生成器配置绑定到 GameData 生成宿主"""
     if not os.path.isdir(os.path.join(target_project_root, "Plugins", "GameData")):
         return
 
-    config_path = os.path.join(target_project_root, "Tools", "Excel", "generator_config.json")
-    example_path = os.path.join(target_project_root, "Tools", "Excel", "generator_config.example.json")
-    source_path = config_path if os.path.isfile(config_path) else example_path
+    tools_excel_dir = os.path.join(target_project_root, "Tools", "Excel")
+    config_path = os.path.join(tools_excel_dir, "generator_config.json")
+    example_path = os.path.join(tools_excel_dir, "generator_config.example.json")
+
+    real_repo_root = os.path.realpath(REPO_ROOT)
+    real_tools_excel_dir = os.path.realpath(tools_excel_dir)
+    if os.path.islink(tools_excel_dir) or (
+        _is_path_within(real_tools_excel_dir, real_repo_root)
+        and os.path.realpath(target_project_root) != real_repo_root
+    ):
+        print(
+            "[!] 检测到目标工程 Tools/Excel 仍软链接指向母仓，已拒绝写入 generator_config.json 以防止污染母仓配置。"
+            "请先移除旧软链并以物理拷贝方式重新安装 Tools/Excel。",
+            file=sys.stderr,
+        )
+        return
+
+    source_path = config_path if (not os.path.islink(config_path) and os.path.isfile(config_path)) else example_path
     if not os.path.isfile(source_path):
         print("[-] 未找到目标工程 Excel 生成器配置，跳过配置注入。")
         return
@@ -640,6 +663,8 @@ def configure_generator_config(target_project_root: str) -> None:
 
     try:
         os.makedirs(os.path.dirname(config_path), exist_ok=True)
+        if os.path.islink(config_path):
+            os.unlink(config_path)
         with open(config_path, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=4, ensure_ascii=False)
             f.write("\n")
