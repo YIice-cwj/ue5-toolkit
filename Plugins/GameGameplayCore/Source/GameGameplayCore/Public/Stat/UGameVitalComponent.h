@@ -196,4 +196,6 @@ private:
     TWeakObjectPtr<UGameStatComponent> BoundStatComponent;
     FDelegateHandle StatChangedSubscriptionHandle;
     FGameplayTag SubscribedStatTag;
+    bool bIsSubscribingStat = false;
+    bool bNeedsPostSubscribeEvaluate = false;
 };

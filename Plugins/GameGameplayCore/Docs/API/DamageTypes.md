@@ -23,7 +23,7 @@
 | `FGameDamageChannel::AddExact` | 精确累加，不存在则追加 | 无效 Tag 为空操作 |
 | `FGameDamageContext::GetChannelDamage` | 父标签层级匹配后的通道伤害之和 | 未命中返回 `0.0f` |
 | `FGameDamageContext::AddChannelDamage` | 累加或新增输入通道伤害 | 无错误码，无效标签被忽略 |
-| `FGameDamageResult::SetActualDamage` | 回填实际生效总伤害 | 字段只读，蓝图侧只能经方法修改 |
+| `FGameDamageResult::SetActualDamage` | 回填实际生效总伤害 | 字段为 `BlueprintReadOnly`（仅 C++ 侧可直接读写与调用成员方法） |
 | `FGameDamageResult::AddFeedbackTag` | 追加命中 / 免疫等反馈标签 | 无错误码；免疫以 `TotalActualDamage = 0` 表达 |
 | `FGameDamageResult::GetDynamicValue` | 精确读取扩展动态数值 | 未命中返回 `DefaultValue` |
 
@@ -242,7 +242,7 @@ const bool bCrit = Result.HasFeedbackTag(FeedbackHitCrit);
 - **无效标签**：查找类函数返回 `nullptr` 或 `0.0f`，`SetExact` / `AddExact` 为空操作，`RemoveExact` 返回 `false`。
 - **非有限值**：`GetDominantChannel` 会跳过 `NaN` / `±Inf` 条目；`GetTotalMagnitude` 与 `SetExact` / `AddExact` 不做有限性校验，脏值会直接参与求和。
 - **总伤害与通道明细不自动对齐**：`TotalActualDamage` 与 `ActualChannels` 相互独立，受击方需自行保证两者语义一致。
-- **只读边界**：`FGameDamageResult` 的字段为 `BlueprintReadOnly`，蓝图侧只能通过方法修改；C++ 可直接写。
+- **只读边界**：`FGameDamageResult` 的字段为 `BlueprintReadOnly`，且其修改成员方法未暴露为 `UFUNCTION`，蓝图侧仅可读取结算结果；写入与回填由 C++ 结算管线完成。
 - **弱引用**：`Instigator` / `DamageCauser` 不延长 Actor 生命周期，Actor 销毁后自动失效。
 
 ## 相关文档

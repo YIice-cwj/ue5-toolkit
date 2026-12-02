@@ -496,7 +496,7 @@ float UGameStatComponent::GetStatEffectivePercent(const FGameplayTag& InStatTag)
  */
 bool UGameStatComponent::ModifyStat(const FGameplayTag& InStatTag, float Delta, float& OutActualDelta) {
     OutActualDelta = 0.0f;
-    if (!InStatTag.IsValid() || !FMath::IsFinite(Delta) || FMath::IsNearlyZero(Delta)) {
+    if (!InStatTag.IsValid() || !FMath::IsFinite(Delta) || Delta == 0.0f) {
         if (!FMath::IsFinite(Delta)) {
             GAME_GAMEPLAY_LOG(LogGameStat, Warning, TEXT("拒绝修改属性 [%s]：增量 Delta 为非有限浮点。"), *InStatTag.ToString());
         }
@@ -523,7 +523,7 @@ bool UGameStatComponent::ModifyStat(const FGameplayTag& InStatTag, float Delta, 
     const float TargetValue = FMath::Clamp(OldValue + Delta, FoundStat->Min, FoundStat->Max);
     OutActualDelta = TargetValue - OldValue;
 
-    if (FMath::IsNearlyZero(OutActualDelta)) {
+    if (TargetValue == OldValue) {
         return false;
     }
 
@@ -531,7 +531,8 @@ bool UGameStatComponent::ModifyStat(const FGameplayTag& InStatTag, float Delta, 
     FoundStat->Current = TargetValue;
     const FGameStatEffectivePair NewEffective = ModifierContainer.EvaluateEffectivePair(InStatTag, *FoundStat);
 
-    if (!FMath::IsNearlyEqual(OldEffectiveValue, NewEffective.Current)) {
+    const bool bCrossedMinBoundary = (OldEffectiveValue > FoundStat->Min) != (NewEffective.Current > FoundStat->Min);
+    if (bCrossedMinBoundary || !FMath::IsNearlyEqual(OldEffectiveValue, NewEffective.Current)) {
         BroadcastStatChanged(InStatTag, OldEffectiveValue, NewEffective.Current, NewEffective.Max);
     }
 
@@ -579,7 +580,7 @@ void UGameStatComponent::SetStatCurrent(const FGameplayTag& InStatTag, float New
 
     const float OldValue = FoundStat->Current;
     const float TargetValue = FMath::Clamp(NewCurrent, FoundStat->Min, FoundStat->Max);
-    if (FMath::IsNearlyEqual(OldValue, TargetValue)) {
+    if (TargetValue == OldValue) {
         return;
     }
 
@@ -587,7 +588,8 @@ void UGameStatComponent::SetStatCurrent(const FGameplayTag& InStatTag, float New
     FoundStat->Current = TargetValue;
     const FGameStatEffectivePair NewEffective = ModifierContainer.EvaluateEffectivePair(InStatTag, *FoundStat);
 
-    if (!FMath::IsNearlyEqual(OldEffectiveValue, NewEffective.Current)) {
+    const bool bCrossedMinBoundary = (OldEffectiveValue > FoundStat->Min) != (NewEffective.Current > FoundStat->Min);
+    if (bCrossedMinBoundary || !FMath::IsNearlyEqual(OldEffectiveValue, NewEffective.Current)) {
         BroadcastStatChanged(InStatTag, OldEffectiveValue, NewEffective.Current, NewEffective.Max);
     }
 
@@ -634,7 +636,7 @@ void UGameStatComponent::SetStatMax(const FGameplayTag& InStatTag, float NewMax,
     const float ClampedMax = FMath::Max(NewMax, FoundStat->Min);
     const float OldMax = FoundStat->Max;
     const float OldValue = FoundStat->Current;
-    if (FMath::IsNearlyEqual(OldMax, ClampedMax)) {
+    if (OldMax == ClampedMax) {
         return;
     }
 
@@ -656,7 +658,9 @@ void UGameStatComponent::SetStatMax(const FGameplayTag& InStatTag, float NewMax,
     FoundStat->Current = TargetCurrent;
     const FGameStatEffectivePair NewEffective = ModifierContainer.EvaluateEffectivePair(InStatTag, *FoundStat);
 
-    if (!FMath::IsNearlyEqual(OldEffective.Current, NewEffective.Current)
+    const bool bCrossedMinBoundary = (OldEffective.Current > FoundStat->Min) != (NewEffective.Current > FoundStat->Min);
+    if (bCrossedMinBoundary
+        || !FMath::IsNearlyEqual(OldEffective.Current, NewEffective.Current)
         || !FMath::IsNearlyEqual(OldEffective.Max, NewEffective.Max)) {
         BroadcastStatChanged(InStatTag, OldEffective.Current, NewEffective.Current, NewEffective.Max);
     }
@@ -755,7 +759,14 @@ void UGameStatComponent::OnRep_ReplicatedStats() {
         const FGameStatEffectivePair Effective = ModifierContainer.EvaluateEffectivePair(Entry.Tag, Entry.Value);
         float OldEffectiveCurrent = 0.0f;
         float OldEffectiveMax = 0.0f;
-        if (AcknowledgedDiff.NeedsBroadcast(Entry.Tag, Effective.Current, Effective.Max, OldEffectiveCurrent, OldEffectiveMax)) {
+        if (AcknowledgedDiff.NeedsBroadcast(
+                Entry.Tag,
+                Effective.Current,
+                Effective.Max,
+                OldEffectiveCurrent,
+                OldEffectiveMax,
+                Entry.Value.Min
+            )) {
             AcknowledgedDiff.Record(Entry.Tag, Effective.Current, Effective.Max);
             PendingBroadcasts.Add(FPendingStatBroadcast{Entry.Tag, OldEffectiveCurrent, Effective.Current, Effective.Max});
         }
@@ -795,7 +806,9 @@ void UGameStatComponent::EndModifierBatch() {
             continue;
         }
         const FGameStatEffectivePair NewEffective = ModifierContainer.EvaluateEffectivePair(StatTag, *FoundStat);
-        if (!FMath::IsNearlyEqual(Entry.Value.Current, NewEffective.Current)
+        const bool bCrossedMinBoundary = (Entry.Value.Current > FoundStat->Min) != (NewEffective.Current > FoundStat->Min);
+        if (bCrossedMinBoundary
+            || !FMath::IsNearlyEqual(Entry.Value.Current, NewEffective.Current)
             || !FMath::IsNearlyEqual(Entry.Value.Max, NewEffective.Max)) {
             BroadcastStatChanged(StatTag, Entry.Value.Current, NewEffective.Current, NewEffective.Max);
         }
@@ -966,7 +979,9 @@ void UGameStatComponent::NotifyAfterModifierMutation(
     }
 
     const FGameStatEffectivePair NewEffective = ModifierContainer.EvaluateEffectivePair(InStatTag, *InFoundStat);
-    if (!FMath::IsNearlyEqual(InOldEffective.Current, NewEffective.Current)
+    const bool bCrossedMinBoundary = (InOldEffective.Current > InFoundStat->Min) != (NewEffective.Current > InFoundStat->Min);
+    if (bCrossedMinBoundary
+        || !FMath::IsNearlyEqual(InOldEffective.Current, NewEffective.Current)
         || !FMath::IsNearlyEqual(InOldEffective.Max, NewEffective.Max)) {
         BroadcastStatChanged(InStatTag, InOldEffective.Current, NewEffective.Current, NewEffective.Max);
     }

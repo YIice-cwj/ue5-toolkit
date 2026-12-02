@@ -6,20 +6,22 @@
 #include "Stat/FGameStatAcknowledgedDiff.h"
 
 /**
- * @brief 判定本次有效值是否需要广播，并输出上一次已确认的数值
+ * @brief 判定本次有效值是否需要广播，并输出上一次已确认的数值（跨越属性下限边界时无视容差必播）
  * @param InStatTag 属性标签
  * @param InEffectiveCurrent 本次有效当前值
  * @param InEffectiveMax 本次有效上限
  * @param OutOldCurrent 输出上一次已确认的当前值；首次到达时等于本次当前值
  * @param OutOldMax 输出上一次已确认的上限；首次到达时等于本次上限
- * @return 首次到达或数值发生变化返回 true；与已确认值等价返回 false
+ * @param InMinThreshold 属性下限阈值（用于检测 <= 1e-4 残血跨越 Min 边界；默认 -MAX_flt 不触发边界判定）
+ * @return 首次到达、跨越下限边界或数值发生变化返回 true；否则返回 false
  */
 bool FGameStatAcknowledgedDiff::NeedsBroadcast(
     const FGameplayTag& InStatTag,
     float InEffectiveCurrent,
     float InEffectiveMax,
     float& OutOldCurrent,
-    float& OutOldMax
+    float& OutOldMax,
+    float InMinThreshold
 ) const {
     const FGameStatEffectivePair* Previous = Acknowledged.Find(FGameFastTagKey(InStatTag));
     if (Previous == nullptr) {
@@ -30,7 +32,9 @@ bool FGameStatAcknowledgedDiff::NeedsBroadcast(
 
     OutOldCurrent = Previous->Current;
     OutOldMax = Previous->Max;
-    return !FMath::IsNearlyEqual(Previous->Current, InEffectiveCurrent)
+    const bool bCrossedMinBoundary = (Previous->Current > InMinThreshold) != (InEffectiveCurrent > InMinThreshold);
+    return bCrossedMinBoundary
+        || !FMath::IsNearlyEqual(Previous->Current, InEffectiveCurrent)
         || !FMath::IsNearlyEqual(Previous->Max, InEffectiveMax);
 }
 

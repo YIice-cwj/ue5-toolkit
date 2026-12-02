@@ -7,6 +7,7 @@
 #include "GameplayTagContainer.h"
 #include "GameplayTagsManager.h"
 #include "Misc/AutomationTest.h"
+#include "Stat/FGameStatAcknowledgedDiff.h"
 #include "Stat/UGameStatComponent.h"
 #include "Stat/UGameVitalComponent.h"
 #include "Tests/GameGameplayCoreTestUtils.h"
@@ -346,6 +347,89 @@ bool FGameVitalTagSwitchAndBoundaryTest::RunTest([[maybe_unused]] const FString&
         TestEqual(TEXT("非权威端拒绝复活，生命保持 0"), NonAuthStat->GetStatCurrent(HealthB), 0.0f);
         TestFalse(TEXT("非权威端拒绝复活，仍保持阵亡"), NonAuthVital->IsVitalAlive());
     }
+
+    const FGameplayTag TinyHealthTag = UGameplayTagsManager::Get().AddNativeGameplayTag(FName(TEXT("Attribute.Vital.TinyHealth")));
+    StatComp->RegisterStat(TinyHealthTag, 5.0e-5f, 100.0f, 0.0f);
+    VitalComp->BindStatComponent(StatComp);
+    VitalComp->SetPrimaryVitalTag(TinyHealthTag);
+    TestTrue(TEXT("5e-5f 残血高于 Min 判定为存活"), VitalComp->IsVitalAlive());
+
+    float LethalActualDelta = 0.0f;
+    TestTrue(TEXT("残血实体承受巨额致死伤害 ModifyStat 返回 true"), StatComp->ModifyStat(TinyHealthTag, -999999.0f, LethalActualDelta));
+    TestEqual(TEXT("残血受致死伤害后生命严格归零"), StatComp->GetStatCurrent(TinyHealthTag), 0.0f);
+    TestFalse(TEXT("残血受致死伤害后触发生命组件死亡判定"), VitalComp->IsVitalAlive());
+
+    StatComp->SetStatCurrent(TinyHealthTag, 5.0e-5f);
+    TestTrue(TEXT("SetStatCurrent 恢复 5e-5f 触发复活判定"), VitalComp->IsVitalAlive());
+    StatComp->SetStatCurrent(TinyHealthTag, 0.0f);
+    TestEqual(TEXT("SetStatCurrent(0) 严格写回 0"), StatComp->GetStatCurrent(TinyHealthTag), 0.0f);
+    TestFalse(TEXT("SetStatCurrent(0) 触发残血致死死亡判定"), VitalComp->IsVitalAlive());
+
+    StatComp->SetStatCurrent(TinyHealthTag, 5.0e-5f);
+    TestTrue(TEXT("修正器路径测试前残血 5e-5f 存活"), VitalComp->IsVitalAlive());
+    const TGameStatusResult<FGameStatModifierHandle> DirectDebuffRes = StatComp->AddStatModifier(
+        TinyHealthTag,
+        FGameStatModifier(-10.0f, EGameStatModifierOp::Add, true, false)
+    );
+    TestTrue(TEXT("添加致死修正器成功"), DirectDebuffRes.IsSuccess());
+    TestEqual(TEXT("单条修正器将残血压至 0"), StatComp->GetStatEffectiveCurrent(TinyHealthTag), 0.0f);
+    TestFalse(TEXT("NotifyAfterModifierMutation 残血跨下限必须触发死亡判定"), VitalComp->IsVitalAlive());
+    if (DirectDebuffRes.IsSuccess()) {
+        (void)StatComp->RemoveStatModifier(TinyHealthTag, DirectDebuffRes.GetValue());
+    }
+    TestTrue(TEXT("移除致死修正器后残血 5e-5f 恢复存活判定"), VitalComp->IsVitalAlive());
+
+    FGameStatModifierHandle BatchDebuff;
+    {
+        UGameStatComponent::FScopedModifierBatch Batch(*StatComp);
+        const TGameStatusResult<FGameStatModifierHandle> BatchDebuffRes = StatComp->AddStatModifier(
+            TinyHealthTag,
+            FGameStatModifier(0.0f, EGameStatModifierOp::Override, true, false)
+        );
+        TestTrue(TEXT("批处理内添加覆写致死修正器成功"), BatchDebuffRes.IsSuccess());
+        if (BatchDebuffRes.IsSuccess()) {
+            BatchDebuff = BatchDebuffRes.GetValue();
+        }
+    }
+    TestEqual(TEXT("批处理修正器将残血覆写为 0"), StatComp->GetStatEffectiveCurrent(TinyHealthTag), 0.0f);
+    TestFalse(TEXT("EndModifierBatch 残血跨下限必须触发死亡判定"), VitalComp->IsVitalAlive());
+    if (BatchDebuff.IsValid()) {
+        (void)StatComp->RemoveStatModifier(TinyHealthTag, BatchDebuff);
+    }
+    TestTrue(TEXT("移除批处理致死修正器后恢复存活"), VitalComp->IsVitalAlive());
+
+    const FGameplayTag TinyMaxTag = UGameplayTagsManager::Get().AddNativeGameplayTag(FName(TEXT("Attribute.Vital.TinyMax")));
+    StatComp->RegisterStat(TinyMaxTag, 5.0e-5f, 5.0e-5f, 0.0f);
+    VitalComp->SetPrimaryVitalTag(TinyMaxTag);
+    TestTrue(TEXT("TinyMax 初始 5e-5f 存活"), VitalComp->IsVitalAlive());
+    StatComp->SetStatMax(TinyMaxTag, 0.0f, false);
+    TestEqual(TEXT("SetStatMax 将 5e-5f 上限压缩至 0 时同步钳制当前值为 0"), StatComp->GetStatCurrent(TinyMaxTag), 0.0f);
+    TestFalse(TEXT("SetStatMax 残血跨下限必须触发死亡判定"), VitalComp->IsVitalAlive());
+
+    FGameStatAcknowledgedDiff RepDiff;
+    RepDiff.Record(TinyHealthTag, 5.0e-5f, 100.0f);
+    float RepOldCur = 0.0f;
+    float RepOldMax = 0.0f;
+    TestTrue(
+        TEXT("OnRep 差分器在 5e-5f -> 0.0f 跨越下限时必须判定需要广播"),
+        RepDiff.NeedsBroadcast(TinyHealthTag, 0.0f, 100.0f, RepOldCur, RepOldMax, 0.0f)
+    );
+
+    UGameStatComponent* ReentrantStat = NewObject<UGameStatComponent>();
+    UGameVitalComponent* ReentrantVital = NewObject<UGameVitalComponent>();
+    ReentrantStat->RegisterStat(TinyHealthTag, 0.0f, 100.0f, 0.0f);
+    ReentrantVital->SetPrimaryVitalTag(TinyHealthTag);
+    int32 ReentrantCallbackCount = 0;
+    ReentrantVital->OnVitalStateChangedNative.AddLambda(
+        [ReentrantVital, &ReentrantCallbackCount](bool, const FGameplayTag&) {
+            ++ReentrantCallbackCount;
+            ReentrantVital->BindStatComponent(nullptr);
+        }
+    );
+    ReentrantVital->BindStatComponent(ReentrantStat);
+    TestEqual(TEXT("同步回放期间触发一次死亡广播并安全重入解绑"), ReentrantCallbackCount, 1);
+    ReentrantStat->SetStatCurrent(TinyHealthTag, 100.0f);
+    TestEqual(TEXT("重入解绑后原订阅句柄已被正确注销，后续修改不再触发泄漏回调"), ReentrantCallbackCount, 1);
 
     return true;
 }

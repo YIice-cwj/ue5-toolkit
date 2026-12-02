@@ -271,13 +271,24 @@ void UGameVitalComponent::TrySubscribeAndEvaluate() {
     }
 
     SubscribedStatTag = PrimaryVitalTag;
+    bIsSubscribingStat = true;
+    bNeedsPostSubscribeEvaluate = false;
     StatChangedSubscriptionHandle = StatComp->SubscribeStatChanged(
         this,
         PrimaryVitalTag,
         [this](const FGameplayTag& Tag, float OldVal, float NewVal, float MaxVal) {
+            if (bIsSubscribingStat) {
+                bNeedsPostSubscribeEvaluate = true;
+                return;
+            }
             HandleBoundStatChanged(Tag, OldVal, NewVal, MaxVal);
         }
     );
+    bIsSubscribingStat = false;
+    if (bNeedsPostSubscribeEvaluate) {
+        bNeedsPostSubscribeEvaluate = false;
+        EvaluateVitalState();
+    }
 }
 
 /**

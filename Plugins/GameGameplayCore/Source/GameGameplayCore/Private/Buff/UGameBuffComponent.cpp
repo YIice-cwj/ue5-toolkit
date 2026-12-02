@@ -37,7 +37,8 @@ void UGameBuffComponent::TickComponent(
         return;
     }
 
-    if (!IsAuthoritativeWriteAllowed()) {
+    const AActor* OwnerActor = GetOwner();
+    if (OwnerActor != nullptr && !OwnerActor->HasAuthority()) {
         TickSimulatedCountdown(DeltaTime);
         return;
     }

@@ -474,6 +474,14 @@ bool FGameBuffDefensiveBranchesTest::RunTest([[maybe_unused]] const FString& Par
         NonAuthBuffComp->TickComponent(0.7f, LEVELTICK_TimeOnly, nullptr);
         TestEqual(TEXT("本地倒计时耗尽钳制到 0"), Inst.RemainingSeconds, 0.0f);
         TestFalse(TEXT("本地倒计时耗尽后非权威端自动关闭 Tick"), NonAuthBuffComp->IsComponentTickEnabled());
+
+        NonAuthBuffComp->bAllowNonAuthoritativeWrites = true;
+        Inst.RemainingSeconds = 0.5f;
+        NonAuthBuffComp->SetComponentTickEnabled(true);
+        NonAuthBuffComp->TickComponent(0.6f, LEVELTICK_TimeOnly, nullptr);
+        if (TestEqual(TEXT("开启预测写入后非权威端 Tick 仍不得删除到期 Buff"), NonAuthBuffComp->ActiveBuffs.Items.Num(), 1)) {
+            TestEqual(TEXT("开启预测写入后非权威端仅将剩余时长钳制到 0"), NonAuthBuffComp->ActiveBuffs.Items[0].RemainingSeconds, 0.0f);
+        }
     }
 
     return true;
