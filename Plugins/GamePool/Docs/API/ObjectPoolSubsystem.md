@@ -30,7 +30,7 @@
 
 | 接口 | 用途 | 关键约束 |
 | :--- | :--- | :--- |
-| `UObjectPoolSubsystem::Prewarm` | 同步预热 Actor 池 | 仅 GameThread；超过 `MaxIdleCount` 返回 `5009` |
+| `UObjectPoolSubsystem::Prewarm` | 同步预热 Actor 池 | 仅 GameThread；返回 `void`，触达 `MaxIdleCount` 上限时提前截断停止 |
 | `UObjectPoolSubsystem::PrewarmAsync` | 协程分帧预热（含软路径） | 仅 GameThread；`MaxSpawnsPerStep` 分帧防尖刺 |
 | `UObjectPoolSubsystem::AcquireActor` | 从 Actor 池借出实例 | 仅 GameThread；类无效 `5001`、类型不匹配 `5002` |
 | `UObjectPoolSubsystem::AcquireActorHandle` | 借出并返回世代校验句柄 | 归还后句柄立即失效（`5008`） |
@@ -264,7 +264,7 @@ if (Res.IsSuccess()) {
 | `5006` | `InvalidInstance` | 待归还实例为空、已销毁或已标记 GC |
 | `5007` | `NotOwnedActiveInstance` | 实例不属于当前池的活跃借出集合 |
 | `5008` | `InvalidHandle` | 句柄无效、世代过期或归属其他子系统 |
-| `5009` | `CapacityLimitReached` | 空闲池已达 `MaxIdleCount` 上限 |
+| `5009` | `CapacityLimitReached` | 内部预热/入池步骤触达 `MaxIdleCount` 上限（公开 `Prewarm` / `PrewarmAsync` 收到后提前停止填充） |
 | `5010` | `DeferredQueueFull` | 延迟归还环形缓冲已满或未初始化 |
 
 ## 5. 淘汰配置与重置掩码
@@ -279,7 +279,7 @@ if (Res.IsSuccess()) {
 | `CheckIntervalSeconds` | `5.0f` | 自动检测心跳周期（秒，多池并存取活跃池最小周期） |
 | `MaxEvictionsPerStep` | `2` | 单步平滑销毁配额，防单帧 GC 尖刺 |
 
-- `ForceEvictExpired` 单次总配额默认 `32`，同时受各池 `MaxEvictionsPerStep` 限流；`CustomNowSeconds <= 0` 使用硬件单调时钟。
+- `ForceEvictExpired` 单次总配额默认 `32`（显式强刷不叠加各池自动心跳 `MaxEvictionsPerStep` 限制；仅自动心跳淘汰同时遵守单池上限）；`CustomNowSeconds <= 0` 使用硬件单调时钟。
 - 淘汰调度仅在启用 `bEnableEviction` 的池上运行；停用后自动同步停机。
 
 `EPoolResetFlags`（`uint16` 位掩码，默认 `All`）：
@@ -327,7 +327,7 @@ Unreal Insights 作用域：`GamePool_AcquireActor`、`GamePool_ReleaseActor`、
 - **跨线程误用**：工作线程直接调用 `Acquire*` / `Release*` / `Prewarm*` 会破坏 GameThread 契约；跨线程归还只能走 `Release*Deferred`。
 - **重复归还**：同一实例二次归还返回 `NotOwnedActiveInstance (5007)`；空或已销毁实例返回 `InvalidInstance (5006)`。
 - **句柄跨池**：句柄归属其他子系统或世代已过期返回 `InvalidHandle (5008)`；归还后不得再解引用。
-- **容量上限**：预热超过 `MaxIdleCount` 返回 `CapacityLimitReached (5009)`；`SetMax*Capacity(..., <=0)` 表示无限制。
+- **容量上限**：预热触达 `MaxIdleCount` 后由内部 `CapacityLimitReached (5009)` 提前截断停止（`Prewarm` 返回 `void`，`PrewarmAsync` 返回实际生成数量）；`SetMax*Capacity(..., <=0)` 表示无限制。
 - **延迟队列**：队列 1024 槽，满时返回 `DeferredQueueFull (5010)`；需在 GameThread 定期 `ProcessDeferredReleases`。
 - **借出期自毁**：在 `OnAcquireFromPool*` 内自归还或自销毁直接失败（`5005`），避免双重归属。
 - **低内存泄洪**：自动泄洪默认开启，过滤 GC 与增量清理期间的 `Trim()`；非主线程触发时经弱宿主守卫切回 GameThread。

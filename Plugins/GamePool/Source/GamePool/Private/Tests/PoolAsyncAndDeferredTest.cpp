@@ -3,10 +3,14 @@
  * @brief 协程流式异步预热（含中途取消与软类引用）与多线程并发无锁延迟归还自动化测试
  */
 
+#include <atomic>
+
 #include "Subsystem/UObjectPoolSubsystem.h"
 
+#include "Async/Async.h"
 #include "Async/FCancellationTokenSource.h"
 #include "Async/ParallelFor.h"
+#include "Async/UThrottledTickerSubsystem.h"
 #include "Async/UTimeSlicedTaskSubsystem.h"
 #include "Tests/AGamePoolableTestActor.h"
 #include "Tests/UGamePoolableTestObject.h"
@@ -14,6 +18,7 @@
 #if WITH_AUTOMATION_TESTS
 
 #include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
 #include "Misc/AutomationTest.h"
 #include "Tests/GamePoolTestUtils.h"
 
@@ -228,6 +233,21 @@ bool FGameObjectPoolDeferredReleaseTest::RunTest([[maybe_unused]] const FString&
     TestEqual(TEXT("收割后空闲数为 1"), Pool->GetPoolStats(ActorClass).IdleCount, 1);
     TestTrue(TEXT("收割后 Actor 已被休眠隐藏"), Actor->IsHidden());
 
+    AGamePoolableTestActor* ReacquireTarget = Pool->AcquireActor<AGamePoolableTestActor>(ActorClass).GetValue();
+    TestEqual(TEXT("二次借出复用同一 Actor 实例"), ReacquireTarget, Actor);
+    TestTrue(TEXT("陈旧条目防劫持：第 1 次延迟入队成功"), Pool->ReleaseActorDeferred(ReacquireTarget).IsSuccess());
+    TestTrue(TEXT("陈旧条目防劫持：第 2 次重复延迟入队成功"), Pool->ReleaseActorDeferred(ReacquireTarget).IsSuccess());
+    TestEqual(TEXT("仅收割第 1 条延迟条目归还实例"), Pool->ProcessDeferredReleases(1), 1);
+    TestEqual(TEXT("第 2 条陈旧条目仍留在队列等待验证"), Pool->GetPendingDeferredReleaseCount(), 1);
+
+    AGamePoolableTestActor* NewBorrower = Pool->AcquireActor<AGamePoolableTestActor>(ActorClass).GetValue();
+    TestEqual(TEXT("新借用者重新复用该 Actor"), NewBorrower, Actor);
+    TestFalse(TEXT("新借用者持有期间 Actor 处于可见激活态"), NewBorrower->IsHidden());
+    TestEqual(TEXT("收割残留陈旧条目必须因世代不匹配被丢弃而非劫持活跃实例"), Pool->ProcessDeferredReleases(64), 0);
+    TestFalse(TEXT("陈旧条目丢弃后新借用者 Actor 保持激活可见"), NewBorrower->IsHidden());
+    TestEqual(TEXT("新借用者活跃计数仍为 1"), Pool->GetPoolStats(ActorClass).ActiveCount, 1);
+    TestTrue(TEXT("新借用者正常归还"), Pool->ReleaseActor(NewBorrower).IsSuccess());
+
     constexpr int32 ConcurrentObjectCount = 32;
     TArray<UGamePoolableTestObject*> ConcurrentObjects;
     ConcurrentObjects.Reserve(ConcurrentObjectCount);
@@ -268,6 +288,65 @@ bool FGameObjectPoolDeferredReleaseTest::RunTest([[maybe_unused]] const FString&
     TestEqual(TEXT("满队错误码为 DeferredQueueFull"), OverflowRes.GetError().ErrorCode, Game::PoolErrorCodes::DeferredQueueFull);
     TestEqual(TEXT("清排满队列仅成功归还 1 次并清空 1024 条积压"), Pool->ProcessDeferredReleases(2048), 1);
     TestEqual(TEXT("清排后延迟队列积压归零"), Pool->GetPendingDeferredReleaseCount(), 0);
+
+    {
+        UGameInstance* IsolatedGI = NewObject<UGameInstance>(GEngine);
+        IsolatedGI->InitializeStandalone(FName(TEXT("PoolWorkerTeardownEvictionTestWorld")));
+        UWorld* IsolatedWorld = IsolatedGI->GetWorld();
+        UObjectPoolSubsystem* IsolatedPool = IsolatedWorld != nullptr ? IsolatedWorld->GetSubsystem<UObjectPoolSubsystem>() : nullptr;
+        UThrottledTickerSubsystem* IsolatedTicker = IsolatedWorld != nullptr ? IsolatedWorld->GetSubsystem<UThrottledTickerSubsystem>() : nullptr;
+        TestNotNull(TEXT("独立停机竞态测试子系统有效"), IsolatedPool);
+        TestNotNull(TEXT("独立停机竞态测试节流器有效"), IsolatedTicker);
+
+        if (IsolatedPool != nullptr && IsolatedTicker != nullptr) {
+            FThrottledTickHandle DirectHandle = IsolatedTicker->RegisterIntervalTick(
+                TWeakObjectPtr<UObject>(IsolatedPool),
+                1.0f,
+                [](float) {}
+            );
+            TestTrue(TEXT("节流句柄注销前处于活跃态"), DirectHandle.IsActive());
+            TestTrue(TEXT("节流句柄主线程注销成功"), DirectHandle.Unregister());
+            const bool bOffThreadActive = Async(EAsyncExecution::ThreadPool, [DirectHandle]() {
+                return DirectHandle.IsActive();
+            }).Get();
+            TestFalse(TEXT("已注销的节流句柄在工作线程调用 IsActive 必须短路返回 false 且不触发线程断言"), bOffThreadActive);
+
+            FPoolEvictionSettings EvictionCfg;
+            EvictionCfg.bEnableEviction = true;
+            EvictionCfg.CheckIntervalSeconds = 1.0f;
+            EvictionCfg.IdleTimeToLiveSeconds = 60.0f;
+            IsolatedPool->SetActorPoolEvictionSettings(ActorClass, EvictionCfg);
+
+            AGamePoolableTestActor* TeardownActor = IsolatedPool->AcquireActor<AGamePoolableTestActor>(ActorClass).GetValue();
+            TestNotNull(TEXT("停机竞态测试借出 Actor 成功"), TeardownActor);
+
+            std::atomic<bool> bWorkerEntered{false};
+            std::atomic<bool> bStopWorker{false};
+            TFuture<int32> WorkerFuture = Async(
+                EAsyncExecution::ThreadPool,
+                [IsolatedPool, TeardownActor, &bWorkerEntered, &bStopWorker]() {
+                    int32 Iterations = 0;
+                    bWorkerEntered.store(true, std::memory_order_release);
+                    while (!bStopWorker.load(std::memory_order_acquire)) {
+                        (void)IsolatedPool->ReleaseActorDeferred(TeardownActor);
+                        (void)IsolatedPool->GetPendingDeferredReleaseCount();
+                        ++Iterations;
+                    }
+                    return Iterations;
+                }
+            );
+
+            while (!bWorkerEntered.load(std::memory_order_acquire)) {
+                FPlatformProcess::YieldThread();
+            }
+            IsolatedPool->Deinitialize();
+            bStopWorker.store(true, std::memory_order_release);
+            const int32 WorkerIterations = WorkerFuture.Get();
+            TestTrue(TEXT("工作线程在启用淘汰与 Deinitialize 并发期间安全完成迭代无崩溃"), WorkerIterations >= 0);
+        }
+
+        IsolatedGI->Shutdown();
+    }
 
     Pool->ClearAllPools();
     return true;

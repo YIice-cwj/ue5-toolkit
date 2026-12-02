@@ -114,7 +114,7 @@ void DispatchHit(int32 SourceId, float Damage) {
 | `5006` | `InvalidInstance` | 待归还实例为空、已销毁或已标记垃圾回收 |
 | `5007` | `NotOwnedActiveInstance` | 实例不属于当前池的活跃借出集合（拦截外部对象与重复归还） |
 | `5008` | `InvalidHandle` | 受管安全句柄无效、世代过期或归属其他 `UObjectPoolSubsystem` 实例 |
-| `5009` | `CapacityLimitReached` | 空闲池已达 `MaxIdleCount` 上限，拒绝继续预热填充 |
+| `5009` | `CapacityLimitReached` | 内部预热步骤触达 `MaxIdleCount` 上限，公开 `Prewarm` / `PrewarmAsync` 提前停止继续填充 |
 | `5010` | `DeferredQueueFull` | 跨线程无锁延迟归还环形缓冲（1024 槽位）已满或未初始化 |
 
 </details>
@@ -123,7 +123,7 @@ void DispatchHit(int32 SourceId, float Damage) {
 
 - 借出、归还、预热与淘汰需在 GameThread 调用；工作线程只能用 `ReleaseActorDeferred` / `ReleaseObjectDeferred` 入队，再由 GameThread 调 `ProcessDeferredReleases` 收割。
 - 子系统为 `UWorldSubsystem`，`Deinitialize` 清理全部池实例、延迟队列、调度器与容灾委托；池对象不跨世界存活。
-- 预热受 `MaxIdleCount` 约束，越界返回 `CapacityLimitReached`；延迟归还队列满时返回 `DeferredQueueFull`。
+- 预热受 `MaxIdleCount` 约束，触达上限时提前截断停止填充；延迟归还队列满时返回 `DeferredQueueFull (5010)`。
 - 低内存泄洪过滤 GC 与增量清理期间的 `Trim()`，非主线程触发时经弱宿主守卫切回 GameThread。
 - 在 `OnAcquireFromPool` / `OnAcquireFromPoolWithPayload` 内自归还或自销毁会被判为 `InvalidatedDuringAcquire`，不形成空闲与活跃双重归属。
 

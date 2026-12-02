@@ -95,6 +95,7 @@ void FPoolEvictionScheduler::StopSchedule() {
     if (TickHandle.IsActive()) {
         TickHandle.Unregister();
     }
+    TickHandle = FThrottledTickHandle();
     ActiveIntervalSeconds = 0.0f;
 }
 

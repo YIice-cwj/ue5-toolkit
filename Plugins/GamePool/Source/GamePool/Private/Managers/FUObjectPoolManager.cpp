@@ -35,8 +35,14 @@ void FUObjectPoolManager::Initialize(UObject* InOuter, FPoolGenerationTracker* I
  * @brief 反初始化管理器，清理全部空闲实例、平衡全部 Stat 计数并清空存储桶
  */
 void FUObjectPoolManager::Deinitialize() {
-    for (auto& Pair : ObjectPoolMap) {
-        TPoolBucket<UObject>& Bucket = Pair.Value;
+    TMap<TObjectPtr<UClass>, TUniquePtr<TPoolBucket<UObject>>> LocalPools = MoveTemp(ObjectPoolMap);
+    ObjectPoolMap.Empty();
+
+    for (auto& Pair : LocalPools) {
+        if (!Pair.Value.IsValid()) {
+            continue;
+        }
+        TPoolBucket<UObject>& Bucket = *Pair.Value;
         DestroyBucketIdleObjects(Bucket);
 
         const int32 ActiveCount = Bucket.ActiveSet.Num();
@@ -45,7 +51,6 @@ void FUObjectPoolManager::Deinitialize() {
             Bucket.ActiveSet.Empty();
         }
     }
-    ObjectPoolMap.Empty();
     ResetTelemetry();
     OuterObject = nullptr;
     GenerationTracker = nullptr;
@@ -69,7 +74,7 @@ void FUObjectPoolManager::Prewarm(TSubclassOf<UObject> ObjectClass, const int32 
         }
     }
 
-    const TPoolBucket<UObject>* Bucket = ObjectPoolMap.Find(RawClass);
+    const TPoolBucket<UObject>* Bucket = FindBucket(RawClass);
     GAME_LOG(
         Log,
         TEXT("【UObject对象池】预热完成: 类=[%s], 请求数量=%d, 当前空闲池大小=%d"),
@@ -97,7 +102,7 @@ TGameStatusResult<void> FUObjectPoolManager::SpawnIdleObjectToPool(TSubclassOf<U
         );
     }
 
-    TPoolBucket<UObject>& Bucket = ObjectPoolMap.FindOrAdd(RawClass);
+    TPoolBucket<UObject>& Bucket = FindOrCreateBucket(RawClass);
     if (Bucket.MaxIdleCount > 0 && Bucket.GetIdleCount() >= Bucket.MaxIdleCount) {
         return TGameStatusResult<void>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::CapacityLimitReached, TEXT("UObject pool reached MaxIdleCount limit"))
@@ -127,7 +132,7 @@ void FUObjectPoolManager::SetMaxPoolCapacity(TSubclassOf<UObject> ObjectClass, c
         return;
     }
 
-    TPoolBucket<UObject>& Bucket = ObjectPoolMap.FindOrAdd(RawClass);
+    TPoolBucket<UObject>& Bucket = FindOrCreateBucket(RawClass);
     Bucket.MaxIdleCount = InMaxIdleCount;
     if (InMaxIdleCount <= 0) {
         return;
@@ -153,7 +158,7 @@ void FUObjectPoolManager::SetPoolEvictionSettings(TSubclassOf<UObject> ObjectCla
     if (!IsValidPoolableUObjectClass(RawClass)) {
         return;
     }
-    ObjectPoolMap.FindOrAdd(RawClass).EvictionSettings = InSettings;
+    FindOrCreateBucket(RawClass).EvictionSettings = InSettings;
 }
 
 /**
@@ -166,7 +171,7 @@ FPoolEvictionSettings FUObjectPoolManager::GetPoolEvictionSettings(TSubclassOf<U
     if (RawClass == nullptr) {
         return FPoolEvictionSettings();
     }
-    const TPoolBucket<UObject>* Bucket = ObjectPoolMap.Find(RawClass);
+    const TPoolBucket<UObject>* Bucket = FindBucket(RawClass);
     return Bucket != nullptr ? Bucket->EvictionSettings : FPoolEvictionSettings();
 }
 
@@ -179,7 +184,10 @@ bool FUObjectPoolManager::GetMinimumEvictionCheckIntervalSeconds(float& OutMinIn
     bool bFoundAny = false;
     float MinInterval = MAX_flt;
     for (const auto& Pair : ObjectPoolMap) {
-        const FPoolEvictionSettings& Settings = Pair.Value.EvictionSettings;
+        if (!Pair.Value.IsValid()) {
+            continue;
+        }
+        const FPoolEvictionSettings& Settings = Pair.Value->EvictionSettings;
         if (!Settings.bEnableEviction) {
             continue;
         }
@@ -216,8 +224,11 @@ int32 FUObjectPoolManager::EvictExpiredObjects(
         if (TotalEvicted >= MaxGlobalQuota) {
             break;
         }
+        if (!Pair.Value.IsValid()) {
+            continue;
+        }
 
-        TPoolBucket<UObject>& Bucket = Pair.Value;
+        TPoolBucket<UObject>& Bucket = *Pair.Value;
         const FPoolEvictionSettings& Settings = Bucket.EvictionSettings;
         if (!Settings.bEnableEviction) {
             continue;
@@ -258,7 +269,7 @@ FPoolStats FUObjectPoolManager::GetPoolStats(TSubclassOf<UObject> ObjectClass) c
     if (RawClass == nullptr) {
         return Stats;
     }
-    if (const TPoolBucket<UObject>* Bucket = ObjectPoolMap.Find(RawClass)) {
+    if (const TPoolBucket<UObject>* Bucket = FindBucket(RawClass)) {
         Stats.IdleCount = Bucket->GetIdleCount();
         Stats.ActiveCount = Bucket->GetActiveCount();
         Stats.TotalCount = Stats.IdleCount + Stats.ActiveCount;
@@ -293,7 +304,7 @@ TGameStatusResult<UObject*> FUObjectPoolManager::AcquireObject(
     }
 
     UObject* ResultObject = nullptr;
-    TPoolBucket<UObject>& Bucket = ObjectPoolMap.FindOrAdd(RawClass);
+    TPoolBucket<UObject>& Bucket = FindOrCreateBucket(RawClass);
 
     TPoolBucket<UObject>::FIdleEntry HotEntry;
     while (Bucket.TryPopHotIdle(HotEntry)) {
@@ -335,12 +346,12 @@ TGameStatusResult<UObject*> FUObjectPoolManager::AcquireObject(
 
     FPooledActorResetter::InvokePoolableCallback(ResultObject, true);
 
-    TPoolBucket<UObject>* PostAcquireBucket = ObjectPoolMap.Find(RawClass);
+    TPoolBucket<UObject>* PostAcquireBucket = FindBucket(RawClass);
     const bool bValidAfterAcquire =
         PostAcquireBucket != nullptr && IsValid(ResultObject) && PostAcquireBucket->ActiveSet.Contains(ResultObject);
     if (bValidAfterAcquire && Payload.IsValid()) {
         FPooledActorResetter::InvokePoolablePayloadCallback(ResultObject, Payload);
-        PostAcquireBucket = ObjectPoolMap.Find(RawClass);
+        PostAcquireBucket = FindBucket(RawClass);
     }
 
     if (PostAcquireBucket == nullptr || !IsValid(ResultObject) || !PostAcquireBucket->ActiveSet.Contains(ResultObject)) {
@@ -378,7 +389,7 @@ TGameStatusResult<void> FUObjectPoolManager::ReleaseObject(UObject* Object) {
     }
 
     UClass* RawClass = Object->GetClass();
-    TPoolBucket<UObject>* Bucket = ObjectPoolMap.Find(RawClass);
+    TPoolBucket<UObject>* Bucket = FindBucket(RawClass);
     if (Bucket == nullptr || Bucket->ActiveSet.Remove(Object) == 0) {
         GAME_LOG_THROTTLE(
             1.0,
@@ -404,7 +415,7 @@ TGameStatusResult<void> FUObjectPoolManager::ReleaseObject(UObject* Object) {
         return TGameStatusResult<void>::Success();
     }
 
-    TPoolBucket<UObject>* PostReleaseBucket = ObjectPoolMap.Find(RawClass);
+    TPoolBucket<UObject>* PostReleaseBucket = FindBucket(RawClass);
     if (PostReleaseBucket == nullptr ||
         (PostReleaseBucket->MaxIdleCount > 0 && PostReleaseBucket->GetIdleCount() >= PostReleaseBucket->MaxIdleCount)) {
         DiscardIdleObject(Object);
@@ -424,7 +435,7 @@ void FUObjectPoolManager::ClearPool(TSubclassOf<UObject> ObjectClass) {
     if (RawClass == nullptr) {
         return;
     }
-    if (TPoolBucket<UObject>* Bucket = ObjectPoolMap.Find(RawClass)) {
+    if (TPoolBucket<UObject>* Bucket = FindBucket(RawClass)) {
         DestroyBucketIdleObjects(*Bucket);
     }
 }
@@ -434,7 +445,9 @@ void FUObjectPoolManager::ClearPool(TSubclassOf<UObject> ObjectClass) {
  */
 void FUObjectPoolManager::ClearAllPools() {
     for (auto& Pair : ObjectPoolMap) {
-        DestroyBucketIdleObjects(Pair.Value);
+        if (Pair.Value.IsValid()) {
+            DestroyBucketIdleObjects(*Pair.Value);
+        }
     }
 }
 
@@ -446,7 +459,10 @@ void FUObjectPoolManager::ClearAllPools() {
 int32 FUObjectPoolManager::FlushIdleObjects(const bool bPreserveMinCount) {
     int32 TotalFlushed = 0;
     for (auto& Pair : ObjectPoolMap) {
-        TPoolBucket<UObject>& Bucket = Pair.Value;
+        if (!Pair.Value.IsValid()) {
+            continue;
+        }
+        TPoolBucket<UObject>& Bucket = *Pair.Value;
         const int32 PreservedLimit = bPreserveMinCount ? FMath::Max(0, Bucket.EvictionSettings.MinPreservedCount) : 0;
 
         while (Bucket.GetIdleCount() > PreservedLimit) {
@@ -470,7 +486,7 @@ bool FUObjectPoolManager::IsAtIdleCapacity(TSubclassOf<UObject> ObjectClass) con
     if (RawClass == nullptr) {
         return false;
     }
-    const TPoolBucket<UObject>* Bucket = ObjectPoolMap.Find(RawClass);
+    const TPoolBucket<UObject>* Bucket = FindBucket(RawClass);
     return Bucket != nullptr && Bucket->MaxIdleCount > 0 && Bucket->GetIdleCount() >= Bucket->MaxIdleCount;
 }
 
@@ -483,7 +499,9 @@ void FUObjectPoolManager::AddReferencedObjects(FReferenceCollector& Collector, c
     Collector.AddReferencedObject(OuterObject, ReferencingObject);
     for (auto& Pair : ObjectPoolMap) {
         Collector.AddReferencedObject(Pair.Key, ReferencingObject);
-        Pair.Value.AddReferencedObjects(Collector, ReferencingObject);
+        if (Pair.Value.IsValid()) {
+            Pair.Value->AddReferencedObjects(Collector, ReferencingObject);
+        }
     }
 }
 
@@ -494,7 +512,9 @@ void FUObjectPoolManager::AddReferencedObjects(FReferenceCollector& Collector, c
 int32 FUObjectPoolManager::GetTotalActiveCount() const noexcept {
     int32 Sum = 0;
     for (const auto& Pair : ObjectPoolMap) {
-        Sum += Pair.Value.GetActiveCount();
+        if (Pair.Value.IsValid()) {
+            Sum += Pair.Value->GetActiveCount();
+        }
     }
     return Sum;
 }
@@ -506,7 +526,9 @@ int32 FUObjectPoolManager::GetTotalActiveCount() const noexcept {
 int32 FUObjectPoolManager::GetTotalIdleCount() const noexcept {
     int32 Sum = 0;
     for (const auto& Pair : ObjectPoolMap) {
-        Sum += Pair.Value.GetIdleCount();
+        if (Pair.Value.IsValid()) {
+            Sum += Pair.Value->GetIdleCount();
+        }
     }
     return Sum;
 }
@@ -518,6 +540,39 @@ void FUObjectPoolManager::ResetTelemetry() noexcept {
     TotalAcquires = 0;
     CacheHits = 0;
     CacheMisses = 0;
+}
+
+/**
+ * @brief 获取或创建指定类别的地址稳定堆上 UObject 存储桶引用
+ * @param RawClass 目标 UObject 类指针
+ * @return 存储桶引用（TMap 扩容重哈希不使其悬垂）
+ */
+TPoolBucket<UObject>& FUObjectPoolManager::FindOrCreateBucket(UClass* RawClass) {
+    TUniquePtr<TPoolBucket<UObject>>& Slot = ObjectPoolMap.FindOrAdd(RawClass);
+    if (!Slot.IsValid()) {
+        Slot = MakeUnique<TPoolBucket<UObject>>();
+    }
+    return *Slot;
+}
+
+/**
+ * @brief 查找指定类别的可变 UObject 存储桶指针
+ * @param RawClass 目标 UObject 类指针
+ * @return 存储桶指针，未创建返回 nullptr
+ */
+TPoolBucket<UObject>* FUObjectPoolManager::FindBucket(const UClass* RawClass) noexcept {
+    TUniquePtr<TPoolBucket<UObject>>* Found = ObjectPoolMap.Find(RawClass);
+    return Found != nullptr ? Found->Get() : nullptr;
+}
+
+/**
+ * @brief 查找指定类别的只读 UObject 存储桶指针
+ * @param RawClass 目标 UObject 类指针
+ * @return 存储桶只读指针，未创建返回 nullptr
+ */
+const TPoolBucket<UObject>* FUObjectPoolManager::FindBucket(const UClass* RawClass) const noexcept {
+    const TUniquePtr<TPoolBucket<UObject>>* Found = ObjectPoolMap.Find(RawClass);
+    return Found != nullptr ? Found->Get() : nullptr;
 }
 
 /**

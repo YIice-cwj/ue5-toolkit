@@ -11,6 +11,7 @@
 #include "GameFramework/Actor.h"
 #include "Handle/FPoolGenerationTracker.h"
 #include "Managers/TPoolBucket.h"
+#include "Templates/UniquePtr.h"
 #include "Types/TGameResult.h"
 
 class UObjectPoolSubsystem;
@@ -205,6 +206,9 @@ public:
     void ResetTelemetry() noexcept;
 
 private:
+    [[nodiscard]] TPoolBucket<AActor>& FindOrCreateBucket(UClass* RawClass);
+    [[nodiscard]] TPoolBucket<AActor>* FindBucket(const UClass* RawClass) noexcept;
+    [[nodiscard]] const TPoolBucket<AActor>* FindBucket(const UClass* RawClass) const noexcept;
     void DestroyIdleActor(AActor* Actor);
     void DestroyBucketIdleActors(TPoolBucket<AActor>& Bucket);
     static void DeactivateActorForPool(AActor* Actor);
@@ -213,7 +217,7 @@ private:
     UWorld* World = nullptr;
     FPoolGenerationTracker* GenerationTracker = nullptr;
     UObjectPoolSubsystem* SubsystemOwner = nullptr;
-    TMap<TObjectPtr<UClass>, TPoolBucket<AActor>> PoolMap;
+    TMap<TObjectPtr<UClass>, TUniquePtr<TPoolBucket<AActor>>> PoolMap;
 
     int64 TotalAcquires = 0;
     int64 CacheHits = 0;

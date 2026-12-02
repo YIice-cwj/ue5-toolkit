@@ -13,6 +13,7 @@
 #include "Core/ObjectPoolTypes.h"
 #include "Core/PoolErrorCodes.h"
 #include "GameFramework/Actor.h"
+#include "HAL/CriticalSection.h"
 #include "Handle/TPooledObjectHandle.h"
 #include "Handle/TScopedPoolRental.h"
 #include "Subsystems/WorldSubsystem.h"
@@ -527,7 +528,7 @@ public:
     [[nodiscard]] FPoolEvictionSettings GetObjectPoolEvictionSettings(TSubclassOf<UObject> ObjectClass) const;
 
     /**
-     * @brief 强制触发一次全部池的超时冷实例淘汰（同时尊重全局配额与各池 MaxEvictionsPerStep 限流）
+     * @brief 强制触发一次全部池的超时冷实例淘汰（仅受本次全局 MaxEvictionsPerStep 配额约束，不受各池自动心跳单步上限限制）
      * @param MaxEvictionsPerStep 单次最大总销毁配额（<=0 使用默认值 32）
      * @param CustomNowSeconds 自定义时间戳（<=0 使用当前硬件单调时间戳）
      * @return 实际销毁的冷实例总数
@@ -630,6 +631,10 @@ private:
     );
 
 private:
+    [[nodiscard]] TSharedPtr<FImpl> AcquireImplThreadSafe() const;
+
+private:
+    mutable FRWLock ImplLifecycleLock;
     TSharedPtr<FImpl> Impl;
 };
 

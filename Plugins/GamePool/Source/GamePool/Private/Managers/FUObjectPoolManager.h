@@ -10,6 +10,7 @@
 #include "Core/ObjectPoolTypes.h"
 #include "Handle/FPoolGenerationTracker.h"
 #include "Managers/TPoolBucket.h"
+#include "Templates/UniquePtr.h"
 #include "Types/TGameResult.h"
 #include "UObject/Object.h"
 
@@ -180,13 +181,16 @@ public:
     void ResetTelemetry() noexcept;
 
 private:
+    [[nodiscard]] TPoolBucket<UObject>& FindOrCreateBucket(UClass* RawClass);
+    [[nodiscard]] TPoolBucket<UObject>* FindBucket(const UClass* RawClass) noexcept;
+    [[nodiscard]] const TPoolBucket<UObject>* FindBucket(const UClass* RawClass) const noexcept;
     void DiscardIdleObject(UObject* Object);
     void DestroyBucketIdleObjects(TPoolBucket<UObject>& Bucket);
 
 private:
     TObjectPtr<UObject> OuterObject = nullptr;
     FPoolGenerationTracker* GenerationTracker = nullptr;
-    TMap<TObjectPtr<UClass>, TPoolBucket<UObject>> ObjectPoolMap;
+    TMap<TObjectPtr<UClass>, TUniquePtr<TPoolBucket<UObject>>> ObjectPoolMap;
 
     int64 TotalAcquires = 0;
     int64 CacheHits = 0;

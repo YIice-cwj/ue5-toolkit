@@ -7,6 +7,7 @@
 
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "Misc/ScopeRWLock.h"
 #include "Handle/FPoolGenerationTracker.h"
 #include "Managers/FActorPoolManager.h"
 #include "Managers/FUObjectPoolManager.h"
@@ -40,30 +41,46 @@ UObjectPoolSubsystem::~UObjectPoolSubsystem() = default;
  */
 void UObjectPoolSubsystem::Initialize(FSubsystemCollectionBase& Collection) {
     Super::Initialize(Collection);
-    Impl = MakeShared<FImpl>();
 
+    TSharedPtr<FImpl> NewImpl = MakeShared<FImpl>();
     UWorld* World = GetWorld();
-    Impl->ActorManager.Initialize(World, &Impl->GenerationTracker, this);
-    Impl->ObjectManager.Initialize(this, &Impl->GenerationTracker);
-    Impl->DeferredDispatcher.Initialize();
-    Impl->EvictionScheduler.Initialize(this, &Impl->ActorManager, &Impl->ObjectManager);
-    Impl->ResilienceController.Initialize(this, &Impl->ActorManager, &Impl->ObjectManager);
+    NewImpl->ActorManager.Initialize(World, &NewImpl->GenerationTracker, this);
+    NewImpl->ObjectManager.Initialize(this, &NewImpl->GenerationTracker);
+    NewImpl->DeferredDispatcher.Initialize();
+    NewImpl->EvictionScheduler.Initialize(this, &NewImpl->ActorManager, &NewImpl->ObjectManager);
+    NewImpl->ResilienceController.Initialize(this, &NewImpl->ActorManager, &NewImpl->ObjectManager);
+
+    FWriteScopeLock WriteLock(ImplLifecycleLock);
+    Impl = MoveTemp(NewImpl);
 }
 
 /**
  * @brief 反初始化对象池子系统，清理全部池实例、Stat 计数、延迟队列、调度器与容灾委托
  */
 void UObjectPoolSubsystem::Deinitialize() {
-    if (Impl.IsValid()) {
-        Impl->ResilienceController.Deinitialize();
-        Impl->EvictionScheduler.Deinitialize();
-        Impl->DeferredDispatcher.Deinitialize();
-        Impl->ActorManager.Deinitialize();
-        Impl->ObjectManager.Deinitialize();
-        Impl->GenerationTracker.Reset();
-        Impl.Reset();
+    TSharedPtr<FImpl> DyingImpl;
+    {
+        FWriteScopeLock WriteLock(ImplLifecycleLock);
+        DyingImpl = MoveTemp(Impl);
+    }
+    if (DyingImpl.IsValid()) {
+        DyingImpl->DeferredDispatcher.Deinitialize();
+        DyingImpl->ResilienceController.Deinitialize();
+        DyingImpl->EvictionScheduler.Deinitialize();
+        DyingImpl->ActorManager.Deinitialize();
+        DyingImpl->ObjectManager.Deinitialize();
+        DyingImpl->GenerationTracker.Reset();
     }
     Super::Deinitialize();
+}
+
+/**
+ * @brief 线程安全地复制一份当前实现体强引用（供工作线程延迟归还路径与反初始化解耦）
+ * @return 当前有效实现体共享指针，未初始化或已反初始化返回空
+ */
+TSharedPtr<UObjectPoolSubsystem::FImpl> UObjectPoolSubsystem::AcquireImplThreadSafe() const {
+    FReadScopeLock ReadLock(ImplLifecycleLock);
+    return Impl;
 }
 
 /**
@@ -216,12 +233,13 @@ TGameStatusResult<void> UObjectPoolSubsystem::ReleaseActor(AActor* Actor) {
  * @return 成功入队返回 Success，失败返回 Failure
  */
 TGameStatusResult<void> UObjectPoolSubsystem::ReleaseActorDeferred(AActor* Actor) {
-    if (!Impl.IsValid()) {
+    const TSharedPtr<FImpl> LocalImpl = AcquireImplThreadSafe();
+    if (!LocalImpl.IsValid()) {
         return TGameStatusResult<void>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::InvalidContext, TEXT("UObjectPoolSubsystem is not initialized"))
         );
     }
-    return Impl->DeferredDispatcher.EnqueueDeferredRelease(Actor);
+    return LocalImpl->DeferredDispatcher.EnqueueDeferredRelease(Actor, LocalImpl->GenerationTracker);
 }
 
 /**
@@ -386,12 +404,13 @@ TGameStatusResult<void> UObjectPoolSubsystem::ReleaseObject(UObject* Object) {
  * @return 成功入队返回 Success，失败返回 Failure
  */
 TGameStatusResult<void> UObjectPoolSubsystem::ReleaseObjectDeferred(UObject* Object) {
-    if (!Impl.IsValid()) {
+    const TSharedPtr<FImpl> LocalImpl = AcquireImplThreadSafe();
+    if (!LocalImpl.IsValid()) {
         return TGameStatusResult<void>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::InvalidContext, TEXT("UObjectPoolSubsystem is not initialized"))
         );
     }
-    return Impl->DeferredDispatcher.EnqueueDeferredRelease(Object);
+    return LocalImpl->DeferredDispatcher.EnqueueDeferredRelease(Object, LocalImpl->GenerationTracker);
 }
 
 /**
@@ -442,7 +461,12 @@ int32 UObjectPoolSubsystem::ProcessDeferredReleases(const int32 MaxProcessCount)
     if (!Impl.IsValid()) {
         return 0;
     }
-    return Impl->DeferredDispatcher.ProcessDeferredReleases(Impl->ActorManager, Impl->ObjectManager, MaxProcessCount);
+    return Impl->DeferredDispatcher.ProcessDeferredReleases(
+        Impl->ActorManager,
+        Impl->ObjectManager,
+        Impl->GenerationTracker,
+        MaxProcessCount
+    );
 }
 
 /**
@@ -450,7 +474,8 @@ int32 UObjectPoolSubsystem::ProcessDeferredReleases(const int32 MaxProcessCount)
  * @return 近似积压数量
  */
 int32 UObjectPoolSubsystem::GetPendingDeferredReleaseCount() const noexcept {
-    return Impl.IsValid() ? Impl->DeferredDispatcher.GetPendingCount() : 0;
+    const TSharedPtr<FImpl> LocalImpl = AcquireImplThreadSafe();
+    return LocalImpl.IsValid() ? LocalImpl->DeferredDispatcher.GetPendingCount() : 0;
 }
 
 /**

@@ -15,6 +15,7 @@
 #include "Logging/FGameLogRegistry.h"
 #include "Misc/AutomationTest.h"
 #include "Tests/GamePoolTestUtils.h"
+#include "UObject/UObjectIterator.h"
 
 using Game::Pool::TestUtils::GetTestWorld;
 
@@ -522,6 +523,40 @@ bool FGameObjectPoolFacadeAndContractsTest::RunTest([[maybe_unused]] const FStri
         if (SpawnedDuringRelease != nullptr) {
             (void)Pool->ReleaseActor(SpawnedDuringRelease);
         }
+    }
+
+    Pool->ClearAllPools();
+
+    bool bReenteredDuringSpawn = false;
+    const FDelegateHandle SpawnReenterHandle = World->AddOnActorSpawnedHandler(
+        FOnActorSpawned::FDelegate::CreateLambda([Pool, &bReenteredDuringSpawn](AActor* SpawnedActor) {
+            if (!bReenteredDuringSpawn && SpawnedActor != nullptr && SpawnedActor->GetClass() == AGamePoolableTestActor::StaticClass()) {
+                bReenteredDuringSpawn = true;
+                int32 InsertedBucketCount = 0;
+                for (TObjectIterator<UClass> It; It && InsertedBucketCount < 64; ++It) {
+                    UClass* CandidateClass = *It;
+                    if (CandidateClass != nullptr
+                        && CandidateClass != AGamePoolableTestActor::StaticClass()
+                        && CandidateClass->IsChildOf(AActor::StaticClass())
+                        && !CandidateClass->HasAnyClassFlags(CLASS_Abstract)) {
+                        Pool->SetMaxPoolCapacity(CandidateClass, 4);
+                        ++InsertedBucketCount;
+                    }
+                }
+            }
+        })
+    );
+    TGameStatusResult<AGamePoolableTestActor*> SpawnReenterResult =
+        Pool->AcquireActor<AGamePoolableTestActor>(AGamePoolableTestActor::StaticClass());
+    World->RemoveOnActorSpawnedHandler(SpawnReenterHandle);
+    TestTrue(TEXT("SpawnActor 期间跨类重入触发 PoolMap 多次扩容后借出仍成功无悬垂"), bReenteredDuringSpawn && SpawnReenterResult.IsSuccess());
+    TestEqual(
+        TEXT("SpawnActor 扩容后原类活跃计数仍精确为 1"),
+        Pool->GetPoolStats(AGamePoolableTestActor::StaticClass()).ActiveCount,
+        1
+    );
+    if (SpawnReenterResult.IsSuccess()) {
+        TestTrue(TEXT("SpawnActor 扩容后正常归还"), Pool->ReleaseActor(SpawnReenterResult.GetValue()).IsSuccess());
     }
 
     Pool->ClearAllPools();
