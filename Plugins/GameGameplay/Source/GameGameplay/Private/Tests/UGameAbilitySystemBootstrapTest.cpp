@@ -313,10 +313,9 @@ bool FGameAbilitySystemBootstrapDataReadyFirstTest::RunTest([[maybe_unused]] con
         }));
 
         RepBootstrap->EnsureInitialized(RepHost);
-        if (!RepASC->IsReadyForReplication()) {
-            TestFalse(TEXT("复制未就绪时先延迟定时重试"), RepBootstrap->IsDefaultAbilitiesGranted());
-            AdvanceWorldTimerFrames(TestWorld, 6, 0.03f);
-        }
+        TestFalse(TEXT("未注册网络复制的 ASC 初始 IsReadyForReplication 必须为 false"), RepASC->IsReadyForReplication());
+        TestFalse(TEXT("复制未就绪时先延迟定时重试"), RepBootstrap->IsDefaultAbilitiesGranted());
+        AdvanceWorldTimerFrames(TestWorld, 6, 0.03f);
         TestTrue(TEXT("复制重试超限后强制授予默认能力成功"), RepBootstrap->IsDefaultAbilitiesGranted());
         TestNotNull(TEXT("强制授予后 ASC 持有默认能力规格"), RepASC->FindAbilitySpecFromClass(UGameplayAbility::StaticClass()));
         RepBootstrap->EndPlay(EEndPlayReason::Destroyed);

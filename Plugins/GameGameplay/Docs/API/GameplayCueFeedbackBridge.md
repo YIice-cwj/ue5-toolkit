@@ -72,7 +72,7 @@ public:
 | `FGameFeedbackSignal` 字段 | 来源 |
 | :--- | :--- |
 | `Target` / `Instigator` / `DamageCauser` / `HitResult` | 形参与 `Parameters` 解析结果 |
-| `PrimaryChannel` | `Parameters.MatchedTagName` |
+| `PrimaryChannel` | 留空（不设置，严禁把 Cue 的 `MatchedTagName` 当作伤害主通道） |
 | `Magnitude` | `Parameters.RawMagnitude` |
 | `ImpactDirection` | `Parameters.Normal` 非零时取其值，否则取 `HitResult.ImpactNormal` |
 | `TraceDirection` | `HitResult.TraceEnd - HitResult.TraceStart` 归一化 |

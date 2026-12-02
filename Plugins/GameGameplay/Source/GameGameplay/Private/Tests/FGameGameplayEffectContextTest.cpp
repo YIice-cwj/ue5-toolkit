@@ -7,6 +7,7 @@
 
 #if WITH_AUTOMATION_TESTS
 
+#include "Engine/PackageMapClient.h"
 #include "GameplayTagsManager.h"
 #include "Misc/AutomationTest.h"
 #include "Serialization/BufferArchive.h"
@@ -175,6 +176,26 @@ bool FGameGameplayEffectContextTest::RunTest([[maybe_unused]] const FString& Par
     bool bErrorBitOk = true;
     TestFalse(TEXT("带错误态的位流反序列化必须立即返回 false"), ErrorBitTarget.NetSerialize(ErrorBitReader, nullptr, bErrorBitOk));
     TestFalse(TEXT("带错误态的位流反序列化 bOutSuccess 必须为 false"), bErrorBitOk);
+
+    UPackageMapClient* PackageMap = NewObject<UPackageMapClient>();
+    TestNotNull(TEXT("非空 UPackageMapClient 实例化成功"), PackageMap);
+    if (PackageMap != nullptr) {
+        FNetBitWriter PkgWriter(8192);
+        bool bPkgWriteOk = false;
+        TestTrue(TEXT("带非空 UPackageMap 的位流 NetSerialize 写出成功"), Source.NetSerialize(PkgWriter, PackageMap, bPkgWriteOk));
+        TestTrue(TEXT("带非空 UPackageMap 写出成功标记置位"), bPkgWriteOk);
+
+        FNetBitReader PkgReader(PackageMap, PkgWriter.GetData(), PkgWriter.GetNumBits());
+        FGameGameplayEffectContext PkgLoaded;
+        bool bPkgReadOk = false;
+        TestTrue(TEXT("带非空 UPackageMap 的位流 NetSerialize 读入成功"), PkgLoaded.NetSerialize(PkgReader, PackageMap, bPkgReadOk));
+        TestTrue(TEXT("带非空 UPackageMap 读入成功标记置位"), bPkgReadOk);
+        TestEqual(TEXT("UPackageMap 往返保持事件 ID"), PkgLoaded.GetFeedbackEventId(), Source.GetFeedbackEventId());
+        TestEqual(TEXT("UPackageMap 往返保持实际总伤害"), PkgLoaded.GetActualDamage(), Source.GetActualDamage(), 0.0f);
+        TestTrue(TEXT("UPackageMap 往返保持反馈标签"), PkgLoaded.HasFeedbackTag(CriticalTag));
+        TestEqual(TEXT("UPackageMap 往返保持通道伤害"), PkgLoaded.GetActualChannelDamage(ChannelPhysTag), Source.GetActualChannelDamage(ChannelPhysTag), 0.0f);
+        TestEqual(TEXT("UPackageMap 往返保持动态数值"), PkgLoaded.GetDynamicValue(HitStopTag), 0.12f);
+    }
 
     return true;
 }
