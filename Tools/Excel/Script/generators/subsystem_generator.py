@@ -120,7 +120,7 @@ def _subsystem_header_public_api(cfg: Any) -> List[str]:
         "    [[nodiscard]] bool IsAllDataLoaded() const;",
         "",
         "    /**",
-        "     * @brief 重新加载全部静态数据（恒走后台异步预热，在线数据零触碰；成功后版本号自增并广播）",
+        "     * @brief 重新加载全部静态数据（主线程同步解析 JSON 暂存，再走后台异步预热复合缓存与回主线程原子发布；在线数据零触碰）",
         "     * @return 暂存数据加载并进入后台预热返回 Success，失败返回含 Game::DataErrorCodes 的 Failure",
         "     *",
         "     * 实现思路：热更的数据源即磁盘 JSON，故直接走 JSON 通道，不经 .bin（避免读到落后于 JSON 的旧档）。",

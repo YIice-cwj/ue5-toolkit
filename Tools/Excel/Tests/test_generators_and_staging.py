@@ -342,6 +342,9 @@ class TestAllGenerators(unittest.TestCase):
             self.assertFalse(any(f.path.endswith("FStaticDataSnapshotStore.cpp") for f in snap_files))
             cache_h = next(f for f in snap_files if f.path.endswith("FStaticDataCache.h"))
             self.assertNotIn("void Reset();", cache_h.content)
+            self.assertIn("const FVersionedCache<FItemCompositeData>& ItemComposites() const;", cache_h.content)
+            self.assertIn("FVersionedCache<FItemCompositeData>& ItemComposites();", cache_h.content)
+            self.assertNotIn("mutable FVersionedCache<", cache_h.content)
 
             ser_files = serialization_generator.generate(ctx)
             self.assertEqual(len(ser_files), 2)

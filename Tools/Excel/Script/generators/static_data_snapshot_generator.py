@@ -106,18 +106,24 @@ def build_cache_header(cfg: Any, domain_list: list) -> str:
         lines.extend([
             "",
             "    /**",
-            f"     * @brief 获取 {domain} 域聚合缓存",
-            "     * @return 缓存引用（逻辑只读，const 快照上同样可查找）",
+            f"     * @brief 获取 {domain} 域聚合缓存（可变访问，供暂存构建阶段 Rebuild 使用）",
+            "     * @return 可变缓存引用",
             "     */",
-            f"    [[nodiscard]] FVersionedCache<F{domain}CompositeData>& {domain}Composites() const;",
+            f"    [[nodiscard]] FVersionedCache<F{domain}CompositeData>& {domain}Composites();",
+            "",
+            "    /**",
+            f"     * @brief 获取 {domain} 域聚合缓存（只读访问，const 快照仅允许查找 FindShared）",
+            "     * @return 只读缓存常引用",
+            "     */",
+            f"    [[nodiscard]] const FVersionedCache<F{domain}CompositeData>& {domain}Composites() const;",
         ])
     lines.extend([
         "",
         "private:",
     ])
     for domain in domain_list:
-        lines.extend(doxygen_brief(f"{domain} 域逻辑只读聚合缓存（mutable：const 快照上允许查找与惰性填充）"))
-        lines.append(f'    mutable FVersionedCache<F{domain}CompositeData> {domain}CompositesCache{{FName(TEXT("{domain}"))}};')
+        lines.extend(doxygen_brief(f"{domain} 域聚合缓存"))
+        lines.append(f'    FVersionedCache<F{domain}CompositeData> {domain}CompositesCache{{FName(TEXT("{domain}"))}};')
     lines.extend([
         "};",
         "",
@@ -144,10 +150,18 @@ def build_cache_source(cfg: Any, domain_list: list) -> str:
         lines.extend([
             "",
             "/**",
-            f" * @brief 获取 {domain} 域聚合缓存",
-            " * @return 缓存引用",
+            f" * @brief 获取 {domain} 域聚合缓存（可变访问）",
+            " * @return 可变缓存引用",
             " */",
-            f"FVersionedCache<F{domain}CompositeData>& FStaticDataCache::{domain}Composites() const {{",
+            f"FVersionedCache<F{domain}CompositeData>& FStaticDataCache::{domain}Composites() {{",
+            f"    return {domain}CompositesCache;",
+            "}",
+            "",
+            "/**",
+            f" * @brief 获取 {domain} 域聚合缓存（只读访问）",
+            " * @return 只读缓存常引用",
+            " */",
+            f"const FVersionedCache<F{domain}CompositeData>& FStaticDataCache::{domain}Composites() const {{",
             f"    return {domain}CompositesCache;",
             "}",
         ])
