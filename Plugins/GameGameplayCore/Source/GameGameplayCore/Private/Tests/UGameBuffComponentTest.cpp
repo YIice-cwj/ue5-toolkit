@@ -640,4 +640,101 @@ bool FGameBuffReentrancyAndUnbindTest::RunTest([[maybe_unused]] const FString& P
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FGameBuffBoundaryAndSelectiveRemovalTest,
+    "Game.GameplayCore.Buff.BoundaryAndSelectiveRemoval",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+/**
+ * @brief 验证 Buff 组件复制注册、重复绑定幂等、按标签精准移除/扣层不误伤异类 Buff、无效标签查询与永久/限时并存 Tick
+ * @param Parameters 自动化测试参数
+ * @return 测试是否通过
+ */
+bool FGameBuffBoundaryAndSelectiveRemovalTest::RunTest([[maybe_unused]] const FString& Parameters) {
+    FScopedTestHostActor Host;
+    TestTrue(TEXT("测试宿主有效"), Host.IsValidHost());
+    if (!Host.IsValidHost()) {
+        return false;
+    }
+
+    UGameStatComponent* StatComp = NewObject<UGameStatComponent>(Host.Get());
+    UGameBuffComponent* BuffComp = NewObject<UGameBuffComponent>(Host.Get());
+    StatComp->RegisterComponent();
+    BuffComp->RegisterComponent();
+
+    BuffComp->GetClass()->SetUpRuntimeReplicationData();
+    TArray<FLifetimeProperty> RepProps;
+    BuffComp->GetLifetimeReplicatedProps(RepProps);
+    TestTrue(TEXT("UGameBuffComponent 注册了网络复制属性"), RepProps.Num() >= 1);
+
+    const FGameplayTag AttackTag = UGameplayTagsManager::Get().AddNativeGameplayTag(FName(TEXT("Attribute.BuffBoundary.Attack")));
+    const FGameplayTag TagA = UGameplayTagsManager::Get().AddNativeGameplayTag(FName(TEXT("Buff.Boundary.A")));
+    const FGameplayTag TagB = UGameplayTagsManager::Get().AddNativeGameplayTag(FName(TEXT("Buff.Boundary.B")));
+    const FGameplayTag MissingTag = UGameplayTagsManager::Get().AddNativeGameplayTag(FName(TEXT("Buff.Boundary.Missing")));
+    const FGameplayTag InvalidTag;
+
+    StatComp->RegisterStat(AttackTag, 100.0f, 500.0f, 0.0f);
+    BuffComp->BindStatComponent(StatComp);
+    BuffComp->BindStatComponent(StatComp);
+
+    FGameBuffSpec SpecA;
+    SpecA.BuffTag = TagA;
+    SpecA.MaxStacks = 3;
+    SpecA.Duration = 0.0f;
+    FGameStatModifierSpec ModA;
+    ModA.StatTag = AttackTag;
+    ModA.Modifier = FGameStatModifier(10.0f);
+    SpecA.Modifiers.Add(ModA);
+
+    FGameBuffSpec SpecB;
+    SpecB.BuffTag = TagB;
+    SpecB.MaxStacks = 3;
+    SpecB.Duration = 1.0f;
+    FGameStatModifierSpec ModB;
+    ModB.StatTag = AttackTag;
+    ModB.Modifier = FGameStatModifier(20.0f);
+    SpecB.Modifiers.Add(ModB);
+
+    TestTrue(TEXT("施加永久 Buff A 第 1 层成功"), BuffComp->ApplyBuff(SpecA).IsSuccess());
+    TestTrue(TEXT("施加永久 Buff A 第 2 层成功"), BuffComp->ApplyBuff(SpecA).IsSuccess());
+    TestTrue(TEXT("施加限时 Buff B 第 1 层成功"), BuffComp->ApplyBuff(SpecB).IsSuccess());
+    TestTrue(TEXT("施加限时 Buff B 第 2 层成功"), BuffComp->ApplyBuff(SpecB).IsSuccess());
+    TestEqual(TEXT("重复绑定同 StatComponent 后修正器不重复生效"), StatComp->GetStatEffectiveCurrent(AttackTag), 160.0f);
+
+    TestEqual(TEXT("无效标签 GetBuffStacks 返回 0"), BuffComp->GetBuffStacks(InvalidTag), 0);
+    TestEqual(TEXT("无效标签 GetBuffRemainingTime 返回 0"), BuffComp->GetBuffRemainingTime(InvalidTag), 0.0f);
+    TestFalse(TEXT("无效标签 HasBuff 返回 false"), BuffComp->HasBuff(InvalidTag));
+
+    const TGameStatusResult<void> MissingStacksRes = BuffComp->RemoveBuffStacks(MissingTag, 1);
+    TestTrue(TEXT("扣减不存在 Buff 返回 Failure"), MissingStacksRes.IsFailure());
+    TestEqual(TEXT("扣减不存在 Buff 错误码为 BuffNotFound"), MissingStacksRes.GetError().ErrorCode, Game::GameplayCoreErrorCodes::BuffNotFound);
+
+    TestTrue(TEXT("精准扣减 TagA 1 层成功"), BuffComp->RemoveBuffStacks(TagA, 1).IsSuccess());
+    TestEqual(TEXT("TagA 剩余 1 层"), BuffComp->GetBuffStacks(TagA), 1);
+    TestEqual(TEXT("TagB 层数未受影响保持 2 层"), BuffComp->GetBuffStacks(TagB), 2);
+
+    BuffComp->TickComponent(0.25f, LEVELTICK_All, nullptr);
+    TestTrue(TEXT("永久 Buff A 在 Tick 后继续存在"), BuffComp->HasBuff(TagA));
+    TestNearlyEqual(TEXT("限时 Buff B 在 Tick 0.25s 后剩余 0.75s"), BuffComp->GetBuffRemainingTime(TagB), 0.75f, 0.01f);
+
+    TestTrue(TEXT("精准移除 TagA 成功"), BuffComp->RemoveBuff(TagA, true).IsSuccess());
+    TestFalse(TEXT("TagA 已移除"), BuffComp->HasBuff(TagA));
+    TestTrue(TEXT("移除 TagA 时 TagB 仍完整保留"), BuffComp->HasBuff(TagB));
+
+    Host.Get()->SetRole(ROLE_SimulatedProxy);
+    BuffComp->TickComponent(0.25f, LEVELTICK_All, nullptr);
+    TestTrue(TEXT("非权威端 Tick 倒计时未跨越归零时保留 Buff B"), BuffComp->HasBuff(TagB));
+    TestNearlyEqual(TEXT("非权威端 Tick 0.25s 后剩余 0.50s"), BuffComp->GetBuffRemainingTime(TagB), 0.50f, 0.01f);
+    Host.Get()->SetRole(ROLE_Authority);
+
+    BuffComp->BindStatComponent(nullptr);
+    TestTrue(TEXT("未绑定 StatComp 时 ClearAllBuffs 安全返回成功"), BuffComp->ClearAllBuffs().IsSuccess());
+    TestTrue(TEXT("解绑后再施加永久 Buff A 成功"), BuffComp->ApplyBuff(SpecA).IsSuccess());
+    BuffComp->OnReleaseToPool_Implementation();
+    TestFalse(TEXT("未绑定 StatComp 时 OnReleaseToPool 安全清空所有 Buff"), BuffComp->HasBuff(TagA));
+
+    return true;
+}
+
 #endif

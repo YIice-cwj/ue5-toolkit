@@ -43,8 +43,10 @@ UCLASS(ClassGroup = (Game), meta = (BlueprintSpawnableComponent))
 class GAMEGAMEPLAYCORE_API UGameVitalComponent : public UActorComponent, public IGamePoolable {
     GENERATED_BODY()
 
+#if WITH_AUTOMATION_TESTS
     friend class FGameVitalRepAliveForwardBroadcastTest;
     friend class FGameVitalCdoTagSubscriptionTest;
+#endif
 
 public:
     /**

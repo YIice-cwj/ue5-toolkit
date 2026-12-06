@@ -204,6 +204,18 @@ bool FGameBuffReplicationEmptyTickTest::RunTest([[maybe_unused]] const FString& 
     BuffComponent->SetComponentTickEnabled(true);
     BuffComponent->TickComponent(0.1f, LEVELTICK_TimeOnly, nullptr);
     TestFalse(TEXT("空容器 Tick 自愈兜底关闭"), BuffComponent->IsComponentTickEnabled());
+
+    FGameActiveBuffArray UnboundArray;
+    FGameBuffInstance& OrphanItem = UnboundArray.Items.AddDefaulted_GetRef();
+    OrphanItem.InstanceId = 99;
+    OrphanItem.Stacks = 1;
+    int32 OrphanIndices[2] = {0, 5};
+    UnboundArray.PostReplicatedAdd(TArrayView<int32>(OrphanIndices, 1), 1);
+    UnboundArray.PostReplicatedChange(TArrayView<int32>(OrphanIndices, 2), 1);
+    UnboundArray.PreReplicatedRemove(TArrayView<int32>(OrphanIndices, 1), 0);
+
+    ReplicatedArray.PostReplicatedChange(TArrayView<int32>(&OrphanIndices[1], 1), 0);
+    TestFalse(TEXT("空宿主与越界复制回调均安全忽略不修改 BuffComponent"), BuffComponent->HasBuff(UGameplayTagsManager::Get().AddNativeGameplayTag(FName(TEXT("Buff.ReplicationEmptyTick.Test")))));
     return true;
 }
 

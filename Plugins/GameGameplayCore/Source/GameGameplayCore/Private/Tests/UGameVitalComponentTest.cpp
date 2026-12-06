@@ -434,4 +434,64 @@ bool FGameVitalTagSwitchAndBoundaryTest::RunTest([[maybe_unused]] const FString&
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FGameVitalPoolAcquireAndUnboundGuardsTest,
+    "Game.GameplayCore.Vital.PoolAcquireAndUnboundGuards",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+/**
+ * @brief 验证 Vital 组件复制注册、出池自动回绑宿主 StatComp、未注册主属性与无效主标签边界保护
+ * @param Parameters 自动化测试参数
+ * @return 测试是否通过
+ */
+bool FGameVitalPoolAcquireAndUnboundGuardsTest::RunTest([[maybe_unused]] const FString& Parameters) {
+    FScopedTestHostActor Host;
+    TestTrue(TEXT("测试宿主 Actor 有效"), Host.IsValidHost());
+    if (!Host.IsValidHost()) {
+        return false;
+    }
+
+    UGameStatComponent* StatComp = NewObject<UGameStatComponent>(Host.Get());
+    UGameVitalComponent* VitalComp = NewObject<UGameVitalComponent>(Host.Get());
+    StatComp->RegisterComponent();
+    VitalComp->RegisterComponent();
+
+    VitalComp->GetClass()->SetUpRuntimeReplicationData();
+    TArray<FLifetimeProperty> RepProps;
+    VitalComp->GetLifetimeReplicatedProps(RepProps);
+    TestTrue(TEXT("UGameVitalComponent 注册了网络复制属性"), RepProps.Num() >= 1);
+
+    const FGameplayTag MissingPrimaryTag = UGameplayTagsManager::Get().AddNativeGameplayTag(FName(TEXT("Attribute.VitalBoundary.MissingPrimary")));
+    VitalComp->SetPrimaryVitalTag(MissingPrimaryTag);
+    VitalComp->BindStatComponent(StatComp);
+    TestTrue(TEXT("未注册主属性时存活初态保持安全默认 true"), VitalComp->IsVitalAlive());
+
+    VitalComp->BindStatComponent(nullptr);
+    VitalComp->SetPrimaryVitalTag(FGameplayTag());
+    VitalComp->BindStatComponent(StatComp);
+    TestTrue(TEXT("无效主属性标签订阅跳过且状态安全"), VitalComp->IsVitalAlive());
+
+    const FGameplayTag HealthTag = UGameplayTagsManager::Get().AddNativeGameplayTag(FName(TEXT("Attribute.VitalBoundary.Health")));
+    FScopedTestHostActor AutoBindHost;
+    TestTrue(TEXT("自动重绑宿主有效"), AutoBindHost.IsValidHost());
+    if (!AutoBindHost.IsValidHost()) {
+        return false;
+    }
+    UGameVitalComponent* AutoBindVital = NewObject<UGameVitalComponent>(AutoBindHost.Get());
+    AutoBindVital->RegisterComponent();
+    AutoBindVital->SetPrimaryVitalTag(HealthTag);
+
+    UGameStatComponent* AutoBindStat = NewObject<UGameStatComponent>(AutoBindHost.Get());
+    AutoBindStat->RegisterComponent();
+    AutoBindStat->RegisterStat(HealthTag, 100.0f, 100.0f, 0.0f);
+
+    AutoBindVital->OnAcquireFromPool_Implementation();
+    TestTrue(TEXT("出池激活自动重绑宿主 StatComp 且初始存活"), AutoBindVital->IsVitalAlive());
+
+    AutoBindStat->SetStatCurrent(HealthTag, 0.0f);
+    TestFalse(TEXT("出池自动重绑生效，宿主归零即刻判定死亡"), AutoBindVital->IsVitalAlive());
+    return true;
+}
+
 #endif

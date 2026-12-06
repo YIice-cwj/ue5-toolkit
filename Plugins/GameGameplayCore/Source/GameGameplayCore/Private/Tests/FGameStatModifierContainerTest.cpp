@@ -169,6 +169,27 @@ bool FGameStatModifierTest::RunTest([[maybe_unused]] const FString& Parameters) 
     TestEqual(TEXT("仅作用于上限的修正器不抬高零血当前值"), Comp->GetStatEffectiveCurrent(HealthMaxOnlyTag), 0.0f);
     TestEqual(TEXT("仅作用于上限的修正器正确提升有效上限"), Comp->GetStatEffectiveMax(HealthMaxOnlyTag), 150.0f);
 
+    FGameStatModifierContainer DirectGuardContainer;
+    TestFalse(TEXT("未命中的标签 UpdateModifier 返回 false"), DirectGuardContainer.UpdateModifier(AttackTag, FGameStatModifierHandle(), FGameStatModifier(1.0f)));
+    const FGameStatModifierHandle TempH = DirectGuardContainer.AddModifier(AttackTag, FGameStatModifier(10.0f));
+    TestTrue(TEXT("直接添加修正器成功"), TempH.IsValid());
+    TestFalse(TEXT("不存在的句柄 UpdateModifier 返回 false"), DirectGuardContainer.UpdateModifier(AttackTag, FGameStatModifierHandle(), FGameStatModifier(2.0f)));
+    TestFalse(TEXT("非法标签 RemoveModifier 返回 false"), DirectGuardContainer.RemoveModifier(FGameplayTag(), TempH));
+    TestFalse(TEXT("非法句柄 RemoveModifier 返回 false"), DirectGuardContainer.RemoveModifier(AttackTag, FGameStatModifierHandle()));
+    TestEqual(TEXT("非法标签 ClearModifiers 返回 0"), DirectGuardContainer.ClearModifiers(FGameplayTag()), 0);
+
+    const FGameStatValue ValA(50.0f, 100.0f, 0.0f);
+    const FGameStatValue ValSame(50.0f, 100.0f, 0.0f);
+    const FGameStatValue ValDiffCurrent(40.0f, 100.0f, 0.0f);
+    const FGameStatValue ValDiffMax(50.0f, 120.0f, 0.0f);
+    const FGameStatValue ValDiffMin(50.0f, 100.0f, 10.0f);
+    TestTrue(TEXT("FGameStatValue 相等值比较返回 true"), ValA == ValSame);
+    TestFalse(TEXT("Current 不等返回 false"), ValA == ValDiffCurrent);
+    TestFalse(TEXT("Max 不等返回 false"), ValA == ValDiffMax);
+    TestFalse(TEXT("Min 不等返回 false"), ValA == ValDiffMin);
+
+    const FGameStatEntry DefaultEntry;
+    TestFalse(TEXT("默认构造 FGameStatEntry 标签无效"), DefaultEntry.Tag.IsValid());
     return true;
 }
 

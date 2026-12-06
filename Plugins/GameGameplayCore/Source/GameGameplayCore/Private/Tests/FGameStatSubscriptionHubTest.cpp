@@ -345,4 +345,89 @@ bool FGameStatSubscriptionReentrancyTest::RunTest([[maybe_unused]] const FString
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FGameStatSubscriptionHubDirectGuardsTest,
+    "Game.GameplayCore.Stat.SubscriptionHubDirectGuards",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+/**
+ * @brief 验证 FGameStatSubscriptionHub 无效参数拒绝、无宿主 Lambda 重载、末位自退订清理与 Reset 清空
+ * @param Parameters 自动化测试参数
+ * @return 测试是否通过
+ */
+bool FGameStatSubscriptionHubDirectGuardsTest::RunTest([[maybe_unused]] const FString& Parameters) {
+    FGameStatSubscriptionHub Hub;
+    const FGameplayTag InvalidTag;
+    const FGameplayTag ValidTag = UGameplayTagsManager::Get().AddNativeGameplayTag(FName(TEXT("Attribute.HubGuards.Valid")));
+
+    TestFalse(
+        TEXT("无效标签 Delegate Subscribe 返回无效句柄"),
+        Hub.Subscribe(InvalidTag, FOnGameStatChangedNative::FDelegate::CreateLambda([](const FGameplayTag&, float, float, float) {})).IsValid()
+    );
+    TestFalse(
+        TEXT("未绑定委托 Subscribe 返回无效句柄"),
+        Hub.Subscribe(ValidTag, FOnGameStatChangedNative::FDelegate()).IsValid()
+    );
+    TestFalse(
+        TEXT("无效标签 Owner Subscribe 返回无效句柄"),
+        Hub.Subscribe(nullptr, InvalidTag, [](const FGameplayTag&, float, float, float) {}).IsValid()
+    );
+    TestFalse(
+        TEXT("空闭包 Owner Subscribe 返回无效句柄"),
+        Hub.Subscribe(nullptr, ValidTag, TFunction<void(const FGameplayTag&, float, float, float)>{}).IsValid()
+    );
+
+    UGameStatComponent* DeadOwner = NewObject<UGameStatComponent>();
+    DeadOwner->MarkAsGarbage();
+    TestFalse(
+        TEXT("已标记销毁的 Owner 拒绝订阅"),
+        Hub.Subscribe(DeadOwner, ValidTag, [](const FGameplayTag&, float, float, float) {}).IsValid()
+    );
+
+    int32 NullOwnerHits = 0;
+    const FDelegateHandle NullOwnerHandle = Hub.Subscribe(
+        nullptr,
+        ValidTag,
+        [&NullOwnerHits](const FGameplayTag&, float, float, float) {
+            ++NullOwnerHits;
+        }
+    );
+    TestTrue(TEXT("nullptr Owner 退化为无宿主普通 Lambda 订阅成功"), NullOwnerHandle.IsValid());
+
+    FDelegateHandle SelfHandle;
+    int32 SelfHits = 0;
+    SelfHandle = Hub.Subscribe(
+        ValidTag,
+        FOnGameStatChangedNative::FDelegate::CreateLambda(
+            [&Hub, ValidTag, &SelfHandle, &SelfHits](const FGameplayTag&, float, float, float) {
+                ++SelfHits;
+                Hub.Unsubscribe(ValidTag, SelfHandle);
+            }
+        )
+    );
+
+    Hub.Unsubscribe(InvalidTag, NullOwnerHandle);
+    Hub.Unsubscribe(ValidTag, FDelegateHandle());
+    Hub.Unsubscribe(ValidTag, NullOwnerHandle);
+    Hub.ClearTagSubscriptions(InvalidTag);
+
+    Hub.Broadcast(ValidTag, 10.0f, 5.0f, 10.0f);
+    TestEqual(TEXT("退订无宿主订阅后仅最后订阅者执行 1 次"), NullOwnerHits, 0);
+    TestEqual(TEXT("最后订阅者回调中自退订执行 1 次"), SelfHits, 1);
+
+    Hub.Broadcast(ValidTag, 5.0f, 1.0f, 10.0f);
+    TestEqual(TEXT("自退订移除空槽位后不再触发"), SelfHits, 1);
+
+    int32 ResetHits = 0;
+    (void)Hub.Subscribe(nullptr, ValidTag, [&ResetHits](const FGameplayTag&, float, float, float) {
+        ++ResetHits;
+    });
+    Hub.Reset();
+    Hub.Broadcast(ValidTag, 1.0f, 2.0f, 10.0f);
+    TestEqual(TEXT("Reset 清空后不再派发广播"), ResetHits, 0);
+
+    return true;
+}
+
 #endif

@@ -30,9 +30,11 @@ UCLASS(ClassGroup = (Game), meta = (BlueprintSpawnableComponent))
 class GAMEGAMEPLAYCORE_API UGameBuffComponent : public UActorComponent, public IGamePoolable {
     GENERATED_BODY()
 
+#if WITH_AUTOMATION_TESTS
     friend class FGameBuffReplicationCallbacksTest;
     friend class FGameBuffDefensiveBranchesTest;
     friend class FGameBuffReplicatedDiffPerfTest;
+#endif
 
 public:
     /**

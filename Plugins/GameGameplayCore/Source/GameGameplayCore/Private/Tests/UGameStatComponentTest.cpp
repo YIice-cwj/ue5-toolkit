@@ -260,11 +260,11 @@ bool FGameStatDefensiveBranchesTest::RunTest([[maybe_unused]] const FString& Par
     TestFalse(TEXT("未注册标签 ModifyStat 返回 false"), Comp->ModifyStat(MissingTag, 10.0f, Delta));
     TestFalse(TEXT("修改零增量返回 false"), Comp->ModifyStat(ValidTag, 0.0f, Delta));
 
-    Comp->SetStatCurrent(ValidTag, 100.0f);
-    TestEqual(TEXT("设置相同值后当前值保持不变"), Comp->GetStatCurrent(ValidTag), 100.0f);
+    Comp->SetStatCurrent(ValidTag, 80.0f);
+    TestEqual(TEXT("设置相同值后当前值保持不变"), Comp->GetStatCurrent(ValidTag), 80.0f);
 
-    Comp->SetStatMax(ValidTag, 100.0f, false);
-    TestEqual(TEXT("设置相同上限后上限保持不变"), Comp->GetStatMax(ValidTag), 100.0f);
+    Comp->SetStatMax(ValidTag, 120.0f, false);
+    TestEqual(TEXT("设置相同上限后上限保持不变"), Comp->GetStatMax(ValidTag), 120.0f);
 
     TestEqual(TEXT("未注册属性有效上限为 0"), Comp->GetStatEffectiveMax(MissingTag), 0.0f);
     TestEqual(TEXT("未注册属性基础上限为 0"), Comp->GetStatMax(MissingTag), 0.0f);
@@ -296,6 +296,10 @@ bool FGameStatDefensiveBranchesTest::RunTest([[maybe_unused]] const FString& Par
 
         NonAuthComp->bAllowNonAuthoritativeWrites = false;
         TestFalse(TEXT("关闭非权威写入后拒绝修改"), NonAuthComp->ModifyStat(ValidTag, 10.0f, Delta));
+        NonAuthComp->SetStatCurrent(ValidTag, 99.0f);
+        NonAuthComp->SetStatMax(ValidTag, 500.0f, false);
+        TestEqual(TEXT("非权威端 SetStatCurrent 被拦截保持 50"), NonAuthComp->GetStatCurrent(ValidTag), 50.0f);
+        TestEqual(TEXT("非权威端 SetStatMax 被拦截保持 100"), NonAuthComp->GetStatMax(ValidTag), 100.0f);
         const TGameStatusResult<void> NonAuthUnreg = NonAuthComp->UnregisterStat(ValidTag);
         TestTrue(TEXT("关闭非权威写入后拒绝注销"), NonAuthUnreg.IsFailure());
         TestEqual(TEXT("非权威注销错误码为 NotAuthority"), NonAuthUnreg.GetError().ErrorCode, Game::GameplayCoreErrorCodes::NotAuthority);
@@ -397,6 +401,99 @@ bool FGameStatFullApiCoverageTest::RunTest([[maybe_unused]] const FString& Param
     const FGameStatModifier MultMod = FGameStatModifier::MakeMultiplier(1.5f);
     TestEqual(TEXT("MakeMultiplier 构造的 Op 为 Multiply"), static_cast<uint8>(MultMod.Op), static_cast<uint8>(EGameStatModifierOp::Multiply));
     TestEqual(TEXT("MakeMultiplier 构造的值正确"), MultMod.Value, 1.5f);
+
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FGameStatBoundaryContractsTest,
+    "Game.GameplayCore.Stat.BoundaryContracts",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+/**
+ * @brief 验证属性组件复制属性注册、UpdateStatModifier 非法校验、非权威/缺失标签拦截、等比缩放上限与订阅器边界保护
+ * @param Parameters 自动化测试参数
+ * @return 测试是否通过
+ */
+bool FGameStatBoundaryContractsTest::RunTest([[maybe_unused]] const FString& Parameters) {
+    FScopedTestHostActor Host;
+    TestTrue(TEXT("权威宿主创建成功"), Host.IsValidHost());
+    if (!Host.IsValidHost()) {
+        return false;
+    }
+
+    UGameStatComponent* Comp = NewObject<UGameStatComponent>(Host.Get());
+    Comp->RegisterComponent();
+
+    Comp->GetClass()->SetUpRuntimeReplicationData();
+    TArray<FLifetimeProperty> RepProps;
+    Comp->GetLifetimeReplicatedProps(RepProps);
+    TestTrue(TEXT("UGameStatComponent 注册了网络复制属性"), RepProps.Num() >= 1);
+
+    const FGameplayTag HealthTag = UGameplayTagsManager::Get().AddNativeGameplayTag(FName(TEXT("Attribute.StatBoundary.Health")));
+    const FGameplayTag MissingTag = UGameplayTagsManager::Get().AddNativeGameplayTag(FName(TEXT("Attribute.StatBoundary.Missing")));
+    const FGameplayTag InvalidTag;
+    Comp->RegisterStat(HealthTag, 100.0f, 100.0f, 0.0f);
+
+    const TGameStatusResult<void> InvalidUpdateTag = Comp->UpdateStatModifier(
+        InvalidTag,
+        FGameStatModifierHandle(),
+        FGameStatModifier(10.0f)
+    );
+    TestTrue(TEXT("无效标签 UpdateStatModifier 返回 Failure"), InvalidUpdateTag.IsFailure());
+    TestEqual(TEXT("无效标签 UpdateStatModifier 错误码为 InvalidParameter"), InvalidUpdateTag.GetError().ErrorCode, Game::GameplayCoreErrorCodes::InvalidParameter);
+
+    const TGameStatusResult<FGameStatModifierHandle> AddedMod = Comp->AddStatModifier(HealthTag, FGameStatModifier(5.0f));
+    TestTrue(TEXT("前置添加修正器成功"), AddedMod.IsSuccess());
+    const TGameStatusResult<void> NanUpdateRes = Comp->UpdateStatModifier(
+        HealthTag,
+        AddedMod.GetValue(),
+        FGameStatModifier(std::numeric_limits<float>::quiet_NaN())
+    );
+    TestTrue(TEXT("NaN 数值 UpdateStatModifier 返回 Failure"), NanUpdateRes.IsFailure());
+    TestEqual(TEXT("NaN 数值 UpdateStatModifier 错误码为 InvalidParameter"), NanUpdateRes.GetError().ErrorCode, Game::GameplayCoreErrorCodes::InvalidParameter);
+
+    float ClampedDelta = 99.0f;
+    TestFalse(TEXT("满血时继续正向 ModifyStat 钳制后无变化返回 false"), Comp->ModifyStat(HealthTag, 10.0f, ClampedDelta));
+    TestEqual(TEXT("满血加血实际变化量为 0"), ClampedDelta, 0.0f);
+
+    int32 BroadcastCount = 0;
+    Comp->SubscribeStatChanged(
+        HealthTag,
+        FOnGameStatChangedNative::FDelegate::CreateLambda(
+            [&BroadcastCount](const FGameplayTag&, float, float, float) {
+                ++BroadcastCount;
+            }
+        )
+    );
+    TestEqual(TEXT("首次订阅回放计数为 1"), BroadcastCount, 1);
+
+    Comp->SetStatCurrent(HealthTag, 100.0f);
+    Comp->SetStatMax(HealthTag, 100.0f, false);
+    TestEqual(TEXT("写入相同当前值与相同上限不触发多余广播"), BroadcastCount, 1);
+
+    Comp->SetStatCurrent(HealthTag, 50.0f);
+    Comp->SetStatMax(HealthTag, 200.0f, true);
+    TestEqual(TEXT("按比例缩放上限后当前值等比翻倍为 100"), Comp->GetStatCurrent(HealthTag), 100.0f);
+    TestEqual(TEXT("按比例缩放上限后上限更新为 200"), Comp->GetStatMax(HealthTag), 200.0f);
+
+    Comp->SetStatCurrent(MissingTag, 10.0f);
+    Comp->SetStatMax(MissingTag, 50.0f, false);
+    TestFalse(TEXT("缺失标签 SetStatCurrent / SetStatMax 不得隐式创建属性"), Comp->HasStat(MissingTag));
+
+    TestFalse(
+        TEXT("无效标签 SubscribeStatChanged(Delegate) 返回无效句柄"),
+        Comp->SubscribeStatChanged(InvalidTag, FOnGameStatChangedNative::FDelegate::CreateLambda([](const FGameplayTag&, float, float, float) {})).IsValid()
+    );
+    TestFalse(
+        TEXT("未绑定委托 SubscribeStatChanged 返回无效句柄"),
+        Comp->SubscribeStatChanged(HealthTag, FOnGameStatChangedNative::FDelegate()).IsValid()
+    );
+    TestFalse(
+        TEXT("空闭包 SubscribeStatChanged(Owner) 返回无效句柄"),
+        Comp->SubscribeStatChanged(Host.Get(), HealthTag, TFunction<void(const FGameplayTag&, float, float, float)>{}).IsValid()
+    );
 
     return true;
 }

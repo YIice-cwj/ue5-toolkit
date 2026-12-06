@@ -35,8 +35,10 @@ class GAMEGAMEPLAYCORE_API UGameStatComponent : public UActorComponent, public I
     GENERATED_BODY()
 
     friend struct FGameBuffModifierBridge;
+#if WITH_AUTOMATION_TESTS
     friend class FGameStatReplicationTest;
     friend class FGameStatDefensiveBranchesTest;
+#endif
 
 public:
     /**
