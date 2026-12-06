@@ -92,10 +92,11 @@ UGameFeedbackBlueprintLibrary::BroadcastClearFeedback(this, DyingCharacter);
 
 | 项 | 内容 |
 | :--- | :--- |
-| 公开依赖 | `Core`、`CoreUObject`、`Engine`、`GameplayTags`、`Niagara`、`DeveloperSettings`、`GameCore` |
-| 私有依赖 | `GameLogging`、`GameMessage`、`NetCore` |
+| 公开依赖 | `Core`、`CoreUObject`、`Engine`、`GameplayTags`、`DeveloperSettings`、`GameCore` |
+| 私有依赖 | `Niagara`、`GameLogging`、`GameMessage`、`NetCore` |
 | C++ 标准 | C++20 |
 
+- **编译依赖收紧**：`GameFeedbackActions.h` 仅前向声明 `UNiagaraSystem` 软引用，C++ 模块级将 `Niagara` 收敛为 `PrivateDependencyModuleNames` 以避免向下游消费者传递粒子头文件；`.uplugin` 仍保留 `Niagara` 插件启用声明以支撑 `VFXExecutor` 运行期生成粒子。
 - **零玩法耦合**：不依赖 `GameGameplayCore` 或 `GameGameplay`；伤害契约适配器 `UGameFeedbackAdapter` 归位于 `Plugins/GameGameplay/Source/GameGameplay/Public/Bridge/UGameFeedbackAdapter.h`。
 - 分层定位 Level 2 领域调度层：向下依赖 `GameCore` / `GameMessage` / `GameLogging`，向上为游戏层与 `GameGameplay` 提供表现总线。
 - 日志统一走 `GameLogging`（`LogGameFeedback`），按 `[Module]` / `[Provider]` / `[Registry]` / `[TimeDilation]` / `[NetworkDispatcher]` / `[Runtime]` 打子域标签；热路径降至 `Verbose`，被抑制时零时钟零 CAS 短路。

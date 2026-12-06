@@ -178,6 +178,33 @@ bool FGameFeedbackNetworkDispatcherRateAndCullTest::RunTest([[maybe_unused]] con
     Bus->BroadcastMessage(TAG_Feedback_Channel_Play, VisibleMsg);
     TestEqual(TEXT("跨帧后配额重置允许再次派发"), NearDispatches, 2);
 
+    NearPC->UnPossess();
+    NearPC->SetViewTarget(NearPC);
+    Bus->BroadcastMessage(TAG_Feedback_Channel_Play, VisibleMsg);
+    TestTrue(TEXT("无 Pawn 与外部 ViewTarget 时通过 GetPlayerViewPoint 安全处理而不崩溃"), NearDispatches >= 2);
+
+    Settings->bEnableFeedback = false;
+    Bus->BroadcastMessage(TAG_Feedback_Channel_Play, VisibleMsg);
+    TestEqual(TEXT("bEnableFeedback=false 时拒绝派发"), NearDispatches, 2);
+    Settings->bEnableFeedback = true;
+
+    World->SetPlayInEditorInitialNetMode(NM_Client);
+    Bus->BroadcastMessage(TAG_Feedback_Channel_Play, VisibleMsg);
+    TestEqual(TEXT("NM_Client 模式下 Dispatcher 静默跳过"), NearDispatches, 2);
+    World->SetPlayInEditorInitialNetMode(NM_ListenServer);
+
+    {
+        GameFeedbackTestHelpers::FScopedLightweightGameWorld BareWorldGuard;
+        if (UWorld* BareWorld = BareWorldGuard.GetWorld()) {
+            AGameStateBase* BareGS = BareWorld->SpawnActor<AGameStateBase>();
+            UGameFeedbackNetworkDispatcherComponent* BareDisp = NewObject<UGameFeedbackNetworkDispatcherComponent>(BareGS);
+            BareGS->AddInstanceComponent(BareDisp);
+            BareDisp->RegisterComponent();
+            BareDisp->BeginPlay();
+            BareDisp->EndPlay(EEndPlayReason::Destroyed);
+        }
+    }
+
     return true;
 }
 

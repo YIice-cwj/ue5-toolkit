@@ -159,6 +159,35 @@ bool FGameFeedbackWorldComponentTest::RunTest([[maybe_unused]] const FString& Pa
 
     WorldComp->EndPlay(EEndPlayReason::Destroyed);
     TestNull(TEXT("EndPlay 后闪白被完全还原并注销"), TargetMeshA->GetOverlayMaterial());
+
+    {
+        WorldComp->BeginPlay();
+
+        Settings->bEnableFeedback = false;
+        Bus->BroadcastMessage(TAG_Feedback_Channel_Play, PlayMsg);
+        TestNull(TEXT("全局关闭时 WorldComponent 跳过闪白"), TargetMeshA->GetOverlayMaterial());
+        Settings->bEnableFeedback = true;
+
+        FGameFeedbackMessage NoMatchMsg;
+        NoMatchMsg.Signal.PrimaryChannel = UGameplayTagsManager::Get().AddNativeGameplayTag(FName(TEXT("Damage.Test.WorldComp.Unmatched")));
+        NoMatchMsg.Signal.Target = TargetA;
+        Settings->GlobalRegistry = NewObject<UGameFeedbackRegistry>();
+        Bus->BroadcastMessage(TAG_Feedback_Channel_Play, NoMatchMsg);
+        TestNull(TEXT("无匹配定义时 WorldComponent 跳过"), TargetMeshA->GetOverlayMaterial());
+
+        WorldComp->EndPlay(EEndPlayReason::Destroyed);
+
+        GameFeedbackTestHelpers::FScopedLightweightGameWorld BareWorldGuard;
+        if (UWorld* BareWorld = BareWorldGuard.GetWorld()) {
+            AGameStateBase* BareGS = BareWorld->SpawnActor<AGameStateBase>();
+            UGameFeedbackWorldComponent* BareWorldComp = NewObject<UGameFeedbackWorldComponent>(BareGS);
+            BareGS->AddInstanceComponent(BareWorldComp);
+            BareWorldComp->RegisterComponent();
+            BareWorldComp->BeginPlay();
+            BareWorldComp->EndPlay(EEndPlayReason::Destroyed);
+        }
+    }
+
     return true;
 }
 

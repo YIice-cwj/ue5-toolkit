@@ -19,6 +19,7 @@
 #include "Engine/LocalPlayer.h"
 #include "GameFramework/PlayerController.h"
 #include "GameplayTagsManager.h"
+#include "Haptics/HapticFeedbackEffect_Curve.h"
 #include "Message/GameplayMessageSubsystem.h"
 #include "Tests/GameFeedbackTestHelpers.h"
 
@@ -138,6 +139,58 @@ bool FGameFeedbackPlayerComponentTest::RunTest([[maybe_unused]] const FString& P
     LocalPC->Player = nullptr;
     PlayerComp->EndPlay(EEndPlayReason::Destroyed);
     TestEqual(TEXT("再次 EndPlay 后状态归零"), PlayerComp->GetTrackedShakeCount(), 0);
+
+    {
+        PlayerComp->BeginPlay();
+
+        Definition->Haptics.MinMagnitude = 0.0f;
+        UHapticFeedbackEffect_Curve* HapticCurve = NewObject<UHapticFeedbackEffect_Curve>(GetTransientPackage());
+        Definition->Haptics.AttackerHaptic = HapticCurve;
+        Settings->GlobalHapticScale = 1.0f;
+        Bus->BroadcastMessage(TAG_Feedback_Channel_Play, PlayMsg);
+        TestEqual(TEXT("有效触觉资源触发执行且 Shake 正常计数"), PlayerComp->GetTrackedShakeCount(), 1);
+        Definition->Haptics.AttackerHaptic = nullptr;
+
+        FGameFeedbackSignal BystanderSig = TestSignal;
+        BystanderSig.Instigator = nullptr;
+        BystanderSig.Target = nullptr;
+        FGameFeedbackMessage BystanderMsg;
+        BystanderMsg.Signal = BystanderSig;
+        BystanderMsg.OverrideDefinition = Definition;
+        Bus->BroadcastMessage(TAG_Feedback_Channel_Play, BystanderMsg);
+        TestEqual(TEXT("旁观者视角跳过镜头震动"), PlayerComp->GetTrackedShakeCount(), 1);
+
+        FGameFeedbackMessage UnmatchedMsg;
+        UnmatchedMsg.Signal.PrimaryChannel = UGameplayTagsManager::Get().AddNativeGameplayTag(FName(TEXT("Damage.Test.PlayerComp.Unmatched")));
+        UnmatchedMsg.Signal.Instigator = LocalPC;
+        Settings->GlobalRegistry = NewObject<UGameFeedbackRegistry>();
+        Bus->BroadcastMessage(TAG_Feedback_Channel_Play, UnmatchedMsg);
+        TestEqual(TEXT("无匹配定义时安全跳过"), PlayerComp->GetTrackedShakeCount(), 1);
+
+        Settings->bEnableFeedback = false;
+        Bus->BroadcastMessage(TAG_Feedback_Channel_Play, PlayMsg);
+        TestEqual(TEXT("全局关闭时跳过 PlayerComponent"), PlayerComp->GetTrackedShakeCount(), 1);
+        Settings->bEnableFeedback = true;
+
+        LocalPC->PlayerCameraManager = nullptr;
+        Bus->BroadcastMessage(TAG_Feedback_Channel_Play, PlayMsg);
+        TestEqual(TEXT("PlayerCameraManager 为空时安全跳过震动"), PlayerComp->GetTrackedShakeCount(), 1);
+
+        PlayerComp->EndPlay(EEndPlayReason::Destroyed);
+    }
+
+    {
+        GameFeedbackTestHelpers::FScopedLightweightGameWorld BareWorldGuard;
+        if (UWorld* BareWorld = BareWorldGuard.GetWorld()) {
+            APlayerController* BarePC = BareWorld->SpawnActor<APlayerController>();
+            UGameFeedbackPlayerComponent* BarePlayerComp = NewObject<UGameFeedbackPlayerComponent>(BarePC);
+            BarePC->AddInstanceComponent(BarePlayerComp);
+            BarePlayerComp->RegisterComponent();
+            BarePlayerComp->BeginPlay();
+            BarePlayerComp->EndPlay(EEndPlayReason::Destroyed);
+        }
+    }
+
     return true;
 }
 

@@ -13,12 +13,12 @@ public class GameFeedback : ModuleRules {
             "CoreUObject",
             "Engine",
             "GameplayTags",
-            "Niagara",
             "DeveloperSettings",
             "GameCore",
         });
 
         PrivateDependencyModuleNames.AddRange(new string[] {
+            "Niagara",
             "GameLogging",
             "GameMessage",
             "NetCore",

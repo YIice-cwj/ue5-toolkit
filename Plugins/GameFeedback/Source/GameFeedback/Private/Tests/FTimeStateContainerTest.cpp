@@ -81,6 +81,7 @@ bool FGameTimeHitStopTableTest::RunTest([[maybe_unused]] const FString& Paramete
     TestNearlyEqual(TEXT("全部清除还原 A"), ActorA->CustomTimeDilation, 1.0f, 0.0001f);
     TestNearlyEqual(TEXT("全部清除还原 B"), ActorB->CustomTimeDilation, 1.0f, 0.0001f);
     TestFalse(TEXT("全部清除后无激活记录"), Table.IsActive(ActorA));
+    Table.Clear(nullptr);
 
     AActor* ActorC = World->SpawnActor<AActor>(AActor::StaticClass(), FTransform::Identity, SpawnParams);
     if (ActorC != nullptr) {
@@ -174,6 +175,17 @@ bool FGameTimeDilationMixerTest::RunTest([[maybe_unused]] const FString& Paramet
     TestNearlyEqual(TEXT("全部清除后恢复 1.0"), Mixer.GetEffectiveDilation(), 1.0f, 0.0001f);
     TestFalse(TEXT("全部清除后 HasActive 为 false"), Mixer.HasActive());
     TestFalse(TEXT("全部清除后无激活通道"), Mixer.IsActive(ETimeDilationChannel::SystemPause));
+
+    const ETimeDilationChannel InvalidChan = static_cast<ETimeDilationChannel>(99);
+    Mixer.Request(InvalidChan, 1.0f, 0.5f, 0.1f);
+    Mixer.Clear(InvalidChan);
+    Mixer.ClearWithBlend(InvalidChan, 0.2f);
+    TestFalse(TEXT("越界通道 IsActive 安全返回 false"), Mixer.IsActive(InvalidChan));
+    TestNearlyEqual(TEXT("越界通道 GetChannelDilation 返回 1.0f"), Mixer.GetChannelDilation(InvalidChan), 1.0f, 0.0001f);
+
+    Mixer.Request(ETimeDilationChannel::SlowMo, 1.0f, 0.4f, 0.2f);
+    Mixer.ClearWithBlend(ETimeDilationChannel::SlowMo, 0.0f);
+    TestFalse(TEXT("ClearWithBlend(<=0) 直接立即清除通道"), Mixer.IsActive(ETimeDilationChannel::SlowMo));
 
     return true;
 }

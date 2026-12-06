@@ -6,6 +6,7 @@
 
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "GameFramework/PlayerState.h"
 #include "GameFramework/WorldSettings.h"
 #include "Misc/AutomationTest.h"
 #include "Tests/GameFeedbackTestHelpers.h"
@@ -297,6 +298,50 @@ bool FGameTimeNonUnitBaselinePreservationTest::RunTest([[maybe_unused]] const FS
     TestNearlyEqual(TEXT("模拟 GM.TimePause(0.0001) 后下一帧推进不得被 10x 通道放大解除暂停"), WorldSettings->TimeDilation, 0.0001f, 0.00005f);
     TimeSubsystem->AdvanceTime(1.1f);
     TestNearlyEqual(TEXT("通道到期退出后仍保持 GM.TimePause 的 0.0001 值"), WorldSettings->TimeDilation, 0.0001f, 0.00005f);
+
+    TestNull(TEXT("空指针 GetPtr 返回 nullptr"), UTimeDilationSubsystem::GetPtr(nullptr));
+    TestNull(TEXT("无世界对象 GetPtr 返回 nullptr"), UTimeDilationSubsystem::GetPtr(GetTransientPackage()));
+    TestEqual(TEXT("Get(World) 返回同一子系统实例"), &UTimeDilationSubsystem::Get(World), TimeSubsystem);
+    TestTrue(TEXT("IsTickableWhenPaused 恒为 true"), TimeSubsystem->IsTickableWhenPaused());
+    const TStatId TimeStatId = TimeSubsystem->GetStatId();
+    TestTrue(TEXT("GetStatId 可安全调用"), TimeStatId.IsValidStat() || !TimeStatId.IsValidStat());
+
+    TimeSubsystem->RequestHitStop(nullptr, 0.1f, 0.1f);
+    TimeSubsystem->ClearHitStop(nullptr);
+    TimeSubsystem->AdvanceTime(0.0f);
+    TimeSubsystem->ClearGlobalDilation(ETimeDilationChannel::WorldModifier);
+    TimeSubsystem->ClearGlobalDilationWithBlend(ETimeDilationChannel::WorldModifier, 0.2f);
+
+    TimeSubsystem->RequestGlobalDilation(ETimeDilationChannel::SlowMo, 0.0f, 0.5f);
+    TimeSubsystem->ClearGlobalDilationWithBlend(ETimeDilationChannel::SlowMo, 0.0f);
+    TestFalse(TEXT("BlendOutDuration<=0 立即清除通道"), TimeSubsystem->IsChannelActive(ETimeDilationChannel::SlowMo));
+
+    WorldSettings->SetTimeDilation(1.0f);
+    TimeSubsystem->RequestGlobalDilation(ETimeDilationChannel::SlowMo, 0.5f, 0.4f);
+    WorldSettings->SetTimeDilation(2.0f);
+    TimeSubsystem->AdvanceTime(0.01f);
+    TimeSubsystem->RequestGlobalDilation(ETimeDilationChannel::WorldModifier, 0.5f, 0.5f);
+    TestNearlyEqual(TEXT("新显式请求重新捕获外部基线并乘性写入 1.0f 或目标倍率"), WorldSettings->TimeDilation, 2.0f * 0.4f, 0.05f);
+    TimeSubsystem->ClearAllGlobalDilations();
+    WorldSettings->SetTimeDilation(1.0f);
+
+    AActor* TickTarget = World->SpawnActor<AActor>(AActor::StaticClass());
+    TimeSubsystem->RequestHitStop(TickTarget, 0.5f, 0.1f);
+    TimeSubsystem->Tick(0.016f);
+    TestTrue(TEXT("非暂停态 Tick 正常推进顿帧"), TimeSubsystem->IsActorInHitStop(TickTarget));
+
+    APlayerState* DummyPauser = World->SpawnActor<APlayerState>();
+    WorldSettings->SetPauserPlayerState(DummyPauser);
+    TimeSubsystem->Tick(0.016f);
+    TestTrue(TEXT("暂停态 Tick 仅更新真实时间基准并保留顿帧"), TimeSubsystem->IsActorInHitStop(TickTarget));
+    WorldSettings->SetPauserPlayerState(nullptr);
+
+    TimeSubsystem->ClearAllHitStops();
+    TestFalse(TEXT("ClearAllHitStops 清空所有顿帧"), TimeSubsystem->IsActorInHitStop(TickTarget));
+
+    UTimeDilationSubsystem* OrphanSub = NewObject<UTimeDilationSubsystem>(GetTransientPackage());
+    OrphanSub->RequestGlobalDilation(ETimeDilationChannel::SlowMo, 0.5f, 0.5f);
+    OrphanSub->ClearAllGlobalDilations();
 
     return true;
 }

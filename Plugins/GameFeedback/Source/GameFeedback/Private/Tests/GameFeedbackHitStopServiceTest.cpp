@@ -208,6 +208,35 @@ bool FGameFeedbackHitStopServiceTest::RunTest([[maybe_unused]] const FString& Pa
         }
     }
 
+    {
+        UGameFeedbackBlueprintLibrary::BroadcastClearFeedback(World, Enemy);
+        FGameFeedbackClearMessage NullClearMsg;
+        NullClearMsg.Target = nullptr;
+        Bus->BroadcastMessage(TAG_Feedback_Channel_Clear, NullClearMsg);
+
+        Settings->bEnableFeedback = false;
+        UGameFeedbackDefinition* DisabledDef = GameFeedbackTestHelpers::CreateDefinitionAtPath(TEXT("/Game/Feedback/HitStopService/DisabledDef.DisabledDef"));
+        DisabledDef->HitStop.bEnable = false;
+        FGameFeedbackNetworkMessage DisabledNet;
+        DisabledNet.Signal.PrimaryChannel = Channel;
+        DisabledNet.Signal.Target = Enemy;
+        DisabledNet.ResolvedDefinition = DisabledDef;
+        DisabledNet.bSuppressed = false;
+        Bus->BroadcastMessage(TAG_Feedback_Channel_Network, DisabledNet);
+        TestFalse(TEXT("bEnableFeedback=false 时拒绝顿帧"), TimeSubsystem->IsActorInHitStop(Enemy));
+
+        Settings->bEnableFeedback = true;
+        Bus->BroadcastMessage(TAG_Feedback_Channel_Network, DisabledNet);
+        TestFalse(TEXT("HitStop.bEnable=false 时跳过顿帧"), TimeSubsystem->IsActorInHitStop(Enemy));
+
+        GameFeedbackTestHelpers::FScopedLightweightGameWorld BareWorldGuard;
+        if (UWorld* BareWorld = BareWorldGuard.GetWorld()) {
+            if (UGameFeedbackHitStopService* BareService = BareWorld->GetSubsystem<UGameFeedbackHitStopService>()) {
+                BareService->OnWorldBeginPlay(*BareWorld);
+            }
+        }
+    }
+
     return true;
 }
 

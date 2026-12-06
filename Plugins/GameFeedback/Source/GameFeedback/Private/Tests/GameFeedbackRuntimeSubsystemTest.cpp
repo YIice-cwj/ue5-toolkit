@@ -22,6 +22,7 @@
 #include "Network/GameFeedbackReceiverComponent.h"
 #include "System/GameFeedbackRuntimeSubsystem.h"
 #include "Tests/GameFeedbackTestHelpers.h"
+#include "TimerManager.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FGameFeedbackRuntimeSubsystemTest,
@@ -157,6 +158,34 @@ bool FGameFeedbackRuntimeSubsystemTest::RunTest([[maybe_unused]] const FString& 
     }
 
     HostLocalPC->Player = nullptr;
+
+    {
+        GameFeedbackTestHelpers::FScopedStandaloneFeedbackWorld TimerEnv(FName(TEXT("GameFeedbackRuntimeTimerWorld")));
+        if (UWorld* TimerWorld = TimerEnv.GetWorld()) {
+            UGameFeedbackRuntimeSubsystem* TimerSub = TimerWorld->GetSubsystem<UGameFeedbackRuntimeSubsystem>();
+            if (TestNotNull(TEXT("TimerSub 有效"), TimerSub)) {
+                TimerSub->OnWorldBeginPlay(*TimerWorld);
+                ULocalPlayer* NullPCLP = NewObject<ULocalPlayer>(GEngine);
+                TimerEnv.GetGameInstance()->OnLocalPlayerAddedEvent.Broadcast(nullptr);
+                TimerEnv.GetGameInstance()->OnLocalPlayerAddedEvent.Broadcast(NullPCLP);
+
+                AGameStateBase* DelayedGS = TimerWorld->SpawnActor<AGameStateBase>();
+                TimerWorld->SetGameState(DelayedGS);
+                APlayerController* DelayedPC = TimerWorld->SpawnActor<APlayerController>();
+                TimerWorld->AddController(DelayedPC);
+                ++GFrameCounter;
+                TimerWorld->GetTimerManager().Tick(0.01f);
+                ++GFrameCounter;
+                TimerWorld->GetTimerManager().Tick(0.3f);
+                TestNotNull(
+                    TEXT("延迟装配定时器驱动后为迟到的 GameState 补齐 WorldComponent"),
+                    DelayedGS->FindComponentByClass<UGameFeedbackWorldComponent>()
+                );
+                TimerSub->Deinitialize();
+            }
+        }
+    }
+
     return true;
 }
 

@@ -24,6 +24,7 @@
 #include "Tests/GameFeedbackTestHelpers.h"
 #include "UObject/Package.h"
 #include "UObject/SavePackage.h"
+#include "UObject/UnrealType.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FGameFeedbackDefinitionIdentityTest,
@@ -90,6 +91,21 @@ bool FGameFeedbackDefinitionIdentityTest::RunTest([[maybe_unused]] const FString
     TestEqual(TEXT("CRC 冲突夹具必须有效"), CollisionIdA, CollisionIdB);
     TestEqual(TEXT("CRC 冲突项 A 必须不可解析"), CollisionRegistry->GetDefinitionId(CollisionA), 0u);
     TestEqual(TEXT("CRC 冲突项 B 必须不可解析"), CollisionRegistry->GetDefinitionId(CollisionB), 0u);
+    TestEqual(TEXT("nullptr GetDefinitionId 返回 0"), CollisionRegistry->GetDefinitionId(nullptr), 0u);
+    TestTrue(TEXT("ID 0 FindDefinitionById 返回空"), CollisionRegistry->FindDefinitionById(0u).IsNull());
+    TestTrue(TEXT("冲突 ID FindDefinitionById 返回空"), CollisionRegistry->FindDefinitionById(CollisionIdA).IsNull());
+    TestEqual(TEXT("空路径 MakeDefinitionId 返回 0"), UGameFeedbackRegistry::MakeDefinitionId(FSoftObjectPath()), 0u);
+
+    UGameFeedbackRegistry* PostLoadRegistry = NewObject<UGameFeedbackRegistry>();
+    PostLoadRegistry->DefaultFallbackDefinition = DefaultDef;
+    PostLoadRegistry->PostLoad();
+    TestNotEqual(TEXT("PostLoad 后自动构建 Definition 索引"), PostLoadRegistry->GetDefinitionId(DefaultDef), 0u);
+#if WITH_EDITOR
+    PostLoadRegistry->ExactChannelMap.Add(ChannelTag, ChannelDef);
+    FPropertyChangedEvent DummyPropEvent(nullptr);
+    PostLoadRegistry->PostEditChangeProperty(DummyPropEvent);
+    TestNotEqual(TEXT("PostEditChangeProperty 后自动重建索引纳入新通道"), PostLoadRegistry->GetDefinitionId(ChannelDef), 0u);
+#endif
 
     return true;
 }
@@ -281,12 +297,62 @@ bool FGameFeedbackDefinitionProviderLifetimeTest::RunTest([[maybe_unused]] const
     CachedWeak = RebuiltCachedDef;
     RebuiltCachedDef = nullptr;
 
+    Registry->RebuildDefinitionIndex();
+    TestEqual(
+        TEXT("Registry 索引版本号变化后 GetDefinitionId 自动重建并保持一致"),
+        Provider->GetDefinitionId(CachedWeak.Get()),
+        Registry->GetDefinitionId(CachedWeak.Get()));
+
+    MediaWeak->MarkAsGarbage();
+    CollectGarbage(RF_NoFlags);
+    TestFalse(TEXT("手动标废并 GC 后媒体弱引用失效"), MediaWeak.IsValid());
+    Provider->PreloadSoftAsset(MediaPath);
+    TArray<TSharedRef<FStreamableHandle>> ReloadedMediaHandles;
+    StreamableManager.GetActiveHandles(MediaPath, ReloadedMediaHandles);
+    if (!ReloadedMediaHandles.IsEmpty()) {
+        ReloadedMediaHandles[0]->WaitUntilComplete();
+        MediaWeak = MediaPath.ResolveObject();
+        ReloadedMediaHandles.Reset();
+    }
+
+    Provider->PreloadFeedbackBundle({
+        TSoftObjectPtr<UGameFeedbackDefinition>(
+            FSoftObjectPath(TEXT("/Game/__UnitTest_PendingDef.__UnitTest_PendingDef")))
+    });
+    Provider->PreloadSoftAsset(FSoftObjectPath(TEXT("/Game/__UnitTest_PendingMedia.__UnitTest_PendingMedia")));
+
     World->DestroyWorld(true);
     GameInstance->Shutdown();
     CollectGarbage(RF_NoFlags);
     TestFalse(TEXT("Deinitialize 必须释放同步解析缓存"), CachedWeak.IsValid());
     TestFalse(TEXT("Deinitialize 必须释放异步完成缓存"), AsyncWeak.IsValid());
     TestFalse(TEXT("Deinitialize 必须释放 PreloadSoftAsset 媒体保活缓存"), MediaWeak.IsValid());
+
+    {
+        GameFeedbackTestHelpers::FScopedFeedbackSettingsGuard NoRegGuard;
+        NoRegGuard.Get()->GlobalRegistry.Reset();
+        GameFeedbackTestHelpers::FScopedStandaloneFeedbackWorld NoRegEnv(FName(TEXT("FeedbackProviderNoRegWorld")));
+        if (UWorld* NoRegWorld = NoRegEnv.GetWorld()) {
+            UGameFeedbackDefinitionProvider* NoRegProvider = UGameFeedbackDefinitionProvider::GetPtr(NoRegWorld);
+            TestNull(TEXT("无世界对象 GetPtr 返回 nullptr"), UGameFeedbackDefinitionProvider::GetPtr(GetTransientPackage()));
+            TestNotNull(TEXT("NoRegProvider 有效"), NoRegProvider);
+            if (NoRegProvider != nullptr) {
+                TestEqual(TEXT("无 Registry 时 GetDefinitionMappingVersion 为 0"), NoRegProvider->GetDefinitionMappingVersion(), 0u);
+                TestEqual(TEXT("无 Registry 时 GetDefinitionId 为 0"), NoRegProvider->GetDefinitionId(nullptr), 0u);
+                TestNull(TEXT("无 Registry 时 ResolveById 为 nullptr"), NoRegProvider->ResolveById(1u, 1u));
+                FGameFeedbackSignal EmptySig;
+                TestNull(TEXT("无 Registry 时首次 Resolve 输出一次性 Warning 并返回 nullptr"), NoRegProvider->Resolve(EmptySig));
+                TestNull(TEXT("无 Registry 时再次 Resolve 保持静默返回 nullptr"), NoRegProvider->Resolve(EmptySig));
+                NoRegProvider->PreloadSoftAsset(FSoftObjectPath());
+                NoRegProvider->PreloadSoftAsset(FSoftObjectPath(TEXT("/Engine/EngineMeshes/SkeletalCube.SkeletalCube")));
+                if (UObject* ResidentMesh = FSoftObjectPath(TEXT("/Engine/EngineMeshes/SkeletalCube.SkeletalCube")).ResolveObject()) {
+                    TestNotNull(TEXT("常驻资产 PreloadSoftAsset 直接录入缓存"), ResidentMesh);
+                    NoRegProvider->PreloadSoftAsset(FSoftObjectPath(TEXT("/Engine/EngineMeshes/SkeletalCube.SkeletalCube")));
+                }
+            }
+        }
+    }
+
     return true;
 }
 

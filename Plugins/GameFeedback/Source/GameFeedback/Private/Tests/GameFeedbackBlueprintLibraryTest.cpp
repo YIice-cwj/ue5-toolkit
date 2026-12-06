@@ -125,6 +125,11 @@ bool FGameFeedbackBlueprintLibraryTest::RunTest([[maybe_unused]] const FString& 
     UGameFeedbackBlueprintLibrary::BroadcastClearFeedback(World, Target);
     TestEqual(TEXT("热关断期 BroadcastClearFeedback 必须始终放行以清除残留状态"), ClearCount, 2);
 
+    UGameFeedbackBlueprintLibrary::BroadcastFeedback(nullptr, Signal);
+    UGameFeedbackBlueprintLibrary::BroadcastNetworkFeedback(nullptr, Signal, ExplicitDef, false);
+    TestEqual(TEXT("空 WorldContextObject 广播不产生异常交付"), PlayCount, 2);
+    TestEqual(TEXT("空 WorldContextObject 网络广播不产生异常交付"), NetworkCount, 1);
+
     return true;
 }
 

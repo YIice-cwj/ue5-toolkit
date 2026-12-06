@@ -13,10 +13,12 @@
 #include "Bus/GameFeedbackChannels.h"
 #include "Bus/GameFeedbackMessages.h"
 #include "Component/GameFeedbackNetworkDispatcherComponent.h"
+#include "Component/GameFeedbackPlayerComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Config/GameFeedbackSettings.h"
 #include "Engine/DemoNetDriver.h"
 #include "Engine/Engine.h"
+#include "Engine/LocalPlayer.h"
 #include "Engine/NetConnection.h"
 #include "Engine/PackageMapClient.h"
 #include "Engine/SkeletalMesh.h"
@@ -371,6 +373,40 @@ bool FGameFeedbackNetworkDefinitionContractTest::RunTest([[maybe_unused]] const 
     StaleEvent.DefinitionMappingVersion = MappingVersion + 1;
     Receiver->ClientReceiveFeedback(StaleEvent);
     TestEqual(TEXT("过期映射版本不得回灌"), ReceivedCount, 1);
+
+    TestNull(TEXT("EnsureOnPlayerController(nullptr) 返回 nullptr"), UGameFeedbackReceiverComponent::EnsureOnPlayerController(nullptr));
+
+    UGameFeedbackReceiverComponent* UnattachedReceiver = NewObject<UGameFeedbackReceiverComponent>(GetTransientPackage());
+    UnattachedReceiver->ClientReceiveFeedback(ValidEvent);
+    TestEqual(TEXT("无世界挂载 Receiver 调用 ClientReceiveFeedback 安全跳过"), ReceivedCount, 1);
+
+    Settings->bEnableFeedback = false;
+    Receiver->ClientReceiveFeedback(ValidEvent);
+    TestEqual(TEXT("全局关断时 Receiver 安全跳过"), ReceivedCount, 1);
+    Settings->bEnableFeedback = true;
+
+    APlayerController* LocalClientPC = World->SpawnActor<APlayerController>();
+    ULocalPlayer* LocalClientLP = NewObject<ULocalPlayer>(GEngine);
+    LocalClientPC->SetPlayer(LocalClientLP);
+    UGameFeedbackPlayerComponent* LocalClientPlayerComp = NewObject<UGameFeedbackPlayerComponent>(LocalClientPC);
+    LocalClientPC->AddInstanceComponent(LocalClientPlayerComp);
+    LocalClientPlayerComp->RegisterComponent();
+    LocalClientPlayerComp->BeginPlay();
+    UGameFeedbackReceiverComponent* LocalClientReceiver = UGameFeedbackReceiverComponent::EnsureOnPlayerController(LocalClientPC);
+    FGameFeedbackSignal PredSig = Signal;
+    PredSig.Instigator = LocalClientPC;
+    PredSig.PredictionEventId = 888;
+    FGameFeedbackMessage LocalPredMsg;
+    LocalPredMsg.Signal = PredSig;
+    LocalPredMsg.OverrideDefinition = Definition;
+    Bus->BroadcastMessage(TAG_Feedback_Channel_Play, LocalPredMsg);
+
+    const FGameFeedbackEventNet SuppressEvent = FGameFeedbackEventNet::FromSignal(PredSig, DefinitionId, MappingVersion);
+    LocalClientReceiver->ClientReceiveFeedback(SuppressEvent);
+    TestEqual(TEXT("命中本地预测时 Receiver 产生 bSuppressed=true 的回灌报文"), ReceivedCount, 2);
+    TestTrue(TEXT("Receiver 命中本地预测后标记 bSuppressed=true"), ReceivedMessage.bSuppressed);
+    LocalClientPlayerComp->EndPlay(EEndPlayReason::Destroyed);
+    LocalClientPC->Player = nullptr;
 
     return true;
 }

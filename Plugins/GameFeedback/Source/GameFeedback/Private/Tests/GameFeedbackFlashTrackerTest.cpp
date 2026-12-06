@@ -207,6 +207,15 @@ bool FGameFeedbackFlashTrackerPruneDeadMeshesTest::RunTest([[maybe_unused]] cons
     Tracker.PruneInvalid(World);
     TestEqual(TEXT("PruneInvalid 清理剩余全部 12 条失效记录"), Tracker.GetTrackedCount(), 0);
 
+    {
+        FHitResult EmptyHit;
+        Tracker.Execute(World, nullptr, EmptyHit, Action, 10.0f);
+        AActor* ValidActor = World->SpawnActor<AActor>();
+        Tracker.Execute(World, ValidActor, EmptyHit, Action, 10.0f);
+        Tracker.ClearActor(World, nullptr);
+        TestEqual(TEXT("HitComponentOnly 命中组件为空时不产生追踪记录"), Tracker.GetTrackedCount(), 0);
+    }
+
     Tracker.Shutdown(World);
     return true;
 }
