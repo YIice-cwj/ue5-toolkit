@@ -1,0 +1,41 @@
+name: Static Quality & Python CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+
+jobs:
+  static-and-python:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Tools/Excel runtime dependencies
+        run: python3 -m pip install -r Tools/requirements.txt
+
+      - name: Verify documentation consistency
+        run: python3 .scripts/verify_docs.py
+
+      - name: Run Tools/Excel unit tests (including benchmarks)
+        run: python3 -m unittest discover -s Tools/Excel/Tests -v
+
+      - name: Collect Tools/Excel Python line coverage
+        run: python3 .scripts/run_coverage.py --mode python --output /tmp/uetoolkit-py-coverage
+
+      - name: Check UE5 C++ standards
+        run: python3 .agents/skills/acs-ue5/scripts/check_ue5_standards.py Plugins
+
+      - name: Check engineering baseline rules
+        run: python3 .agents/skills/acs-engineering-baseline/scripts/lint_rules.py Plugins
+
+      - name: Check Python AST standards
+        run: |
+          python3 .agents/skills/acs-python/scripts/check_python_ast.py Tools/Excel/Script
+          python3 .agents/skills/acs-python/scripts/check_python_ast.py .scripts/run_coverage.py

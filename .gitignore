@@ -58,6 +58,10 @@ __pycache__/
 *$py.class
 *.log
 
+# Code coverage artifacts
+*.profraw
+*.profdata
+
 # Temporary / backup files
 *.bak
 *.tmp

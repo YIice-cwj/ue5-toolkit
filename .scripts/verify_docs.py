@@ -208,9 +208,12 @@ def check_test_prefixes(report: Report) -> None:
         report.error("无法解析 TEST_PREFIXES 或 REGRESSION_PREFIXES")
         return
 
-    missing = sorted(set(ci_prefixes) - set(runner_prefixes))
-    if missing:
-        report.error(f"ci_local.sh: 前缀不在 run_automation_tests.py 回归列表中 {missing}")
+    missing_in_runner = sorted(set(ci_prefixes) - set(runner_prefixes))
+    if missing_in_runner:
+        report.error(f"ci_local.sh: 前缀不在 run_automation_tests.py 回归列表中 {missing_in_runner}")
+    missing_in_ci = sorted(set(runner_prefixes) - set(ci_prefixes))
+    if missing_in_ci:
+        report.error(f"ci_local.sh: 漏掉 run_automation_tests.py 回归前缀 {missing_in_ci}")
 
     readme = read_text("README.md")
     declared_match = re.search(r"自动化覆盖\s*(.*?)\s*前缀", readme)

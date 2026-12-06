@@ -26,7 +26,7 @@
 | GM 指令、屏幕诊断、3D 绘制、耗时秒表 | [GameDebug](Plugins/GameDebug/README.md) | Shipping 下零开销裁剪 |
 | 异步加载资产并保持常驻 | [GameAssetCore](Plugins/GameAssetCore/README.md) | 流式加载 + 协程 + GC 保活 |
 | 不依赖 GAS 的数值 / Buff / 伤害契约 | [GameGameplayCore](Plugins/GameGameplayCore/README.md) | 可直接用于原生 Pawn 或 ECS |
-| GAS 绑定、属性集、ExecCalc、Cue 桥接 | [GameGameplay](Plugins/GameGameplay/README.md) | 业务层，公开依赖 GameFeedback |
+| GAS 绑定、属性集、ExecCalc、Cue 桥接 | [GameGameplay](Plugins/GameGameplay/README.md) | 业务层；默认含表现桥接（公开依赖 GameFeedback，插件级启用 Niagara），纯逻辑无表现需求选 GameGameplayCore |
 | 打击感、顿帧、震屏、受击闪白、网络表现 | [GameFeedback](Plugins/GameFeedback/README.md) | 消息总线 + 独立能力组件 |
 | 关卡流转、加载进度、就绪屏障 | [GameFlow](Plugins/GameFlow/README.md) | 三态流转 + 协程 / 蓝图等待 |
 | Excel 配表、静态数据、分段存档、云存档 | [GameData](Plugins/GameData/README.md) | 含 GameDataCore 通用数据模块 |
@@ -184,13 +184,15 @@ wget -qO- https://raw.githubusercontent.com/yiice/UEToolkit/main/.scripts/instal
 ```bash
 python3 .scripts/verify_install.py --project /path/to/EmptyProject
 python3 .scripts/verify_package.py --project /path/to/EmptyProject
-./.scripts/ci_local.sh              # 清理进程 → 文档校验 → 编译 → 自动化测试 → 网络冒烟
+./.scripts/ci_local.sh              # 清理进程 → 文档校验 → Python 单测 → 编译 → 十三前缀测试 → 网络冒烟
 ./.scripts/ci_local.sh --skip-build # 复用已有二进制
+python3 .scripts/run_coverage.py    # Clang llvm-cov (C++ 插件) + stdlib trace (Tools/Excel) 覆盖率采集
 ```
 
-- 自动化覆盖 `Game.Core` / `Game.Data` / `Game.Debug` / `Game.Flow` / `Game.Gameplay` / `Game.GameplayCore` / `Game.Logging` / `Game.Message` / `Game.Feedback` / `Game.Net` / `Game.Pool` / `Game.Spatial` 十二个前缀；
+- 自动化覆盖 `Game.Asset` / `Game.Core` / `Game.Data` / `Game.Debug` / `Game.Feedback` / `Game.Flow` / `Game.Gameplay` / `Game.GameplayCore` / `Game.Logging` / `Game.Message` / `Game.Net` / `Game.Pool` / `Game.Spatial` 十三个前缀；
 - 网络冒烟以 `-nullrhi` 起监听服务端与客户端，服务端施加带状态标签的 Buff，客户端确认标签复制到达后写 `Saved/NetSmoke/ClientResult.txt`；
-- 全部日志与结果归档到 `.memory/baseline/<时间戳>/`。
+- 全部日志与结果归档到 `.memory/baseline/<时间戳>/`；覆盖率报告（Markdown / JSON / LCOV）输出至 `.memory/baseline/coverage_<时间戳>/`。
+- 托管 CI（`.github/workflows/ci-static.yml`）自动执行零引擎依赖门禁（文档校验、`Tools/Excel` 单测与行覆盖率、UE5/通用/Python 规范静态扫描）；完整引擎编译与 13 前缀自动化测试由本机 `.scripts/ci_local.sh` 承担。
 
 单独跑测试：
 
@@ -248,6 +250,7 @@ UEToolkit/
 │   ├── verify_install.py            # 空工程一键验收脚本
 │   ├── verify_package.py            # 打包冒烟一键验收脚本
 │   ├── run_automation_tests.py      # 自动化测试运行脚本（默认 7 个解耦用例）
+│   ├── run_coverage.py              # Clang llvm-cov (C++) 与 stdlib trace (Python) 覆盖率采集脚本
 │   ├── verify_docs.py               # 文档与源码事实一致性校验脚本
 │   └── ci_local.sh                  # 本地 CI 全链路验收脚本
 ├── DataTables/                      # 策划 Excel 源表（示例）

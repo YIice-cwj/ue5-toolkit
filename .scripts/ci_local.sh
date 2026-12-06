@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# P7.5 本地 CI：清理进程 → 文档一致性校验 → 编译编辑器 → 十二前缀自动化测试 → 网络链路冒烟 → 日志归档
+# P7.5 本地 CI：清理进程 → 文档一致性校验 → Python 工具单测 → 编译编辑器 → 十三前缀自动化测试 → 网络链路冒烟 → 日志归档
 #
 # 用法：
 #   ./.scripts/ci_local.sh               全流程
@@ -56,7 +56,7 @@ BASELINE_DIR="${ROOT_DIR}/.memory/baseline/$(date +%Y%m%d_%H%M%S)"
 SMOKE_DIR="${ROOT_DIR}/Saved/NetSmoke"
 SERVER_MAP="/Engine/Maps/Entry?listen?game=/Script/UEToolkit.NetSmokeGameMode"
 CLIENT_ADDRESS="127.0.0.1"
-TEST_PREFIXES=(Game.Core Game.Data Game.Debug Game.Flow Game.Gameplay Game.GameplayCore Game.Logging Game.Message Game.Feedback Game.Net Game.Pool Game.Spatial)
+TEST_PREFIXES=(Game.Asset Game.Core Game.Data Game.Debug Game.Feedback Game.Flow Game.Gameplay Game.GameplayCore Game.Logging Game.Message Game.Net Game.Pool Game.Spatial)
 
 SKIP_BUILD=0
 for arg in "$@"; do
@@ -116,7 +116,7 @@ build_editor() {
 run_tests() {
     log_step "运行全量 Game 自动化测试"
     "${EDITOR_CMD}" "${UPROJECT}" "-ExecCmds=Automation RunTests Game; Quit" \
-        -unattended -nullrhi -nosplash -DDC-ForceMemoryCache \
+        -unattended -nullrhi -nosplash -DDC-ForceMemoryCache -NoZenAutoLaunch -notraceserver \
         -log -stdout -FullStdOutLogOutput > "${BASELINE_DIR}/tests.log" 2>&1
 
     if ! grep -q "TEST COMPLETE. EXIT CODE: 0" "${BASELINE_DIR}/tests.log"; then
@@ -132,7 +132,7 @@ run_tests() {
     done
 
     local failed_count
-    failed_count=$(grep -c "Result={Fail}\|Result={Error}" "${BASELINE_DIR}/tests.log")
+    failed_count=$(grep -c "Result={Fail}\|Result={Error}" "${BASELINE_DIR}/tests.log" || true)
     if [[ "${failed_count}" -gt 0 ]]; then
         mark_failed "存在 ${failed_count} 个 Fail/Error 用例"
     fi
@@ -159,7 +159,7 @@ run_net_smoke() {
     local server_log="${BASELINE_DIR}/net_smoke_server.log"
     local client_log="${BASELINE_DIR}/net_smoke_client.log"
 
-    "${EDITOR_CMD}" "${UPROJECT}" "${SERVER_MAP}" -game -nullrhi -unattended -nosplash -DDC-ForceMemoryCache \
+    "${EDITOR_CMD}" "${UPROJECT}" "${SERVER_MAP}" -game -nullrhi -unattended -nosplash -DDC-ForceMemoryCache -NoZenAutoLaunch -notraceserver \
         -log -stdout -FullStdOutLogOutput > "${server_log}" 2>&1 &
     local server_pid=$!
 
@@ -169,7 +169,7 @@ run_net_smoke() {
         return
     fi
 
-    "${EDITOR_CMD}" "${UPROJECT}" "${CLIENT_ADDRESS}" -game -nullrhi -unattended -nosplash -DDC-ForceMemoryCache \
+    "${EDITOR_CMD}" "${UPROJECT}" "${CLIENT_ADDRESS}" -game -nullrhi -unattended -nosplash -DDC-ForceMemoryCache -NoZenAutoLaunch -notraceserver \
         -log -stdout -FullStdOutLogOutput > "${client_log}" 2>&1 &
     local client_pid=$!
 
@@ -220,8 +220,17 @@ verify_docs() {
     fi
 }
 
+run_python_tests() {
+    log_step "运行 Tools/Excel Python 单元测试"
+    if ! python3 -m unittest discover -s "${ROOT_DIR}/Tools/Excel/Tests" -v > "${BASELINE_DIR}/python_tests.log" 2>&1; then
+        tail -n 30 "${BASELINE_DIR}/python_tests.log"
+        mark_failed "Tools/Excel Python 单元测试失败，见 ${BASELINE_DIR}/python_tests.log"
+    fi
+}
+
 cleanup_processes
 verify_docs
+run_python_tests
 build_editor
 run_tests
 run_net_smoke
