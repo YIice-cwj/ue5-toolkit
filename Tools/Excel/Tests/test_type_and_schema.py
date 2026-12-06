@@ -301,6 +301,121 @@ class TestTableSchema(unittest.TestCase):
             with zipfile.ZipFile(bad_zip, "r") as z:
                 self.assertEqual(table_schema.resolve_zip_worksheet(z, "DT_Any"), ("", "xl/worksheets/sheet1.xml"))
 
+    def test_table_schema_remaining_scalar_xml_and_nesting_branches(self) -> None:
+        """覆盖数组空值、整数范围截断、嵌套括号文本拆解、NaN 比较与损坏/异常 XML 选表分支"""
+        self.assertFalse(table_schema.is_array_type(""))
+        self.assertEqual(table_schema.extract_inner_type(""), "FString")
+        self.assertEqual(table_schema.parse_raw_array_items("[]"), [])
+
+        with self.assertRaises(ValueError):
+            table_schema._parse_exact_int(True)
+        self.assertEqual(table_schema._parse_exact_int(42.0), 42)
+        with self.assertRaises(ValueError):
+            table_schema._parse_exact_int("   ")
+
+        self.assertIsNone(table_schema.unwrap_text_literal(None))
+        self.assertEqual(
+            table_schema.unwrap_text_literal('NSLOCTEXT("NS", fn("arg\\\\"), "final")'),
+            "final",
+        )
+        self.assertEqual(
+            table_schema.unwrap_text_literal('LOCTEXT("K", unquoted(a, b))'),
+            'LOCTEXT("K", unquoted(a, b))',
+        )
+        self.assertIsNone(table_schema._unquote_ue_string('"abc\\'))
+        self.assertEqual(table_schema._unquote_ue_string('"a\\\\"'), 'a\\')
+        self.assertEqual(table_schema.unwrap_tag_literal(["A"]), ["A"])
+
+        self.assertEqual(table_schema.convert_for_json([1, 2], "TArray<int32>", strict=True), [1, 2])
+        nested = {"FNested": "N.h"}
+        self.assertEqual(table_schema.convert_for_json("", "FNested", strict=False, nested_struct_types=nested), {})
+        with self.assertRaises(table_schema.SchemaValidationError):
+            table_schema.convert_for_json(123, "FNested", strict=True, nested_struct_types=nested)
+
+        self.assertEqual(table_schema.convert_scalar_value([], "int32", strict=False), 0)
+        with self.assertRaises(table_schema.SchemaValidationError):
+            table_schema.convert_scalar_value(True, "float", strict=True)
+        self.assertEqual(table_schema.convert_scalar_value(True, "float", strict=False), 0.0)
+        self.assertEqual(table_schema.convert_scalar_value("NaN", "double", strict=False), 0.0)
+        self.assertEqual(table_schema.convert_scalar_value("300", "uint8", strict=False), 255)
+        self.assertEqual(table_schema.convert_scalar_value("-5", "uint8", strict=False), 0)
+
+        self.assertTrue(table_schema.scalar_values_equal("", None, "FString"))
+        self.assertFalse(table_schema.scalar_values_equal("NaN", "NaN", "float"))
+        self.assertFalse(table_schema.scalar_values_equal("{bad", {"A": 1}, "FNested"))
+        self.assertTrue(table_schema.values_are_equal("", None, "FString"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            strict_bad_ss = os.path.join(tmp, "StrictBadSS.xlsx")
+            with zipfile.ZipFile(strict_bad_ss, "w") as z:
+                z.writestr("xl/sharedStrings.xml", "<broken")
+            with zipfile.ZipFile(strict_bad_ss, "r") as z:
+                with self.assertRaises(Exception):
+                    table_schema.read_zip_shared_strings(z, strict_xml=True)
+
+            edge_zip = os.path.join(tmp, "EdgeSheets.xlsx")
+            with zipfile.ZipFile(edge_zip, "w") as z:
+                z.writestr(
+                    "xl/sharedStrings.xml",
+                    '<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                    "<si><t>RowName</t></si></sst>",
+                )
+                z.writestr(
+                    "xl/workbook.xml",
+                    '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+                    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                    "<bookViews><workbookView activeTab=\"not_int\"/></bookViews>"
+                    '<sheets>'
+                    '<sheet name="Corrupt" sheetId="1" r:id="rId1"/>'
+                    '<sheet name="OneRow" sheetId="2" r:id="rId2"/>'
+                    '<sheet name="NoRTwoRows" sheetId="3" r:id="rId3"/>'
+                    '<sheet name="WideColNoR" sheetId="4" r:id="rId4"/>'
+                    "</sheets></workbook>",
+                )
+                z.writestr(
+                    "xl/_rels/workbook.xml.rels",
+                    '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                    '<Relationship Id="rId1" Target="worksheets/sheet1.xml"/>'
+                    '<Relationship Id="rId2" Target="worksheets/sheet2.xml"/>'
+                    '<Relationship Id="rId3" Target="worksheets/sheet3.xml"/>'
+                    '<Relationship Id="rId4" Target="worksheets/sheet4.xml"/></Relationships>',
+                )
+                z.writestr("xl/worksheets/sheet1.xml", "<broken")
+                z.writestr(
+                    "xl/worksheets/sheet2.xml",
+                    '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                    '<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Only1</t></is></c></row></sheetData></worksheet>',
+                )
+                z.writestr(
+                    "xl/worksheets/sheet3.xml",
+                    '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                    '<sheetData><row><c t="inlineStr"><is><t>1</t></is></c></row><row><c t="inlineStr"><is><t>2</t></is></c></row></sheetData></worksheet>',
+                )
+                z.writestr(
+                    "xl/worksheets/sheet4.xml",
+                    '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                    '<sheetData>'
+                    '<row><c t="inlineStr"><is><t>Title</t></is></c></row>'
+                    '<row><c r="J2" t="inlineStr"><is><t>TooFar</t></is></c></row>'
+                    '<row><c t="inlineStr"><is><t>FName</t></is></c></row>'
+                    "</sheetData></worksheet>",
+                )
+            with zipfile.ZipFile(edge_zip, "r") as z:
+                self.assertEqual(table_schema.resolve_zip_worksheet(z, "DT_Unmatched"), ("Corrupt", "xl/worksheets/sheet1.xml"))
+
+            empty_sheets_zip = os.path.join(tmp, "EmptySheets.xlsx")
+            with zipfile.ZipFile(empty_sheets_zip, "w") as z:
+                z.writestr(
+                    "xl/workbook.xml",
+                    '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets/></workbook>',
+                )
+                z.writestr(
+                    "xl/_rels/workbook.xml.rels",
+                    '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>',
+                )
+            with zipfile.ZipFile(empty_sheets_zip, "r") as z:
+                self.assertEqual(table_schema.resolve_zip_worksheet(z, "DT_Any"), ("", "xl/worksheets/sheet1.xml"))
+
 
 if __name__ == "__main__":
     unittest.main()

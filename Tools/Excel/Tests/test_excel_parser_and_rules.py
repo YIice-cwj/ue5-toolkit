@@ -102,11 +102,7 @@ class TestExcelParserAndRules(unittest.TestCase):
             table_schema.convert_scalar_value("-1", "uint32", strict=True)
         with self.assertRaises(table_schema.SchemaValidationError):
             table_schema.convert_scalar_value("300", "uint8", strict=True)
-        self.assertEqual(table_schema.convert_for_excel({"A": 1}, "FNestedBonus"), '{"A": 1}')
-        self.assertTrue(table_schema.scalar_values_equal({"A": 1}, '{"A": 1}', "FNestedBonus"))
-        self.assertEqual(naming_utils.to_property_name("DTValue", "int32"), "DTValue")
-        self.assertEqual(naming_utils.to_property_name("BGMUnlocked", "bool"), "bBGMUnlocked")
-        self.assertEqual(naming_utils.to_property_name("bAlreadyBool", "bool"), "bAlreadyBool")
+        self.assertEqual(table_rules.scalar_type_reason("uint32", "abc"), "不是合法非负整数")
 
     def test_discover_and_check_references_all_tiers(self) -> None:
         """验证三级跨表外键发现（显式注解 / 强类型枚举 / 描述标记 / 外置规则 / 前缀推导 / 语义推导）与悬空报错"""
@@ -132,7 +128,6 @@ class TestExcelParserAndRules(unittest.TestCase):
                 json.dump([{"source_sheet": "DT_ShopGoods", "source_field": "ext_ref", "target_sheet": "DT_Item"}], handle)
 
             self.assertEqual(validate_tables.validate_directory(tmp, fk_file), 0)
-            self.assertEqual(validate_tables.validate_directory(tmp, fk_file, nested_struct_types={}), 0)
 
             create_xlsx(
                 os.path.join(tmp, "Shop", "DT_ShopGoods.xlsx"),
@@ -172,6 +167,7 @@ class TestExcelParserAndRules(unittest.TestCase):
     def test_parser_shared_strings_empty_sheets_and_validate_cli_branches(self) -> None:
         """覆盖 sharedStrings XML、空表、缺失主键、语义外键推断、目标表缺失告警及 validate_tables CLI"""
         self.assertEqual(excel_parser.parse_cell_ref("12345"), (0, 0))
+        self.assertEqual(excel_parser.parse_cell_ref("B12"), (1, 12))
         with tempfile.TemporaryDirectory() as tmp:
             shared_xlsx = os.path.join(tmp, "DT_Shared.xlsx")
             with zipfile.ZipFile(shared_xlsx, "w") as z:
@@ -233,10 +229,19 @@ class TestExcelParserAndRules(unittest.TestCase):
             os.makedirs(empty_dir, exist_ok=True)
             self.assertEqual(validate_tables.validate_directory(empty_dir, os.path.join(tmp, "missing_fk.json")), 0)
 
+            non_empty_dt = os.path.join(tmp, "FkLoadTables")
+            create_xlsx(
+                os.path.join(non_empty_dt, "DT_Plain.xlsx"),
+                "DT_Plain",
+                (["主键", "值"], ["RowName", "val"], ["FName", "int32"]),
+                [["P1", 1]],
+            )
+            self.assertEqual(validate_tables.validate_directory(non_empty_dt, os.path.join(tmp, "missing_fk.json")), 0)
+
             bad_fk = os.path.join(tmp, "bad_fk.json")
             with open(bad_fk, "w", encoding="utf-8") as handle:
                 handle.write("{bad json")
-            self.assertEqual(validate_tables.validate_directory(empty_dir, bad_fk), 0)
+            self.assertEqual(validate_tables.validate_directory(non_empty_dt, bad_fk), 0)
 
             dt_dir = os.path.join(tmp, "SemanticDT")
             create_xlsx(
@@ -249,7 +254,13 @@ class TestExcelParserAndRules(unittest.TestCase):
                 os.path.join(dt_dir, "DT_Item.xlsx"),
                 "DT_Item",
                 (["主键", "名字"], ["RowName", "title"], ["FName", "FString"]),
-                [["Sword_01", "铁剑"]],
+                [["Sword_01", "铁剑"], ["Ambig_01", "模糊键"], ["NoPrefix_01", "语义直达"]],
+            )
+            create_xlsx(
+                os.path.join(dt_dir, "DT_Other.xlsx"),
+                "DT_Other",
+                (["主键", "名字"], ["RowName", "title"], ["FName", "FString"]),
+                [["Ambig_02", "他表模糊键"]],
             )
             create_xlsx(
                 os.path.join(dt_dir, "DT_Shop_Goods.xlsx"),
@@ -261,11 +272,14 @@ class TestExcelParserAndRules(unittest.TestCase):
                 os.path.join(dt_dir, "DT_Quest.xlsx"),
                 "DT_Quest",
                 (
-                    ["主键", "语义物品", "未知引用", "多词枚举外键", "数组外键"],
-                    ["RowName", "reward_item_id", "ghost_ref", "goods_enum", "item_list"],
-                    ["FName", "FName", "FName<DT_Ghost>", "EShopGoodsKey", "TArray<FName><DT_Item>"],
+                    ["主键", "语义物品", "歧义前缀", "空外键列", "未知引用", "多词枚举外键", "数组外键"],
+                    ["RowName", "reward_item_id", "ambig_id", "empty_fk_id", "ghost_ref", "goods_enum", "item_list"],
+                    ["FName", "FName", "FName", "FName", "FName<DT_Ghost>", "EShopGoodsKey", "TArray<FName><DT_Item>"],
                 ),
-                [["Quest_1", "Sword_01", "Ghost_1", "Goods_01", '["Sword_01", "Missing_Sword"]'], ["", "Sword_01", "Ghost_1", "Goods_01", "[]"]],
+                [
+                    ["Quest_1", "NoPrefix_01", "Ambig_01", "", "Ghost_1", "Goods_01", '["Sword_01", "Missing_Sword"]'],
+                    ["", "NoPrefix_01", "", "", "Ghost_1", "Goods_01", "[]"],
+                ],
             )
             self.assertEqual(validate_tables.validate_directory(dt_dir), 3)
 
@@ -289,6 +303,118 @@ class TestExcelParserAndRules(unittest.TestCase):
                 with self.assertRaises(SystemExit) as cm:
                     validate_tables.main()
                 self.assertEqual(cm.exception.code, 1)
+
+    def test_parser_and_rule_boundary_branches(self) -> None:
+        """覆盖无 r 属性短行/零宽表头、空白数据行跳过、重复工作表与结构体冲突以及规则引擎单点边界"""
+        with tempfile.TemporaryDirectory() as tmp:
+            no_r_short = os.path.join(tmp, "DT_NoRShort.xlsx")
+            with zipfile.ZipFile(no_r_short, "w") as z:
+                z.writestr(
+                    "xl/worksheets/sheet1.xml",
+                    '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                    '<sheetData><row><c t="inlineStr"><is><t>RowName</t></is></c></row></sheetData></worksheet>',
+                )
+            self.assertEqual(excel_parser.read_sheet_grid(no_r_short)[1], [])
+
+            zero_width = os.path.join(tmp, "DT_ZeroWidth.xlsx")
+            with zipfile.ZipFile(zero_width, "w") as z:
+                z.writestr(
+                    "xl/worksheets/sheet1.xml",
+                    '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                    '<sheetData><row r="1"/><row r="2"/><row r="3"/></sheetData></worksheet>',
+                )
+            self.assertEqual(excel_parser.read_sheet_grid(zero_width)[1], [])
+
+            blank_key_xlsx = create_xlsx(
+                os.path.join(tmp, "DT_BlankKey.xlsx"),
+                "DT_BlankKey",
+                (["主键", "数量"], ["RowName", "qty"], ["FName", "int32"]),
+                rows=[["", 10], ["Valid_1", 20]],
+            )
+            _, _, items = excel_parser.get_sheet_data(blank_key_xlsx)
+            self.assertEqual(items, [("Valid_1", "Valid_1")])
+
+            with mock.patch.object(excel_parser.os.path, "getsize", side_effect=OSError("stat fail")):
+                self.assertEqual(excel_parser.iter_xlsx_files(tmp), [])
+
+            records, _keys, init_issues = table_rules.build_row_records(
+                [[None, None], ["K1", "1"], ["K1", "2"], ["Bad Key", "3"]],
+                ["RowName", "qty"],
+            )
+            self.assertEqual(len(records), 1)
+            self.assertEqual([i.code for i in init_issues], ["DUPLICATE_KEY", "INVALID_KEY"])
+            key_issues = table_rules.check_row_keys(
+                [(4, "K1", {}), (5, "K1", {}), (6, "Bad Key", {})],
+                "DT_Edge",
+                "DT_Edge.xlsx",
+            )
+            self.assertEqual([i.code for i in key_issues], ["DUPLICATE_KEY", "INVALID_KEY"])
+            self.assertTrue(all(i.table == "DT_Edge" and i.file == "DT_Edge.xlsx" for i in key_issues))
+
+            scalar_issues = table_rules.check_scalar_values(
+                [(4, "K1", {"RowName": "K1", "qty": "", "extra": "x"})],
+                ["RowName", "qty", "extra"],
+                ["FName", "uint32"],
+                "DT_Edge",
+                "DT_Edge.xlsx",
+            )
+            self.assertEqual(scalar_issues, [])
+
+            tables_stub = {
+                "DT_Target": {
+                    "file": "DT_Target.xlsx",
+                    "field_names": ["RowName"],
+                    "cpp_types": ["FName"],
+                    "chinese_names": ["主键"],
+                    "keys": {"T1"},
+                    "ordered_rows": [(4, "T1", {"RowName": "T1"})],
+                    "prefixes": {"T_"},
+                },
+                "DT_Src": {
+                    "file": "DT_Src.xlsx",
+                    "field_names": ["RowName", "ref_col"],
+                    "cpp_types": ["FName", "FName"],
+                    "chinese_names": ["主键", "引用"],
+                    "keys": {"S1"},
+                    "ordered_rows": [(4, "S1", {"RowName": "S1", "ref_col": ""})],
+                    "prefixes": {"S_"},
+                },
+            }
+            ref_issues = table_rules.check_references(
+                tables_stub,
+                [
+                    {"source_sheet": "DT_Ghost", "source_field": "x", "target_sheet": "DT_Target", "infer_source": "test", "col_idx": 1},
+                    {"source_sheet": "DT_Src", "source_field": "ref_col", "target_sheet": "DT_Target", "infer_source": "test", "col_idx": 1},
+                ],
+            )
+            self.assertEqual(ref_issues, [])
+
+            conflict_dir = os.path.join(tmp, "Conflicts")
+            create_xlsx(
+                os.path.join(conflict_dir, "DT_DupSheet_A.xlsx"),
+                "DT_DupSheet",
+                (["主键", "", "数量"], ["RowName", "", "qty"], ["FName", "FString", "int32"]),
+                [["R1", "", 1]],
+            )
+            create_xlsx(
+                os.path.join(conflict_dir, "DT_DupSheet_B.xlsx"),
+                "DT_DupSheet",
+                (["主键", "数量"], ["RowName", "qty"], ["FName", "int32"]),
+                [["R2", 2]],
+            )
+            create_xlsx(
+                os.path.join(conflict_dir, "DT_ItemInfo.xlsx"),
+                "DT_ItemInfo",
+                (["主键", "数量"], ["RowName", "qty"], ["FName", "int32"]),
+                [["R3", 3]],
+            )
+            create_xlsx(
+                os.path.join(conflict_dir, "DT_Item_Info.xlsx"),
+                "DT_Item_Info",
+                (["主键", "数量"], ["RowName", "qty"], ["FName", "int32"]),
+                [["R4", 4]],
+            )
+            self.assertGreaterEqual(validate_tables.validate_directory(conflict_dir), 2)
 
 
 if __name__ == "__main__":

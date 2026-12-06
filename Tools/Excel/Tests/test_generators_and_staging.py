@@ -181,9 +181,15 @@ class TestFileWriterAndStaging(unittest.TestCase):
             file_writer.write_file(iface_cpp, custom_non_scaffold, "overwrite")
             self.assertFalse(file_writer.is_broken_or_empty_scaffold(iface_cpp, {"ItemMap"}))
 
-            with_log_marker = "// Automatically generated initial interface\nMY_CUSTOM_LOG();\n"
+            with_log_marker = "// Automatically generated initial interface\nMY_TRACE_MACRO();\n"
             file_writer.write_file(iface_cpp, with_log_marker, "overwrite")
-            self.assertFalse(file_writer.is_broken_or_empty_scaffold(iface_cpp, {"ItemMap"}, log_marker="MY_CUSTOM_LOG"))
+            self.assertFalse(file_writer.is_broken_or_empty_scaffold(iface_cpp, {"ItemMap"}, log_marker="MY_TRACE_MACRO"))
+
+            plain_header = os.path.join(mod_dir, "Standalone.h")
+            self.assertIsNone(file_writer._module_root_of(plain_header))
+
+            with mock.patch.object(file_writer.os, "rmdir", side_effect=OSError("busy")):
+                self.assertFalse(file_writer.remove_dir_if_empty(os.path.join(tmp, "EmptyStub")))
 
             valid_inc = '// Automatically generated initial interface\n#include "Generated/DataTables/Item/ItemRow.h"\n'
             file_writer.write_file(iface_cpp, valid_inc, "overwrite")
@@ -222,12 +228,29 @@ class TestFileWriterAndStaging(unittest.TestCase):
             self.assertEqual(staging.stage_file(iface_cpp, "IGNORED", "repair", {"ItemMap"}), ("preserved", True))
             with self.assertRaises(ValueError):
                 staging.stage_file(row_h, "X", "invalid_policy")
+            ext_existing = os.path.join(tmp, "OutsideDir", "ExistingReg.h")
+            file_writer.write_file(ext_existing, "OLD_EXT_CONTENT", "overwrite")
             ext_target = os.path.join(tmp, "OutsideDir", "OutsideReg.h")
+            ext_fail = os.path.join(tmp, "OutsideDir", "FailTrigger.h")
+            staging.stage_file(ext_existing, "NEW_EXT_OVERWRITE", "overwrite")
             staging.stage_file(ext_target, "#pragma once\n", "overwrite")
-            self.assertFalse(os.path.exists(os.path.dirname(ext_target)))
-            with mock.patch.object(file_writer.os, "replace", side_effect=OSError("disk full")):
+            staging.stage_file(ext_fail, "#pragma once\n", "overwrite")
+
+            real_replace = os.replace
+            replace_calls = {"count": 0}
+
+            def _fail_on_third_ext(src: str, dst: str) -> None:
+                """在前两次外部提交成功后注入第三次 os.replace 失败"""
+                replace_calls["count"] += 1
+                if dst == ext_fail:
+                    raise OSError("disk full on third external")
+                real_replace(src, dst)
+
+            with mock.patch.object(file_writer.os, "replace", side_effect=_fail_on_third_ext):
                 with self.assertRaises(OSError):
                     staging.commit()
+            with open(ext_existing, "r", encoding="utf-8") as handle:
+                self.assertEqual(handle.read(), "OLD_EXT_CONTENT")
             self.assertTrue(os.path.isfile(row_h))
             self.assertFalse(os.path.exists(ext_target))
 

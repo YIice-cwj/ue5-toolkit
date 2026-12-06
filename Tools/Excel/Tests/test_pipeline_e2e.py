@@ -10,6 +10,7 @@ import os
 import sys
 import tempfile
 import unittest
+import zipfile
 from typing import Any
 from unittest import mock
 
@@ -461,6 +462,8 @@ class TestMainAndPipeline(unittest.TestCase):
 
             with mock.patch.object(sys, "argv", ["main.py", "--config", proj["config"]]):
                 codegen_main.main()
+            with open(proj["reg_header"], "r", encoding="utf-8") as handle:
+                self.assertEqual(handle.read(), reg_content)
 
             with mock.patch.object(sys, "argv", ["main.py", "--config", proj["config"], "--print-config"]):
                 codegen_main.main()
@@ -471,6 +474,7 @@ class TestMainAndPipeline(unittest.TestCase):
             self.assertFalse(os.path.exists(proj["reg_header"]))
             with mock.patch.object(sys, "argv", ["main.py", "--config", proj["config"]]):
                 codegen_main.main()
+            self.assertFalse(os.path.exists(os.path.join(proj["module_dir"], "Public", "Generated")))
 
             create_xlsx(
                 os.path.join(proj["data_tables"], "Hero", "DT_BadName.xlsx"),
@@ -635,11 +639,357 @@ class TestMainAndPipeline(unittest.TestCase):
                     mock.patch.object(run_pipeline, "_dispatch_mode", return_value=True):
                 run_pipeline.main()
 
-            with mock.patch.object(sys, "argv", ["run_pipeline.py", "--config", proj["config"], "--validate"]), \
-                    mock.patch.object(run_pipeline, "_dispatch_mode", return_value=False):
-                with self.assertRaises(SystemExit) as cm_fail:
+            with mock.patch.object(run_pipeline, "_dispatch_mode", return_value=False):
+                with mock.patch.object(sys, "argv", ["run_pipeline.py", "--config", proj["config"], "--validate"]):
+                    with self.assertRaises(SystemExit) as cm_fail:
+                        run_pipeline.main()
+                    self.assertEqual(cm_fail.exception.code, 1)
+
+    def test_e2e_edge_branches_across_scripts(self) -> None:
+        """覆盖 excel_to_json、gameplay_tags_to_ini、roundtrip_check、json_to_excel、main 与 run_pipeline 剩余异常与回滚分支"""
+        self.assertEqual(gameplay_tags_to_ini._extract_tags_from_cell(None, False), set())
+        self.assertEqual(gameplay_tags_to_ini._extract_tags_from_cell("", True), set())
+        self.assertEqual(
+            json_to_excel.resolve_backup_dir({}, "/tmp/Tools/Excel/generator_config.json"),
+            os.path.normpath("/tmp/DataTables_Backup"),
+        )
+        self.assertIsNone(json_to_excel.resolve_snapshot_dir("", "NoSuchSnap"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            json_to_excel.rotate_backups(os.path.join(tmp, "NoBackup"), max_backups=0)
+            rot_dir = os.path.join(tmp, "RotateBackup")
+            os.makedirs(os.path.join(rot_dir, "20260101_000001"))
+            os.makedirs(os.path.join(rot_dir, "20260101_000002"))
+            with mock.patch.object(json_to_excel.shutil, "rmtree", side_effect=OSError("perm denied")):
+                json_to_excel.rotate_backups(rot_dir, max_backups=1)
+            self.assertEqual(json_to_excel.resolve_snapshot_dir(rot_dir, "20260101_000001"), os.path.join(rot_dir, "20260101_000001"))
+            self.assertIsNone(json_to_excel.resolve_snapshot_dir(rot_dir, "NoSuchSnap"))
+            empty_rot = os.path.join(tmp, "EmptyRot")
+            os.makedirs(empty_rot)
+            self.assertIsNone(json_to_excel.resolve_snapshot_dir(empty_rot))
+
+            file_copy_target = os.path.join(tmp, "atomic_target.txt")
+            with mock.patch.object(json_to_excel.os, "replace", side_effect=OSError("atomic fail")):
+                with self.assertRaises(OSError):
+                    json_to_excel._copy_atomic(__file__, file_copy_target)
+            self.assertEqual([f for f in os.listdir(tmp) if f.startswith("atomic_target.txt.tmp")], [])
+
+            tag_target = os.path.join(tmp, "tags.ini")
+            with mock.patch.object(gameplay_tags_to_ini.os, "replace", side_effect=OSError("tag replace fail")):
+                with self.assertRaises(OSError):
+                    gameplay_tags_to_ini._write_text_atomic(tag_target, "content")
+            self.assertEqual([f for f in os.listdir(tmp) if f.startswith("tags.ini.tmp")], [])
+
+            json_atomic_target = os.path.join(tmp, "out.json")
+            with self.assertRaises(ValueError):
+                excel_to_json._write_json_atomic(json_atomic_target, [{"v": float("nan")}])
+            self.assertEqual([f for f in os.listdir(tmp) if f.startswith("out.json.tmp")], [])
+
+            proj = create_mini_project(tmp)
+            excel_dir = proj["data_tables"]
+            json_dir = proj["json_dir"]
+            os.makedirs(json_dir, exist_ok=True)
+            with open(os.path.join(json_dir, "keep.txt"), "w", encoding="utf-8") as handle:
+                handle.write("preserve")
+            with open(os.path.join(excel_dir, "DT_EmptyZero.xlsx"), "wb") as handle:
+                handle.write(b"")
+
+            self.assertEqual(excel_to_json.convert_sheet_to_ue5_json([["仅一"]]), [])
+
+            wide_row_xlsx = create_xlsx(
+                os.path.join(excel_dir, "Cat", "DT_Wide.xlsx"),
+                "DT_Wide",
+                (["主键", "值", "空"], ["RowName", "val", ""], ["FName", "int32", "FString"]),
+                rows=[["W1", 10, "x"], ["", "", ""], ["W2", 20, "z"]],
+            )
+            wide_wb = openpyxl.load_workbook(wide_row_xlsx)
+            wide_wb["DT_Wide"].cell(row=4, column=4, value="ExtraIgnoredCol")
+            wide_wb.save(wide_row_xlsx)
+            records = excel_to_json.convert_sheet_to_ue5_json(
+                [
+                    ["主键", "值", "空"],
+                    ["RowName", "val", ""],
+                    ["FName", "int32", "FString"],
+                    ["W1", 10, "x", "Extra"],
+                    [None, None, None],
+                    ["W2", 20, "z"],
+                ]
+            )
+            self.assertEqual(len(records), 2)
+            self.assertTrue(excel_to_json.export_all(excel_dir, json_dir))
+            self.assertTrue(os.path.isfile(os.path.join(json_dir, "keep.txt")))
+            self.assertEqual(len(gameplay_tags_to_ini.collect_tags(excel_dir)), 0)
+
+            rb_dir = os.path.join(tmp, "RBDir")
+            os.makedirs(os.path.join(rb_dir, "Snap"), exist_ok=True)
+            snap = os.path.join(rb_dir, "Snap")
+            manifest_path = os.path.join(snap, json_to_excel.MANIFEST_FILENAME)
+            for bad_entries, expected_substr in (
+                (["not_dict", {"rel_path": "", "sha1": "0"}, {"rel_path": "/abs/x.xlsx", "sha1": "0"}], "非法绝对路径"),
+                ([{"rel_path": "Missing.xlsx", "sha1": "0"}], "备份文件缺失"),
+            ):
+                with open(manifest_path, "w", encoding="utf-8") as handle:
+                    json.dump({"excel_dir": excel_dir, "entries": bad_entries}, handle)
+                ok_rb, msg_rb = json_to_excel.perform_rollback(rb_dir, snapshot=snap)
+                self.assertFalse(ok_rb)
+                self.assertIn(expected_substr, msg_rb)
+
+            backed_xlsx = os.path.join(snap, "Cat", "DT_Wide.xlsx")
+            os.makedirs(os.path.dirname(backed_xlsx), exist_ok=True)
+            with open(backed_xlsx, "wb") as handle:
+                handle.write(b"DATA")
+            sha1_val = json_to_excel.file_sha1(backed_xlsx)
+            with open(manifest_path, "w", encoding="utf-8") as handle:
+                json.dump({"excel_dir": excel_dir, "entries": [{"rel_path": "Cat/DT_Wide.xlsx", "sha1": sha1_val}]}, handle)
+            with mock.patch.object(json_to_excel, "_copy_atomic", side_effect=OSError("restore failed")):
+                ok_copy_fail, msg_copy_fail = json_to_excel.perform_rollback(rb_dir, snapshot=snap)
+            self.assertFalse(ok_copy_fail)
+            self.assertIn("还原文件失败", msg_copy_fail)
+
+            opts = argparse.Namespace(
+                dry_run=False, table=None, allow_delete=False, force_formula=False,
+                fill_defaults=False, float_epsilon=1e-6, no_backup=True, strict=True,
+                protect_formulas_config=True,
+            )
+            sync_xlsx = create_xlsx(
+                os.path.join(excel_dir, "SyncCat", "DT_SyncEdge.xlsx"),
+                "DT_SyncEdge",
+                (["主键", "数", "孤列"], ["Name", "cnt", "only_excel"], ["FName", "int32", "FString"]),
+                rows=[["Keep_1", 1, "=B4"], ["Drop_1", 2, "x"]],
+            )
+            wb_trail = openpyxl.load_workbook(sync_xlsx)
+            wb_trail["DT_SyncEdge"].cell(row=7, column=1, value=None)
+            wb_trail["DT_SyncEdge"].cell(row=7, column=2, value=None)
+            wb_trail.save(sync_xlsx)
+
+            sync_json = os.path.join(json_dir, "SyncCat", "DT_SyncEdge.json")
+            os.makedirs(os.path.dirname(sync_json), exist_ok=True)
+            with open(sync_json, "w", encoding="utf-8") as handle:
+                json.dump(
+                    [
+                        "not_a_dict",
+                        {"OtherCol": 1},
+                        {"RowName": "Drop_1", "Cnt": "bad_int"},
+                        {"RowName": "Keep_1", "Cnt": 9},
+                        {"RowName": "Bad Key", "Cnt": 1},
+                        {"RowName": "Keep_1", "Cnt": 1},
+                        {"Name": "New_Insert", "Cnt": None},
+                    ],
+                    handle,
+                )
+            edge_res = json_to_excel.perform_sync_for_table(sync_xlsx, sync_json, opts, None)
+            self.assertIsNotNone(edge_res.error)
+            self.assertGreaterEqual(len(edge_res.conversion_errors), 2)
+            self.assertGreaterEqual(len(edge_res.rule_issues), 2)
+            self.assertTrue(any("only_excel" in d for d in edge_res.drift_issues))
+
+            opts_append = argparse.Namespace(
+                dry_run=False, table=None, allow_delete=False, force_formula=False,
+                fill_defaults=False, float_epsilon=1e-6, no_backup=True, strict=False,
+                protect_formulas_config=True,
+            )
+            append_res = json_to_excel.perform_sync_for_table(sync_xlsx, sync_json, opts_append, None)
+            self.assertIsNone(append_res.error)
+            self.assertTrue(append_res.has_changes)
+
+            no_col_xlsx = create_xlsx(
+                os.path.join(tmp, "DT_NoCols.xlsx"),
+                "DT_NoCols",
+                (["", ""], ["", ""], ["FString", "FString"]),
+                rows=[["", ""]],
+            )
+            with open(os.path.join(tmp, "nocls.json"), "w", encoding="utf-8") as handle:
+                json.dump([{"RowName": "K1"}], handle)
+            self.assertIn("未检测到有效字段列", json_to_excel.perform_sync_for_table(no_col_xlsx, os.path.join(tmp, "nocls.json"), opts, None).error)
+
+            many_xlsx = create_xlsx(
+                os.path.join(excel_dir, "DT_Many.xlsx"),
+                "DT_Many",
+                (["主键", "值", "公式"], ["RowName", "val", "f"], ["FName", "int32", "int32"]),
+                rows=[["M1", 1, "=B4"], ["M2", 2, 2]],
+            )
+            wb_many = openpyxl.load_workbook(many_xlsx)
+            wb_many["DT_Many"].cell(row=8, column=1, value=None)
+            wb_many.save(many_xlsx)
+            many_json = os.path.join(json_dir, "DT_Many.json")
+            with open(many_json, "w", encoding="utf-8") as handle:
+                json.dump(
+                    [{"RowName": f"N_{i:02d}", "Val": i} for i in range(18)] + [{"RowName": "M1", "Val": 1, "F": 1}],
+                    handle,
+                )
+            opts_nonstrict = argparse.Namespace(
+                dry_run=False, table=None, allow_delete=True, force_formula=False,
+                fill_defaults=False, float_epsilon=1e-6, no_backup=True, strict=False,
+                protect_formulas_config=True,
+            )
+            many_res = json_to_excel.perform_sync_for_table(many_xlsx, many_json, opts_nonstrict, None)
+            self.assertIsNone(many_res.error)
+            self.assertTrue(any("公式安全告警" in w for w in many_res.warnings))
+
+            with open(many_json, "w", encoding="utf-8") as handle:
+                json.dump(
+                    [{"RowName": f"N_{i:02d}", "Val": i + 100} for i in range(18)] + [{"RowName": "M1", "Val": 2, "F": 1}],
+                    handle,
+                )
+
+            backup_fail_session = mock.Mock()
+            backup_fail_session.backup.side_effect = OSError("backup fail")
+            self.assertIn("写前备份原文件失败", json_to_excel.perform_sync_for_table(many_xlsx, many_json, opts_nonstrict, backup_fail_session).error)
+
+            with mock.patch.object(json_to_excel.os, "replace", side_effect=OSError("save fail")):
+                save_fail_res = json_to_excel.perform_sync_for_table(many_xlsx, many_json, opts_nonstrict, None)
+                self.assertIn("保存 Excel 失败", save_fail_res.error)
+
+            with open(os.path.join(json_dir, ".dot.json"), "w", encoding="utf-8") as handle:
+                handle.write("[]")
+            with open(os.path.join(json_dir, "OrphanOnly.json"), "w", encoding="utf-8") as handle:
+                handle.write("[]")
+            root_fallback_xlsx = create_xlsx(
+                os.path.join(excel_dir, "DT_RootFallback.xlsx"),
+                "DT_RootFallback",
+                (["主键", "数"], ["RowName", "val"], ["FName", "int32"]),
+                rows=[["R1", 1]],
+            )
+            os.makedirs(os.path.join(json_dir, "SubOnly"), exist_ok=True)
+            with open(os.path.join(json_dir, "SubOnly", "DT_RootFallback.json"), "w", encoding="utf-8") as handle:
+                json.dump([{"RowName": "R1", "Val": 1}], handle)
+
+            with open(sync_json, "w", encoding="utf-8") as handle:
+                json.dump([{"RowName": "Keep_1", "Cnt": "bad_int"}, {"RowName": "Bad Key", "Cnt": 1}], handle)
+            self.assertFalse(json_to_excel.sync_all(proj["config"], argparse.Namespace(
+                table=None, dry_run=True, allow_delete=False, force_formula=False,
+                fill_defaults=False, float_epsilon=1e-6, no_backup=True, strict=True,
+            )))
+            os.remove(sync_json)
+            os.remove(sync_xlsx)
+            os.remove(many_json)
+            os.remove(many_xlsx)
+            os.remove(root_fallback_xlsx)
+            os.remove(os.path.join(json_dir, "SubOnly", "DT_RootFallback.json"))
+            self.assertTrue(json_to_excel.sync_all(proj["config"], argparse.Namespace(
+                table=None, dry_run=True, allow_delete=False, force_formula=False,
+                fill_defaults=False, float_epsilon=1e-6, no_backup=True, strict=False,
+            )))
+
+            rt_dir = os.path.join(tmp, "RTEdge")
+            create_xlsx(
+                os.path.join(rt_dir, "Sub", "DT_RT_A.xlsx"),
+                "DT_RT_A",
+                (["主键", "值"], ["RowName", "val"], ["FName", "int32"]),
+                rows=[["A1", 1]],
+            )
+            os.makedirs(os.path.join(rt_dir, "json_in"), exist_ok=True)
+            with open(os.path.join(rt_dir, "json_in", ".hidden.json"), "w", encoding="utf-8") as handle:
+                handle.write("[]")
+            with open(os.path.join(rt_dir, "json_in", "Orphan.json"), "w", encoding="utf-8") as handle:
+                handle.write("[]")
+            with mock.patch.object(
+                roundtrip_check.json_to_excel,
+                "perform_sync_for_table",
+                return_value=json_to_excel.SyncResult(
+                    has_changes=True,
+                    conversion_errors=["[A1.val] bad int"],
+                    error="sync err",
+                    rule_issues=[roundtrip_check.json_to_excel.table_rules.RuleIssue("INVALID_KEY", "error", "DT_RT_A", key="Bad")],
+                    drift_issues=["col drift"],
+                ),
+            ):
+                os.makedirs(os.path.join(rt_dir, "json_in", "Sub"), exist_ok=True)
+                with open(os.path.join(rt_dir, "json_in", "Sub", "DT_RT_A.json"), "w", encoding="utf-8") as handle:
+                    handle.write("[]")
+                cnt_a, cnt_b, cnt_c, errs = roundtrip_check.sync_excel_copy(rt_dir, os.path.join(rt_dir, "json_in"))
+                self.assertEqual((cnt_a, cnt_b, cnt_c), (1, 1, 1))
+                self.assertEqual(len(errs), 3)
+
+            with mock.patch.object(roundtrip_check.excel_to_json, "export_all", side_effect=[True, False]):
+                self.assertEqual(roundtrip_check.run_roundtrip(os.path.join(rt_dir, "Sub"), {}, no_write=True), 1)
+            with mock.patch.object(roundtrip_check.excel_to_json, "export_all", side_effect=[True, False]):
+                self.assertEqual(roundtrip_check.run_roundtrip(os.path.join(rt_dir, "Sub"), {}, no_write=False), 1)
+
+            keep_parent = os.path.join(tmp, "KeepTmp")
+            os.makedirs(keep_parent, exist_ok=True)
+            with mock.patch.object(roundtrip_check.tempfile, "mkdtemp", return_value=os.path.join(keep_parent, "kept_rt")):
+                os.makedirs(os.path.join(keep_parent, "kept_rt"), exist_ok=True)
+                self.assertEqual(roundtrip_check.run_roundtrip(os.path.join(rt_dir, "Sub"), {}, no_write=True, keep_temp=True), 0)
+                self.assertTrue(os.path.isdir(os.path.join(keep_parent, "kept_rt")))
+
+            self.assertEqual(codegen_main.load_artifacts_from_raw({"artifacts": []}), {k: True for k in codegen_main.ARTIFACT_NAMES})
+            create_xlsx(
+                os.path.join(excel_dir, "Bad-Dir", "DT_BadCat.xlsx"),
+                "DT_BadCat",
+                (["主键"], ["RowName"], ["FName"]),
+                rows=[["B1"]],
+            )
+            create_xlsx(
+                os.path.join(excel_dir, "Hero", "DT_EmptySheetName.xlsx"),
+                "DT_EmptySheetName",
+                (["仅一"], [], []),
+                rows=[],
+            )
+            create_xlsx(
+                os.path.join(excel_dir, "Hero", "DT_123BadStem.xlsx"),
+                "DT_123Bad",
+                (["主键"], ["RowName"], ["FName"]),
+                rows=[["K1"]],
+            )
+            create_xlsx(
+                os.path.join(excel_dir, "Hero", "DT_DupStem_1.xlsx"),
+                "DT_DupStem_One",
+                (["主键"], ["RowName"], ["FName"]),
+                rows=[["K1"]],
+            )
+            create_xlsx(
+                os.path.join(excel_dir, "Hero", "DT_DupStem_2.xlsx"),
+                "DT_DupStemOne",
+                (["主键"], ["RowName"], ["FName"]),
+                rows=[["K2"]],
+            )
+            with open(os.path.join(excel_dir, "Hero", "DT_EmptyNameZip.xlsx"), "wb") as handle:
+                handle.write(b"")
+            with zipfile.ZipFile(os.path.join(excel_dir, "Hero", "DT_EmptyNameZip.xlsx"), "w") as z:
+                z.writestr(
+                    "xl/worksheets/sheet1.xml",
+                    '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>',
+                )
+            parsed_bad, _, scan_failed = codegen_main._scan_xlsx_tables(excel_dir)
+            self.assertTrue(scan_failed)
+            self.assertEqual(sorted(item[0] for item in parsed_bad), ["DT_DupStem_1.xlsx", "DT_Wide.xlsx"])
+
+            for p_root, _, p_files in os.walk(excel_dir):
+                for pf in p_files:
+                    os.remove(os.path.join(p_root, pf))
+            create_xlsx(
+                os.path.join(excel_dir, "Hero", "DT_EmitTest.xlsx"),
+                "DT_EmitTest",
+                (["主键", "值"], ["RowName", "val"], ["FName", "int32"]),
+                rows=[["E1", 1]],
+            )
+            with open(proj["config"], "r", encoding="utf-8") as handle:
+                cfg_all_false = json.load(handle)
+            cfg_all_false["artifacts"] = {k: False for k in codegen_main.ARTIFACT_NAMES}
+            cfg_all_false_path = os.path.join(tmp, "all_false.json")
+            with open(cfg_all_false_path, "w", encoding="utf-8") as handle:
+                json.dump(cfg_all_false, handle)
+            with mock.patch.object(sys, "argv", ["main.py", "--config", cfg_all_false_path]):
+                codegen_main.main()
+            with mock.patch.object(codegen_main, "_emit_all_artifacts", side_effect=RuntimeError("emit boom")):
+                with mock.patch.object(sys, "argv", ["main.py", "--config", proj["config"]]):
+                    with self.assertRaises(RuntimeError):
+                        codegen_main.main()
+
+            rev_fail_ns = argparse.Namespace(
+                table="DT_EmitTest", dry_run=False, allow_delete=False, force_formula=False,
+                fill_defaults=False, float_epsilon=1e-6, no_backup=False, strict=True, snapshot=None,
+            )
+            with mock.patch.object(run_pipeline.json_to_excel, "resolve_snapshot_dir", side_effect=["/tmp/snap_0", "/tmp/snap_1"]), \
+                    mock.patch.object(run_pipeline, "run_script", side_effect=[False, True]) as mock_rs:
+                self.assertFalse(run_pipeline._run_reverse_mode(sys.executable, proj["config"], rev_fail_ns))
+                self.assertEqual(mock_rs.call_count, 2)
+
+            with mock.patch.object(sys, "argv", ["run_pipeline.py", "--validate", "--json"]):
+                with self.assertRaises(SystemExit) as cm_conflict:
                     run_pipeline.main()
-                self.assertEqual(cm_fail.exception.code, 1)
+                self.assertEqual(cm_conflict.exception.code, 1)
 
 
 if __name__ == "__main__":
