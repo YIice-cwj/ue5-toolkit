@@ -803,7 +803,7 @@ void UGameCloudSaveSubsystem::CompleteDownloadAfterDiskWrite(
         NotifyDownloadComplete(SlotName, EGameCloudSaveResult::Cancelled, FinalRsp, Callback);
         return;
     }
-    if (bSkippedStale || IsDownloadRequestSuperseded(SlotName, DownloadSequence, ObservedSlotWatermark)) {
+    if (bSkippedStale || (bAutoApplyToSubsystem && IsDownloadRequestSuperseded(SlotName, DownloadSequence, ObservedSlotWatermark))) {
         CleanupStagedFile();
         FinalRsp.bSuccess = false;
         FinalRsp.ErrorCode = CloudErrSuperseded;

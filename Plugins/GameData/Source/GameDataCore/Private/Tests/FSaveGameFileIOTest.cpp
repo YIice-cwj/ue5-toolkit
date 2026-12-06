@@ -9,9 +9,11 @@
 
 #include "Async/ParallelFor.h"
 #include "Core/DataErrorCodes.h"
+#include "HAL/FileManager.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
 #include "Tests/GameSaveTestTypes.h"
 
 #include <atomic>
@@ -172,6 +174,89 @@ bool FSaveGameFileIOTest::RunTest([[maybe_unused]] const FString& Parameters) {
         (void)FSaveGameFileIO::DeleteSaveSlot(Slot);
     });
     TestEqual(TEXT("多槽位并发读写零错误"), ConcurrentFailures.load(), 0);
+
+    const FString RecoverSlot = TEXT("UnitTest_RecoverFromTemp");
+    const FString RecoverFinalPath = FSaveGameFileIO::GetSaveSlotFilePath(RecoverSlot);
+    const FString RecoverTempPath = FSaveGameFileIO::GetSaveSlotTempFilePath(RecoverSlot);
+    ON_SCOPE_EXIT {
+        IFileManager::Get().DeleteDirectory(*RecoverFinalPath, false, true);
+        (void)FSaveGameFileIO::DeleteSaveSlot(RecoverSlot);
+    };
+    (void)FSaveGameFileIO::DeleteSaveSlot(RecoverSlot);
+    TestTrue(TEXT("写入有效临时档用于容灾恢复"), FFileHelper::SaveArrayToFile(BytesV1, *RecoverTempPath));
+    TArray<uint8> ShortBadFinal{ 1, 2, 3 };
+    TestTrue(TEXT("写入损坏正式档触发临时档抢救"), FFileHelper::SaveArrayToFile(ShortBadFinal, *RecoverFinalPath));
+    const auto RecoveredRead = FSaveGameFileIO::ReadSlotBytes(RecoverSlot);
+    TestTrue(TEXT("ReadSlotBytes 从有效 .tmp 成功抢救恢复并替换损坏 .sav"), RecoveredRead.IsSuccess() && RecoveredRead.GetValue() == BytesV1);
+
+    TestFalse(TEXT("空字节不满足最小 USaveGame 头长度"), FSaveGameFileIO::HasValidSaveGameHeader(TArray<uint8>{}, RecoverSlot));
+    const uint64 MaxMark = MAX_uint64;
+    TestFalse(TEXT("MAX_uint64 基线水位始终跳过前移检查"), FSaveGameFileIO::HasSlotSaveGenerationAdvanced(RecoverSlot, MaxMark));
+    TestFalse(TEXT("0 代次永不被标记为 superseded"), FSaveGameFileIO::IsSlotSaveGenerationSuperseded(RecoverSlot, 0ULL));
+
+    const uint64 GenOne = FSaveGameFileIO::IssueSlotSaveGeneration(RecoverSlot);
+    const uint64 GenTwo = FSaveGameFileIO::IssueSlotSaveGeneration(RecoverSlot);
+    TestTrue(TEXT("签发更新代次后旧代次被判定为 superseded"), FSaveGameFileIO::IsSlotSaveGenerationSuperseded(RecoverSlot, GenOne));
+    TestFalse(TEXT("最新签发代次尚未被超越"), FSaveGameFileIO::IsSlotSaveGenerationSuperseded(RecoverSlot, GenTwo));
+
+    TestTrue(TEXT("空存档对象调用 SerializeObject 返回 InvalidSaveObject"), FSaveGameFileIO::SerializeObject(nullptr).IsFailure());
+
+    {
+        const FString BlockTmpSlot = TEXT("UnitTest_BlockTmpWrite");
+        const FString BlockTmpPath = FSaveGameFileIO::GetSaveSlotTempFilePath(BlockTmpSlot);
+        ON_SCOPE_EXIT {
+            IFileManager::Get().DeleteDirectory(*BlockTmpPath, false, true);
+            (void)FSaveGameFileIO::DeleteSaveSlot(BlockTmpSlot);
+        };
+        (void)FSaveGameFileIO::DeleteSaveSlot(BlockTmpSlot);
+        TestTrue(TEXT("创建同名 .tmp 目录阻断临时档写盘"), IFileManager::Get().MakeDirectory(*BlockTmpPath, true));
+        TestTrue(
+            TEXT(".tmp 路径为目录时 WriteSlotBytes 返回 WriteTempFileFailed"),
+            FSaveGameFileIO::WriteSlotBytes(BlockTmpSlot, BytesV1, 0ULL).IsFailure()
+        );
+        TestTrue(
+            TEXT(".tmp 路径为目录时 WriteStagedSlotBytes 不受影响或失败可控"),
+            FSaveGameFileIO::WriteStagedSlotBytes(BlockTmpSlot, BytesV1, MAX_uint64).IsSuccess()
+        );
+    }
+
+    const uint64 IssuedBeforeStage = FSaveGameFileIO::IssueSlotSaveGeneration(RecoverSlot);
+    TestTrue(TEXT("WriteStagedSlotBytes 在推进水位后正确识别过期"),
+        FSaveGameFileIO::WriteStagedSlotBytes(RecoverSlot, BytesV2, IssuedBeforeStage - 1ULL, &bSkippedStale).IsSuccess() && bSkippedStale);
+    const uint64 FreshWatermark = FSaveGameFileIO::GetCurrentSlotSaveGeneration(RecoverSlot);
+    const auto StagedValidRes = FSaveGameFileIO::WriteStagedSlotBytes(RecoverSlot, BytesV2, FreshWatermark);
+    if (TestTrue(TEXT("新鲜水位暂存写入成功"), StagedValidRes.IsSuccess() && !StagedValidRes.GetValue().IsEmpty())) {
+        const uint64 AdvancedGen = FSaveGameFileIO::IssueSlotSaveGeneration(RecoverSlot);
+        TestTrue(TEXT("签发更新代次推进水位"), AdvancedGen > FreshWatermark);
+        bool bCommitSkipped = false;
+        TestTrue(TEXT("水位被超越后 CommitStagedSlotFile 平滑跳过并清理暂存"),
+            FSaveGameFileIO::CommitStagedSlotFile(RecoverSlot, StagedValidRes.GetValue(), FreshWatermark, &bCommitSkipped).IsSuccess());
+        TestTrue(TEXT("CommitStagedSlotFile 标记 bOutSkippedStale=true"), bCommitSkipped);
+        TestFalse(TEXT("暂存文件已被自动删除"), FPaths::FileExists(StagedValidRes.GetValue()));
+    }
+
+    AddExpectedErrorPlain(TEXT("暂存文件原子换入正式档失败"), EAutomationExpectedErrorFlags::Contains, 2);
+    TestTrue(TEXT("空 StagingPath 调用 CommitStagedSlotFile 返回 CommitTempFileFailed"),
+        FSaveGameFileIO::CommitStagedSlotFile(RecoverSlot, FString(), MAX_uint64).IsFailure());
+
+    (void)FSaveGameFileIO::DeleteSaveSlot(RecoverSlot);
+    TestTrue(TEXT("创建同名目录阻塞正式文件路径 Move 操作"), IFileManager::Get().MakeDirectory(*RecoverFinalPath, true));
+    TestTrue(TEXT("目录内放入阻塞文件使 Move 确定失败"), FFileHelper::SaveStringToFile(TEXT("block"), *(RecoverFinalPath / TEXT("blocker.txt"))));
+    AddExpectedErrorPlain(TEXT("原子换入正式档失败"), EAutomationExpectedErrorFlags::Contains, 1);
+    AddExpectedErrorPlain(TEXT("临时档恢复换入失败"), EAutomationExpectedErrorFlags::Contains, 1);
+    AddExpectedErrorPlain(TEXT("Error moving file"), EAutomationExpectedErrorFlags::Contains, 3);
+    TestTrue(TEXT("正式路径为非空目录时 WriteSlotBytes 返回 CommitTempFileFailed"),
+        FSaveGameFileIO::WriteSlotBytes(RecoverSlot, BytesV1, 0ULL).IsFailure());
+    TestTrue(TEXT("Move 失败后仍保留 .tmp 以供 ReadSlotBytes 尝试恢复"), FPaths::FileExists(RecoverTempPath));
+    TestTrue(TEXT("正式路径为非空目录时 ReadSlotBytes 恢复换入失败"),
+        FSaveGameFileIO::ReadSlotBytes(RecoverSlot).IsFailure());
+    const auto StagedToFailCommit = FSaveGameFileIO::WriteStagedSlotBytes(RecoverSlot, BytesV2, MAX_uint64);
+    if (TestTrue(TEXT("准备失败提交用的暂存文件成功"), StagedToFailCommit.IsSuccess())) {
+        TestTrue(TEXT("正式路径为非空目录时 CommitStagedSlotFile 返回 CommitTempFileFailed"),
+            FSaveGameFileIO::CommitStagedSlotFile(RecoverSlot, StagedToFailCommit.GetValue(), MAX_uint64).IsFailure());
+        TestFalse(TEXT("CommitStagedSlotFile 失败后已清理残留暂存文件"), FPaths::FileExists(StagedToFailCommit.GetValue()));
+    }
+    IFileManager::Get().DeleteDirectory(*RecoverFinalPath, false, true);
 
     return true;
 }

@@ -7,6 +7,8 @@
 
 #if WITH_AUTOMATION_TESTS
 
+#include "Async/FGameThreadTaskRunner.h"
+#include "Async/TaskGraphInterfaces.h"
 #include "Core/DataErrorCodes.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -14,8 +16,10 @@
 #include "Misc/AutomationTest.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
 #include "Save/FSaveGameFileIO.h"
 #include "Tests/GameSaveTestTypes.h"
+#include "Components/SceneComponent.h"
 
 /**
  * @brief 记录一次异步加载或保存完成结果
@@ -375,6 +379,32 @@ bool FSaveGameSubsystemGenericTest::RunTest([[maybe_unused]] const FString& Para
 
     TestFalse(TEXT("白名单外 DoesSaveSlotExist 被拒"), Subsystem->DoesSaveSlotExist(TEXT("Disallowed")));
     TestTrue(TEXT("白名单外 DeleteSaveSlot 被拒"), Subsystem->DeleteSaveSlot(TEXT("Disallowed")).IsFailure());
+
+    TestTrue(
+        TEXT("空字节校验 DeserializeAndValidateArchive 返回 CorruptedSaveFile"),
+        Subsystem->DeserializeAndValidateArchive(TestSlotName, TArray<uint8>{}).IsFailure()
+    );
+    (void)Subsystem->DeleteSaveSlot(TestSlotName);
+    TestTrue(
+        TEXT("模板 LoadObjectFromSlot 缺失槽位返回失败"),
+        Subsystem->LoadObjectFromSlot<UGameSaveArchive>(TestSlotName).IsFailure()
+    );
+
+    {
+        const FString TempBlockPath = FSaveGameFileIO::GetSaveSlotTempFilePath(TestSlotName);
+        ON_SCOPE_EXIT {
+            IFileManager::Get().DeleteDirectory(*TempBlockPath, false, true);
+            (void)Subsystem->DeleteSaveSlot(TestSlotName);
+        };
+        TestTrue(TEXT("创建同名 .tmp 目录阻断同步与异步保存"), IFileManager::Get().MakeDirectory(*TempBlockPath, true));
+        AddExpectedErrorPlain(TEXT("同步保存槽位失败"), EAutomationExpectedErrorFlags::Contains, 1);
+        TestTrue(TEXT("临时档目录阻塞时 SaveGameToSlot 返回失败"), Subsystem->SaveGameToSlot(TestSlotName).IsFailure());
+
+        AddExpectedErrorPlain(TEXT("异步保存槽位失败"), EAutomationExpectedErrorFlags::Contains, 1);
+        TestTrue(TEXT("异步保存派发成功但后台写盘失败"), Subsystem->SaveGameToSlotAsync(TestSlotName));
+        FGameThreadTaskRunner::FlushInFlightTasks();
+        FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+    }
     TestTrue(TEXT("白名单外 LoadGameFromSlot 被拒"), Subsystem->LoadGameFromSlot(TEXT("Disallowed")).IsFailure());
 
     TestTrue(TEXT("蓝图 K2_SaveObjectToSlot 成功"), Subsystem->K2_SaveObjectToSlot(TestSlotName, TestArchive));
@@ -541,6 +571,196 @@ bool FSaveGameSubsystemAsyncLatestTest::RunTest([[maybe_unused]] const FString& 
     TestTrue(TEXT("第一个异步加载派发成功"), Subsystem->LoadGameFromSlotAsync(SlotName));
     TestTrue(TEXT("第二个异步加载派发成功"), Subsystem->LoadGameFromSlotAsync(SlotName));
     ADD_LATENT_AUTOMATION_COMMAND(FWaitForAsyncLoadLatestCommand(*this, State));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FSaveGameSubsystemBoundaryAndCustomObjectTest,
+    "Game.Data.SaveSubsystemBoundaryAndCustomObjects",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+/**
+ * @brief 验证存档子系统 GetPtr 多上下文分支、自定义 USaveGame 对象读写错配及异步失败结算分支
+ * @param Parameters 自动化测试参数
+ * @return 全部断言通过返回 true
+ */
+bool FSaveGameSubsystemBoundaryAndCustomObjectTest::RunTest([[maybe_unused]] const FString& Parameters) {
+    TestNull(TEXT("GetPtr(nullptr) 返回 nullptr"), USaveGameSubsystem::GetPtr(nullptr));
+
+    USceneComponent* OrphanComp = NewObject<USceneComponent>(GetTransientPackage());
+    TestNull(TEXT("无 World 孤立对象 GetPtr 返回 nullptr"), USaveGameSubsystem::GetPtr(OrphanComp));
+
+    UGameInstance* GI = nullptr;
+    USaveGameSubsystem* SaveSub = CreateTestSubsystem(GI);
+    TestNotNull(TEXT("创建 SaveSubsystem 成功"), SaveSub);
+    if (SaveSub == nullptr) {
+        if (GI != nullptr) {
+            GI->Shutdown();
+        }
+        return false;
+    }
+
+    TestEqual(TEXT("经自身 GameInstanceSubsystem 获取 SaveSubsystem 精确匹配"), USaveGameSubsystem::GetPtr(SaveSub), SaveSub);
+    TestEqual(TEXT("经 UWorld 获取 SaveSubsystem 精确匹配"), USaveGameSubsystem::GetPtr(GI->GetWorld()), SaveSub);
+
+    const FString CustomSlot = TEXT("UnitTest_CustomObjSlot");
+    const FString StaleAsyncSaveSlot = TEXT("UnitTest_StaleAsyncSaveSlot");
+    const FString CorruptedSlot = TEXT("UnitTest_CorruptedAsyncSlot");
+    const FString TypeMismatchSlot = TEXT("UnitTest_TypeMismatchSlot");
+    SaveSub->SetAllowedSlotNames({ CustomSlot, StaleAsyncSaveSlot, CorruptedSlot, TypeMismatchSlot });
+
+    ON_SCOPE_EXIT {
+        (void)SaveSub->DeleteSaveSlot(CustomSlot);
+        (void)SaveSub->DeleteSaveSlot(StaleAsyncSaveSlot);
+        (void)SaveSub->DeleteSaveSlot(CorruptedSlot);
+        (void)SaveSub->DeleteSaveSlot(TypeMismatchSlot);
+        if (GI != nullptr) {
+            GI->Shutdown();
+        }
+    };
+
+    UGameSaveTestArchive* CustomObj = NewObject<UGameSaveTestArchive>();
+    CustomObj->Value = 777;
+    CustomObj->Label = TEXT("CustomLabel");
+    TestTrue(
+        TEXT("白名单外槽位 SaveObjectToSlot 返回 InvalidSlotName"),
+        SaveSub->SaveObjectToSlot(TEXT("DisallowedCustom"), CustomObj).IsFailure()
+    );
+    TestTrue(
+        TEXT("空对象 SaveObjectToSlot 返回 InvalidSaveObject"),
+        SaveSub->SaveObjectToSlot(CustomSlot, nullptr).IsFailure()
+    );
+    TestTrue(
+        TEXT("合法槽位 SaveObjectToSlot 成功"),
+        SaveSub->SaveObjectToSlot(CustomSlot, CustomObj).IsSuccess()
+    );
+
+    USaveGame* OutLoadedObj = nullptr;
+    TestFalse(
+        TEXT("抽象类 USaveGame 调用 K2_LoadObjectFromSlot 被拒"),
+        SaveSub->K2_LoadObjectFromSlot(CustomSlot, USaveGame::StaticClass(), OutLoadedObj)
+    );
+    TestNull(TEXT("失败后 OutSaveGame 置空"), OutLoadedObj);
+    TestFalse(
+        TEXT("白名单外槽位 K2_LoadObjectFromSlot 被拒"),
+        SaveSub->K2_LoadObjectFromSlot(TEXT("DisallowedCustom"), UGameSaveTestArchive::StaticClass(), OutLoadedObj)
+    );
+    TestTrue(
+        TEXT("不存在槽位 LoadObjectFromSlot 返回 SaveSlotNotFound"),
+        SaveSub->LoadObjectFromSlot(TypeMismatchSlot, UGameSaveTestArchive::StaticClass()).IsFailure()
+    );
+    TestTrue(
+        TEXT("正确类型 K2_LoadObjectFromSlot 成功"),
+        SaveSub->K2_LoadObjectFromSlot(CustomSlot, UGameSaveTestArchive::StaticClass(), OutLoadedObj)
+    );
+    if (TestNotNull(TEXT("OutLoadedObj 非空"), OutLoadedObj)) {
+        const UGameSaveTestArchive* CastObj = Cast<UGameSaveTestArchive>(OutLoadedObj);
+        TestTrue(TEXT("加载自定义存档字段完整还原"), CastObj != nullptr && CastObj->Value == 777 && CastObj->Label == TEXT("CustomLabel"));
+    }
+
+    AddExpectedErrorPlain(TEXT("存档对象类型不匹配"), EAutomationExpectedErrorFlags::Contains, 2);
+    const auto ObjectTypeMismatchRes = SaveSub->LoadObjectFromSlot(CustomSlot, UGameSaveArchive::StaticClass());
+    if (TestTrue(TEXT("LoadObjectFromSlot 类型不匹配返回 SaveTypeMismatch"), ObjectTypeMismatchRes.IsFailure())) {
+        TestEqual(TEXT("LoadObjectFromSlot 类型不匹配错误码精确"), ObjectTypeMismatchRes.GetError().ErrorCode, Game::DataErrorCodes::SaveTypeMismatch);
+    }
+
+    const auto ArchiveTypeMismatchRes = SaveSub->LoadGameFromSlot(CustomSlot);
+    if (TestTrue(TEXT("LoadGameFromSlot 加载非 UGameSaveArchive 返回 SaveTypeMismatch"), ArchiveTypeMismatchRes.IsFailure())) {
+        TestEqual(TEXT("LoadGameFromSlot 类型不匹配错误码精确"), ArchiveTypeMismatchRes.GetError().ErrorCode, Game::DataErrorCodes::SaveTypeMismatch);
+    }
+
+    TArray<uint8> CorruptedBodyBytes;
+    const auto ValidObjSerialized = FSaveGameFileIO::SerializeObject(CustomObj);
+    if (TestTrue(TEXT("获取合法序列化样本字节用于构造无效类名"), ValidObjSerialized.IsSuccess())) {
+        CorruptedBodyBytes = ValidObjSerialized.GetValue();
+        const ANSICHAR* Needle = "GameSaveTestArchive";
+        const ANSICHAR* Replacement = "MissingSaveObjClass";
+        const int32 NeedleLen = 19;
+        for (int32 ByteIdx = 0; ByteIdx + NeedleLen <= CorruptedBodyBytes.Num(); ++ByteIdx) {
+            if (FMemory::Memcmp(CorruptedBodyBytes.GetData() + ByteIdx, Needle, NeedleLen) == 0) {
+                FMemory::Memcpy(CorruptedBodyBytes.GetData() + ByteIdx, Replacement, NeedleLen);
+            }
+        }
+    }
+    TestTrue(
+        TEXT("写入带有效头但类解析失败字节至槽位"),
+        FSaveGameFileIO::WriteSlotBytes(CorruptedSlot, CorruptedBodyBytes, 0ULL).IsSuccess()
+    );
+    AddExpectedErrorPlain(TEXT("存档反序列化失败"), EAutomationExpectedErrorFlags::Contains, 3);
+    const auto CorruptObjRes = SaveSub->LoadObjectFromSlot(CorruptedSlot, UGameSaveTestArchive::StaticClass());
+    if (TestTrue(TEXT("LoadObjectFromSlot 损坏正文返回 SaveDeserializeFailed"), CorruptObjRes.IsFailure())) {
+        TestEqual(TEXT("损坏正文错误码精确"), CorruptObjRes.GetError().ErrorCode, Game::DataErrorCodes::SaveDeserializeFailed);
+    }
+    const auto CorruptArchiveRes = SaveSub->LoadGameFromSlot(CorruptedSlot);
+    if (TestTrue(TEXT("LoadGameFromSlot 损坏正文返回 SaveDeserializeFailed"), CorruptArchiveRes.IsFailure())) {
+        TestEqual(TEXT("损坏归档错误码精确"), CorruptArchiveRes.GetError().ErrorCode, Game::DataErrorCodes::SaveDeserializeFailed);
+    }
+
+    UGameSaveTestEventListener* Listener = NewObject<UGameSaveTestEventListener>(GI);
+    SaveSub->OnSaveComplete.AddDynamic(Listener, &UGameSaveTestEventListener::RecordLoadComplete);
+    SaveSub->OnLoadComplete.AddDynamic(Listener, &UGameSaveTestEventListener::RecordLoadComplete);
+
+    FSaveSegmentState SegState;
+    SegState.Score = 99;
+    TestTrue(TEXT("注册段以验证保存失败与异步加载失败路径"), RegisterTestSegment(SaveSub, SegState, 1));
+
+    TestTrue(TEXT("触发同槽位异步保存 1"), SaveSub->SaveGameToSlotAsync(StaleAsyncSaveSlot));
+    TestTrue(TEXT("紧接触发同步保存超越旧异步保存代次"), SaveSub->SaveGameToSlot(StaleAsyncSaveSlot).IsSuccess());
+    FGameThreadTaskRunner::FlushInFlightTasks();
+    FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+
+    AddExpectedErrorPlain(TEXT("异步装载槽位读盘失败"), EAutomationExpectedErrorFlags::Contains, 1);
+    TestTrue(TEXT("触发缺槽异步装载"), SaveSub->LoadGameFromSlotAsync(TypeMismatchSlot));
+    FGameThreadTaskRunner::FlushInFlightTasks();
+
+    AddExpectedErrorPlain(TEXT("异步装载槽位校验失败"), EAutomationExpectedErrorFlags::Contains, 1);
+    TestTrue(TEXT("触发坏档异步装载校验失败"), SaveSub->LoadGameFromSlotAsync(CorruptedSlot));
+    FGameThreadTaskRunner::FlushInFlightTasks();
+
+    FGameSaveSegment FailingApplySeg;
+    FailingApplySeg.SegmentName = FName(TEXT("UnitTest.Segment"));
+    FailingApplySeg.SegmentVersion = 1;
+    FailingApplySeg.Save = [&SegState](FArchive& Ar) {
+        Ar << SegState.Score;
+    };
+    FailingApplySeg.Load = [](FArchive&, int32) {
+        return false;
+    };
+    TestTrue(TEXT("准备可读取档触发同步应用失败"), SaveSub->SaveGameToSlot(StaleAsyncSaveSlot).IsSuccess());
+    TestTrue(TEXT("重注册失败 Load 段"), SaveSub->RegisterSegment(FailingApplySeg).IsSuccess());
+    AddExpectedErrorPlain(TEXT("存档段加载失败"), EAutomationExpectedErrorFlags::Contains, 2);
+    AddExpectedErrorPlain(TEXT("异步装载槽位应用失败"), EAutomationExpectedErrorFlags::Contains, 1);
+    TestTrue(TEXT("同步加载在 ApplyArchiveToSegments 失败返回 Failure"), SaveSub->LoadGameFromSlot(StaleAsyncSaveSlot).IsFailure());
+    TestTrue(TEXT("异步装载在 ApplyArchiveToSegments 失败触发失败广播"), SaveSub->LoadGameFromSlotAsync(StaleAsyncSaveSlot));
+    for (int32 WaitPass = 0; WaitPass < 20; ++WaitPass) {
+        FGameThreadTaskRunner::FlushInFlightTasks();
+        FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+    }
+    TestTrue(TEXT("收到多条异步完成失败通知"), Listener->CompletionResults.Contains(false));
+
+    const TGameStatusResult<void> NullObjSaveRes = SaveSub->SaveObjectToSlot(StaleAsyncSaveSlot, nullptr);
+    TestTrue(TEXT("SaveObjectToSlot 传入空对象触发序列化失败并安全返回 Failure"), NullObjSaveRes.IsFailure());
+
+    FGameSaveSegment FailingSaveSeg;
+    FailingSaveSeg.SegmentName = FName(TEXT("UnitTest.Segment"));
+    FailingSaveSeg.SegmentVersion = 1;
+    FailingSaveSeg.Save = [](FArchive& Ar) {
+        Ar.SetError();
+    };
+    FailingSaveSeg.Load = [](FArchive&, int32) {
+        return true;
+    };
+    TestTrue(TEXT("重注册失败 Save 段"), SaveSub->RegisterSegment(FailingSaveSeg).IsSuccess());
+    AddExpectedErrorPlain(TEXT("存档段保存失败"), EAutomationExpectedErrorFlags::Contains, 1);
+    TestFalse(TEXT("段序列化失败时 SaveGameToSlotAsync 返回 false"), SaveSub->SaveGameToSlotAsync(StaleAsyncSaveSlot));
+
+    TestTrue(TEXT("恢复正常 Save 段以测试取消异步保存回调"), RegisterTestSegment(SaveSub, SegState, 1));
+    TestTrue(TEXT("发起异步保存后立即反初始化子系统触发取消收敛"), SaveSub->SaveGameToSlotAsync(StaleAsyncSaveSlot));
+    GI->Shutdown();
+    FGameThreadTaskRunner::FlushInFlightTasks();
+    FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+
     return true;
 }
 

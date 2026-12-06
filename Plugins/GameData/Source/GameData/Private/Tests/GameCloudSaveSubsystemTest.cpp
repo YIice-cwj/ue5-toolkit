@@ -9,11 +9,15 @@
 
 #include "Async/FCancellationTokenSource.h"
 #include "Async/FGameThreadTaskRunner.h"
+#include "Components/SceneComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
+#include "HAL/FileManager.h"
 #include "Message/GameNetworkMessageTypes.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
 #include "Save/FSaveGameFileIO.h"
 #include "Save/USaveGameSubsystem.h"
 #include "Serialization/MemoryWriter.h"
@@ -773,6 +777,687 @@ bool FGameCloudSaveSubsystemTest::RunTest([[maybe_unused]] const FString& Parame
     (void)SaveSys->DeleteSaveSlot(TestSlot);
     (void)SaveSys->UnregisterSegment(FName(TEXT("PlayerEconomy")));
     GameInstance->Shutdown();
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FGameCloudSaveBoundaryAndFaultTest,
+    "Game.Data.CloudSaveBoundaries",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+/**
+ * @brief 验证云存档子系统 GetPtr 边界、上传/下载/查询异常映射、取消竞赛、损坏字节与暂存提交故障回滚
+ * @param Parameters 自动化测试参数
+ * @return 全部断言通过返回 true
+ */
+bool FGameCloudSaveBoundaryAndFaultTest::RunTest([[maybe_unused]] const FString& Parameters) {
+    TestNull(TEXT("GetPtr(nullptr) 返回 nullptr"), UGameCloudSaveSubsystem::GetPtr(nullptr));
+
+    USceneComponent* OrphanComp = NewObject<USceneComponent>(GetTransientPackage());
+    TestNull(TEXT("无 World 孤立对象 GetPtr 返回 nullptr"), UGameCloudSaveSubsystem::GetPtr(OrphanComp));
+
+    UGameInstance* GI = NewObject<UGameInstance>(GEngine);
+    GI->InitializeStandalone(FName(TEXT("CloudSaveBoundaryTestWorld")));
+    UGameCloudSaveSubsystem& CloudSave = UGameCloudSaveSubsystem::Get(GI);
+    TestEqual(TEXT("经 UWorld 获取 CloudSave 精确匹配"), UGameCloudSaveSubsystem::GetPtr(GI->GetWorld()), &CloudSave);
+
+    USaveGameSubsystem* SaveSys = USaveGameSubsystem::GetPtr(GI);
+    UGameNetServiceSubsystem& NetService = UGameNetServiceSubsystem::Get(GI);
+    TestNotNull(TEXT("SaveSys 有效"), SaveSys);
+    if (SaveSys == nullptr) {
+        GI->Shutdown();
+        return false;
+    }
+
+    const FString ValidSlot = TEXT("CloudBoundary_Valid");
+    const FString MissingSlot = TEXT("CloudBoundary_Missing");
+    const FString CorruptLocalSlot = TEXT("CloudBoundary_CorruptLocal");
+    const FString IoBlockSlot = TEXT("CloudBoundary_IoBlock");
+    const FString DisallowedSlot = TEXT("CloudBoundary_Disallowed");
+    SaveSys->SetAllowedSlotNames({ ValidSlot, MissingSlot, CorruptLocalSlot, IoBlockSlot });
+
+    const FString IoBlockFinalPath = FSaveGameFileIO::GetSaveSlotFilePath(IoBlockSlot);
+    ON_SCOPE_EXIT {
+        IFileManager::Get().DeleteDirectory(*IoBlockFinalPath, false, true);
+        (void)SaveSys->DeleteSaveSlot(ValidSlot);
+        (void)SaveSys->DeleteSaveSlot(MissingSlot);
+        (void)SaveSys->DeleteSaveSlot(CorruptLocalSlot);
+        (void)SaveSys->DeleteSaveSlot(IoBlockSlot);
+        GI->Shutdown();
+    };
+
+    const TSharedRef<FMockNetTransport> MockTransport = MakeShared<FMockNetTransport>();
+    NetService.SetTransport(MockTransport);
+    NetService.Connect(TEXT("mock://cloud-save-boundaries"));
+
+    int32 MockGold = 500;
+    FGameSaveSegment Seg;
+    Seg.SegmentName = FName(TEXT("BoundarySeg"));
+    Seg.SegmentVersion = 1;
+    Seg.Save = [&MockGold](FArchive& Ar) {
+        Ar << MockGold;
+    };
+    Seg.Load = [&MockGold](FArchive& Ar, int32) {
+        Ar << MockGold;
+        return !Ar.IsError();
+    };
+    TestTrue(TEXT("注册边界测试段成功"), SaveSys->RegisterSegment(Seg).IsSuccess());
+    TestTrue(TEXT("保存有效本地档成功"), SaveSys->SaveGameToSlot(ValidSlot).IsSuccess());
+    const auto ValidBytesRes = FSaveGameFileIO::ReadSlotBytes(ValidSlot);
+    TestTrue(TEXT("读取有效归档字节成功"), ValidBytesRes.IsSuccess());
+    const TArray<uint8> ValidBytes = ValidBytesRes.IsSuccess() ? ValidBytesRes.GetValue() : TArray<uint8>();
+
+    int32 MockUploadError = 0;
+    bool bDropUpload = false;
+    bool bCaptureUpload = false;
+    uint32 CapturedUploadSeq = 0;
+    TArray<uint8> CapturedUploadRspBytes;
+    MockTransport->RegisterMockHandler(
+        NET_MSG_CLOUD_SAVE_UPLOAD_REQ,
+        NET_MSG_CLOUD_SAVE_UPLOAD_RSP,
+        [&NetService, &MockUploadError, &bDropUpload, &bCaptureUpload, &CapturedUploadSeq, &CapturedUploadRspBytes](
+            const FNetPacketHeader& Header,
+            TConstArrayView<uint8> ReqBytes
+        ) -> TOptional<TArray<uint8>> {
+            if (bDropUpload) {
+                return NullOpt;
+            }
+            const auto Req = NetService.GetSerializer()->DeserializeStruct<FGameCloudSaveUploadReq>(ReqBytes);
+            if (Req.IsFailure()) {
+                return NullOpt;
+            }
+            FGameCloudSaveUploadRsp Rsp;
+            Rsp.SlotName = Req.GetValue().SlotName;
+            Rsp.bSuccess = (MockUploadError == 0);
+            Rsp.ErrorCode = MockUploadError;
+            Rsp.ErrorMessage = (MockUploadError == 0) ? TEXT("") : TEXT("MockUploadErr");
+            const auto Enc = NetService.GetSerializer()->SerializeStruct(Rsp);
+            if (bCaptureUpload && Enc.IsSuccess()) {
+                CapturedUploadSeq = Header.SequenceId;
+                CapturedUploadRspBytes = Enc.GetValue();
+                return NullOpt;
+            }
+            return Enc.IsSuccess() ? Enc.GetValue() : TOptional<TArray<uint8>>{};
+        }
+    );
+
+    bool bDropQuery = false;
+    bool bCaptureQuery = false;
+    int32 MockQueryError = 0;
+    bool bQueryExists = true;
+    uint32 CapturedQuerySeq = 0;
+    TArray<uint8> CapturedQueryRspBytes;
+    MockTransport->RegisterMockHandler(
+        NET_MSG_CLOUD_SAVE_QUERY_REQ,
+        NET_MSG_CLOUD_SAVE_QUERY_RSP,
+        [&NetService, &bDropQuery, &bCaptureQuery, &MockQueryError, &bQueryExists, &CapturedQuerySeq, &CapturedQueryRspBytes](
+            const FNetPacketHeader& Header,
+            TConstArrayView<uint8> ReqBytes
+        ) -> TOptional<TArray<uint8>> {
+            if (bDropQuery) {
+                return NullOpt;
+            }
+            const auto Req = NetService.GetSerializer()->DeserializeStruct<FGameCloudSaveQueryReq>(ReqBytes);
+            if (Req.IsFailure()) {
+                return NullOpt;
+            }
+            FGameCloudSaveQueryRsp Rsp;
+            Rsp.SlotName = Req.GetValue().SlotName;
+            Rsp.bSuccess = (MockQueryError == 0);
+            Rsp.ErrorCode = MockQueryError;
+            Rsp.bExistsOnCloud = bQueryExists;
+            const auto Enc = NetService.GetSerializer()->SerializeStruct(Rsp);
+            if (bCaptureQuery && Enc.IsSuccess()) {
+                CapturedQuerySeq = Header.SequenceId;
+                CapturedQueryRspBytes = Enc.GetValue();
+                return NullOpt;
+            }
+            return Enc.IsSuccess() ? Enc.GetValue() : TOptional<TArray<uint8>>{};
+        }
+    );
+
+    TArray<uint8> CustomDownloadPayload = ValidBytes;
+    bool bDropDownload = false;
+    bool bCaptureDownload = false;
+    uint32 CapturedDownloadSeq = 0;
+    TArray<uint8> CapturedDownloadRspBytes;
+    MockTransport->RegisterMockHandler(
+        NET_MSG_CLOUD_SAVE_DOWNLOAD_REQ,
+        NET_MSG_CLOUD_SAVE_DOWNLOAD_RSP,
+        [&NetService, &CustomDownloadPayload, &bDropDownload, &bCaptureDownload, &CapturedDownloadSeq, &CapturedDownloadRspBytes](
+            const FNetPacketHeader& Header,
+            TConstArrayView<uint8> ReqBytes
+        ) -> TOptional<TArray<uint8>> {
+            if (bDropDownload) {
+                return NullOpt;
+            }
+            const auto Req = NetService.GetSerializer()->DeserializeStruct<FGameCloudSaveDownloadReq>(ReqBytes);
+            if (Req.IsFailure()) {
+                return NullOpt;
+            }
+            FGameCloudSaveDownloadRsp Rsp;
+            Rsp.SlotName = Req.GetValue().SlotName;
+            Rsp.bSuccess = true;
+            Rsp.ArchiveVersion = UGameSaveArchive::CurrentArchiveVersion;
+            Rsp.SaveBytes = CustomDownloadPayload;
+            const auto Enc = NetService.GetSerializer()->SerializeStruct(Rsp);
+            if (bCaptureDownload && Enc.IsSuccess()) {
+                CapturedDownloadSeq = Header.SequenceId;
+                CapturedDownloadRspBytes = Enc.GetValue();
+                return NullOpt;
+            }
+            return Enc.IsSuccess() ? Enc.GetValue() : TOptional<TArray<uint8>>{};
+        }
+    );
+
+    EGameCloudSaveResult DisallowDownRes = EGameCloudSaveResult::Success;
+    CloudSave.DownloadSlotAsync(DisallowedSlot, true, 5.0f, [&DisallowDownRes](EGameCloudSaveResult R, const FGameCloudSaveDownloadRsp&) {
+        DisallowDownRes = R;
+    });
+    TestEqual(TEXT("白名单外下载立即返回 SlotNotFound"), DisallowDownRes, EGameCloudSaveResult::SlotNotFound);
+
+    EGameCloudSaveResult DisallowQueryRes = EGameCloudSaveResult::Success;
+    CloudSave.QueryCloudSlotMetadataAsync(DisallowedSlot, 5.0f, [&DisallowQueryRes](EGameCloudSaveResult R, const FGameCloudSaveQueryRsp&) {
+        DisallowQueryRes = R;
+    });
+    TestEqual(TEXT("白名单外查询立即返回 SlotNotFound"), DisallowQueryRes, EGameCloudSaveResult::SlotNotFound);
+
+    EGameCloudSaveResult MissingUploadRes = EGameCloudSaveResult::Success;
+    CloudSave.UploadSlotAsync(MissingSlot, 5.0f, [&MissingUploadRes](EGameCloudSaveResult R, const FGameCloudSaveUploadRsp&) {
+        MissingUploadRes = R;
+    });
+    PumpCloudSave(NetService);
+    TestEqual(TEXT("本地缺失槽位上传返回 SlotNotFound"), MissingUploadRes, EGameCloudSaveResult::SlotNotFound);
+
+    const FString CorruptPath = FSaveGameFileIO::GetSaveSlotFilePath(CorruptLocalSlot);
+    TArray<uint8> BadMagicLocal;
+    BadMagicLocal.Init(0x11, 64);
+    TestTrue(TEXT("写入 Magic 损坏的本地存档"), FFileHelper::SaveArrayToFile(BadMagicLocal, *CorruptPath));
+    AddExpectedErrorPlain(TEXT("本地存档已损坏"), EAutomationExpectedErrorFlags::Contains, 1);
+    EGameCloudSaveResult CorruptUploadRes = EGameCloudSaveResult::Success;
+    CloudSave.UploadSlotAsync(CorruptLocalSlot, 5.0f, [&CorruptUploadRes](EGameCloudSaveResult R, const FGameCloudSaveUploadRsp&) {
+        CorruptUploadRes = R;
+    });
+    PumpCloudSave(NetService);
+    TestEqual(TEXT("本地损坏存档上传返回 CorruptedData"), CorruptUploadRes, EGameCloudSaveResult::CorruptedData);
+
+    MockUploadError = 404;
+    EGameCloudSaveResult NotFoundUploadRes = EGameCloudSaveResult::Success;
+    CloudSave.UploadSlotAsync(ValidSlot, 5.0f, [&NotFoundUploadRes](EGameCloudSaveResult R, const FGameCloudSaveUploadRsp&) {
+        NotFoundUploadRes = R;
+    });
+    PumpCloudSave(NetService);
+    TestEqual(TEXT("服务端返回 404 上传映射为 SlotNotFound"), NotFoundUploadRes, EGameCloudSaveResult::SlotNotFound);
+
+    bDropUpload = true;
+    EGameCloudSaveResult TimeoutUploadRes = EGameCloudSaveResult::Success;
+    CloudSave.UploadSlotAsync(ValidSlot, 0.2f, [&TimeoutUploadRes](EGameCloudSaveResult R, const FGameCloudSaveUploadRsp&) {
+        TimeoutUploadRes = R;
+    });
+    FGameThreadTaskRunner::FlushInFlightTasks();
+    NetService.Tick(0.3f);
+    TestEqual(TEXT("上传超时映射为 NetworkError"), TimeoutUploadRes, EGameCloudSaveResult::NetworkError);
+    bDropUpload = false;
+
+    FCancellationTokenSource CancelMidUploadSrc;
+    EGameCloudSaveResult MidCancelUploadRes = EGameCloudSaveResult::Success;
+    CloudSave.UploadSlotAsync(
+        ValidSlot,
+        5.0f,
+        [&MidCancelUploadRes](EGameCloudSaveResult R, const FGameCloudSaveUploadRsp&) {
+            MidCancelUploadRes = R;
+        },
+        CancelMidUploadSrc.GetToken()
+    );
+    CancelMidUploadSrc.Cancel();
+    FGameThreadTaskRunner::FlushInFlightTasks();
+    TestEqual(TEXT("上传读盘前取消返回 Cancelled"), MidCancelUploadRes, EGameCloudSaveResult::Cancelled);
+
+    bCaptureUpload = true;
+    FCancellationTokenSource CancelRspUploadSrc;
+    EGameCloudSaveResult RspCancelUploadRes = EGameCloudSaveResult::Success;
+    MockUploadError = 0;
+    CloudSave.UploadSlotAsync(
+        ValidSlot,
+        5.0f,
+        [&RspCancelUploadRes](EGameCloudSaveResult R, const FGameCloudSaveUploadRsp&) {
+            RspCancelUploadRes = R;
+        },
+        CancelRspUploadSrc.GetToken()
+    );
+    FGameThreadTaskRunner::FlushInFlightTasks();
+    NetService.Tick(0.02f);
+    CancelRspUploadSrc.Cancel();
+    if (TestTrue(TEXT("成功捕获延迟上传响应"), CapturedUploadRspBytes.Num() > 0)) {
+        MockTransport->SimulateServerPush(NET_MSG_CLOUD_SAVE_UPLOAD_RSP, CapturedUploadRspBytes, CapturedUploadSeq);
+        NetService.Tick(0.02f);
+    }
+    TestEqual(TEXT("上传响应到达时已取消则返回 Cancelled"), RspCancelUploadRes, EGameCloudSaveResult::Cancelled);
+    bCaptureUpload = false;
+
+    MockQueryError = 404;
+    EGameCloudSaveResult QueryNotFoundRes = EGameCloudSaveResult::Success;
+    CloudSave.QueryCloudSlotMetadataAsync(ValidSlot, 5.0f, [&QueryNotFoundRes](EGameCloudSaveResult R, const FGameCloudSaveQueryRsp&) {
+        QueryNotFoundRes = R;
+    });
+    PumpCloudSave(NetService);
+    TestEqual(TEXT("查询服务端返回 404 返回 SlotNotFound"), QueryNotFoundRes, EGameCloudSaveResult::SlotNotFound);
+
+    MockQueryError = 0;
+    bQueryExists = false;
+    EGameCloudSaveResult QueryMissingRes = EGameCloudSaveResult::Success;
+    CloudSave.QueryCloudSlotMetadataAsync(ValidSlot, 5.0f, [&QueryMissingRes](EGameCloudSaveResult R, const FGameCloudSaveQueryRsp&) {
+        QueryMissingRes = R;
+    });
+    PumpCloudSave(NetService);
+    TestEqual(TEXT("查询服务端返回 bExistsOnCloud=false 映射 SlotNotFound"), QueryMissingRes, EGameCloudSaveResult::SlotNotFound);
+
+    bDropQuery = true;
+    EGameCloudSaveResult QueryTimeoutRes = EGameCloudSaveResult::Success;
+    CloudSave.QueryCloudSlotMetadataAsync(ValidSlot, 0.2f, [&QueryTimeoutRes](EGameCloudSaveResult R, const FGameCloudSaveQueryRsp&) {
+        QueryTimeoutRes = R;
+    });
+    NetService.Tick(0.3f);
+    TestEqual(TEXT("查询网络超时返回 NetworkError"), QueryTimeoutRes, EGameCloudSaveResult::NetworkError);
+    bDropQuery = false;
+
+    bCaptureQuery = true;
+    FCancellationTokenSource CancelQueryRspSrc;
+    EGameCloudSaveResult QueryCancelRes = EGameCloudSaveResult::Success;
+    CloudSave.QueryCloudSlotMetadataAsync(
+        ValidSlot,
+        5.0f,
+        [&QueryCancelRes](EGameCloudSaveResult R, const FGameCloudSaveQueryRsp&) {
+            QueryCancelRes = R;
+        },
+        CancelQueryRspSrc.GetToken()
+    );
+    NetService.Tick(0.02f);
+    CancelQueryRspSrc.Cancel();
+    if (TestTrue(TEXT("成功捕获延迟查询响应"), CapturedQueryRspBytes.Num() > 0)) {
+        MockTransport->SimulateServerPush(NET_MSG_CLOUD_SAVE_QUERY_RSP, CapturedQueryRspBytes, CapturedQuerySeq);
+        NetService.Tick(0.02f);
+    }
+    TestEqual(TEXT("查询响应到达时若令牌已取消返回 Cancelled"), QueryCancelRes, EGameCloudSaveResult::Cancelled);
+    bCaptureQuery = false;
+
+    CustomDownloadPayload = BadMagicLocal;
+    AddExpectedErrorPlain(TEXT("云端存档落盘前校验失败"), EAutomationExpectedErrorFlags::Contains, 1);
+    EGameCloudSaveResult BadHeaderDownRes = EGameCloudSaveResult::Success;
+    CloudSave.DownloadSlotAsync(ValidSlot, true, 5.0f, [&BadHeaderDownRes](EGameCloudSaveResult R, const FGameCloudSaveDownloadRsp&) {
+        BadHeaderDownRes = R;
+    });
+    PumpCloudSave(NetService);
+    TestEqual(TEXT("云端载荷损坏 Header 拒绝下载并返回 CorruptedData"), BadHeaderDownRes, EGameCloudSaveResult::CorruptedData);
+
+    CustomDownloadPayload = ValidBytes;
+    (void)SaveSys->DeleteSaveSlot(IoBlockSlot);
+    TestTrue(TEXT("创建同名非空目录阻断自动热应用磁盘提交"), IFileManager::Get().MakeDirectory(*IoBlockFinalPath, true));
+    TestTrue(TEXT("写入目录阻塞文件"), FFileHelper::SaveStringToFile(TEXT("block"), *(IoBlockFinalPath / TEXT("blk.txt"))));
+    AddExpectedErrorPlain(TEXT("暂存文件原子换入正式档失败"), EAutomationExpectedErrorFlags::Contains, 2);
+    AddExpectedErrorPlain(TEXT("Error moving file"), EAutomationExpectedErrorFlags::Contains, 2);
+    AddExpectedErrorPlain(TEXT("云端暂存提交正式档失败"), EAutomationExpectedErrorFlags::Contains, 1);
+    AddExpectedErrorPlain(TEXT("云端存档原子落盘失败"), EAutomationExpectedErrorFlags::Contains, 1);
+    AddExpectedErrorPlain(TEXT("归档应用后提交钩子失败"), EAutomationExpectedErrorFlags::Contains, 1);
+    MockGold = 123;
+    bool bIoCommitDone = false;
+    EGameCloudSaveResult IoCommitFailRes = EGameCloudSaveResult::Success;
+    CloudSave.DownloadSlotAsync(IoBlockSlot, true, 5.0f, [&bIoCommitDone, &IoCommitFailRes](EGameCloudSaveResult R, const FGameCloudSaveDownloadRsp&) {
+        IoCommitFailRes = R;
+        bIoCommitDone = true;
+    });
+    for (int32 WaitPass = 0; WaitPass < 30 && !bIoCommitDone; ++WaitPass) {
+        PumpCloudSave(NetService);
+    }
+    TestTrue(TEXT("自动热应用暂存提交失败回调已完成"), bIoCommitDone);
+    TestEqual(TEXT("自动热应用暂存提交失败返回 IoError 并回滚内存"), IoCommitFailRes, EGameCloudSaveResult::IoError);
+    TestEqual(TEXT("暂存提交失败回滚后内存 MockGold 保持 123"), MockGold, 123);
+
+    bool bRawWriteDone = false;
+    EGameCloudSaveResult RawWriteFailRes = EGameCloudSaveResult::Success;
+    CloudSave.DownloadSlotAsync(IoBlockSlot, false, 5.0f, [&bRawWriteDone, &RawWriteFailRes](EGameCloudSaveResult R, const FGameCloudSaveDownloadRsp&) {
+        RawWriteFailRes = R;
+        bRawWriteDone = true;
+    });
+    for (int32 WaitPass = 0; WaitPass < 30 && !bRawWriteDone; ++WaitPass) {
+        PumpCloudSave(NetService);
+    }
+    TestTrue(TEXT("非自动热应用直接提交正式档失败回调已完成"), bRawWriteDone);
+    TestEqual(TEXT("非自动热应用直接提交正式档失败返回 IoError"), RawWriteFailRes, EGameCloudSaveResult::IoError);
+    IFileManager::Get().DeleteDirectory(*IoBlockFinalPath, false, true);
+
+    NetService.Disconnect();
+    EGameCloudSaveResult DisconnectDownRes = EGameCloudSaveResult::Success;
+    CloudSave.DownloadSlotAsync(ValidSlot, true, 5.0f, [&DisconnectDownRes](EGameCloudSaveResult R, const FGameCloudSaveDownloadRsp&) {
+        DisconnectDownRes = R;
+    });
+    TestEqual(TEXT("断线态下载立即返回 NetworkError"), DisconnectDownRes, EGameCloudSaveResult::NetworkError);
+
+    EGameCloudSaveResult DisconnectQueryRes = EGameCloudSaveResult::Success;
+    CloudSave.QueryCloudSlotMetadataAsync(ValidSlot, 5.0f, [&DisconnectQueryRes](EGameCloudSaveResult R, const FGameCloudSaveQueryRsp&) {
+        DisconnectQueryRes = R;
+    });
+    TestEqual(TEXT("断线态查询立即返回 NetworkError"), DisconnectQueryRes, EGameCloudSaveResult::NetworkError);
+
+    NetService.Connect(TEXT("mock://cloud_save_supersede"));
+    MockGold = 55555;
+    TestTrue(TEXT("保存重叠下载测试槽位成功"), SaveSys->SaveGameToSlot(ValidSlot).IsSuccess());
+    bCaptureDownload = true;
+    CapturedDownloadSeq = 0;
+    CapturedDownloadRspBytes.Reset();
+    EGameCloudSaveResult OlderSeqDownRes = EGameCloudSaveResult::Success;
+    CloudSave.DownloadSlotAsync(
+        ValidSlot,
+        false,
+        5.0f,
+        [&OlderSeqDownRes](EGameCloudSaveResult Result, const FGameCloudSaveDownloadRsp&) {
+            OlderSeqDownRes = Result;
+        }
+    );
+    PumpCloudSave(NetService);
+    bCaptureDownload = false;
+
+    bool bNewerSeqDone = false;
+    EGameCloudSaveResult NewerSeqDownRes = EGameCloudSaveResult::IoError;
+    CloudSave.DownloadSlotAsync(
+        ValidSlot,
+        false,
+        5.0f,
+        [&bNewerSeqDone, &NewerSeqDownRes](EGameCloudSaveResult Result, const FGameCloudSaveDownloadRsp&) {
+            NewerSeqDownRes = Result;
+            bNewerSeqDone = true;
+        }
+    );
+    for (int32 WaitIdx = 0; WaitIdx < 30 && !bNewerSeqDone; ++WaitIdx) {
+        PumpCloudSave(NetService);
+    }
+    TestTrue(TEXT("较新下载请求回调已完成"), bNewerSeqDone);
+    TestEqual(TEXT("较新下载请求正常完成"), NewerSeqDownRes, EGameCloudSaveResult::Success);
+
+    if (CapturedDownloadRspBytes.Num() > 0 && CapturedDownloadSeq > 0) {
+        MockTransport->SimulateServerPush(
+            NET_MSG_CLOUD_SAVE_DOWNLOAD_RSP,
+            CapturedDownloadRspBytes,
+            CapturedDownloadSeq
+        );
+        PumpCloudSave(NetService);
+        TestEqual(TEXT("较旧下载序号在较新下载发出后到达时被判定过期并返回 Cancelled"), OlderSeqDownRes, EGameCloudSaveResult::Cancelled);
+    }
+
+    CustomDownloadPayload = ValidBytes;
+    bCaptureDownload = true;
+    CapturedDownloadSeq = 0;
+    CapturedDownloadRspBytes.Reset();
+    bool bPostWriteSupersededDone = false;
+    EGameCloudSaveResult PostWriteSupersededRes = EGameCloudSaveResult::Success;
+    CloudSave.DownloadSlotAsync(
+        ValidSlot,
+        true,
+        5.0f,
+        [&bPostWriteSupersededDone, &PostWriteSupersededRes](EGameCloudSaveResult Result, const FGameCloudSaveDownloadRsp&) {
+            PostWriteSupersededRes = Result;
+            bPostWriteSupersededDone = true;
+        }
+    );
+    NetService.Tick(0.02f);
+    bCaptureDownload = false;
+    if (TestTrue(TEXT("成功捕获后台写后超越测试响应"), CapturedDownloadRspBytes.Num() > 0 && CapturedDownloadSeq > 0)) {
+        MockTransport->SimulateServerPush(
+            NET_MSG_CLOUD_SAVE_DOWNLOAD_RSP,
+            CapturedDownloadRspBytes,
+            CapturedDownloadSeq
+        );
+        NetService.Tick(0.02f);
+        TestTrue(TEXT("响应进入后台暂存阶段后同步写槽超越观察水位"), SaveSys->SaveGameToSlot(ValidSlot).IsSuccess());
+        for (int32 WaitIdx = 0; WaitIdx < 30 && !bPostWriteSupersededDone; ++WaitIdx) {
+            PumpCloudSave(NetService);
+        }
+        TestTrue(TEXT("写后超越自动热应用回调完成"), bPostWriteSupersededDone);
+        TestEqual(TEXT("写后被本地新写入超越返回 Cancelled"), PostWriteSupersededRes, EGameCloudSaveResult::Cancelled);
+    }
+
+    bCaptureDownload = true;
+    CapturedDownloadSeq = 0;
+    CapturedDownloadRspBytes.Reset();
+    FCancellationTokenSource PostWriteCancelSrc;
+    bool bPostWriteCancelDone = false;
+    EGameCloudSaveResult PostWriteCancelRes = EGameCloudSaveResult::Success;
+    CloudSave.DownloadSlotAsync(
+        ValidSlot,
+        true,
+        5.0f,
+        [&bPostWriteCancelDone, &PostWriteCancelRes](EGameCloudSaveResult Result, const FGameCloudSaveDownloadRsp&) {
+            PostWriteCancelRes = Result;
+            bPostWriteCancelDone = true;
+        },
+        PostWriteCancelSrc.GetToken()
+    );
+    NetService.Tick(0.02f);
+    bCaptureDownload = false;
+    if (TestTrue(TEXT("成功捕获后台写后取消测试响应"), CapturedDownloadRspBytes.Num() > 0 && CapturedDownloadSeq > 0)) {
+        MockTransport->SimulateServerPush(
+            NET_MSG_CLOUD_SAVE_DOWNLOAD_RSP,
+            CapturedDownloadRspBytes,
+            CapturedDownloadSeq
+        );
+        NetService.Tick(0.02f);
+        PostWriteCancelSrc.Cancel();
+        for (int32 WaitIdx = 0; WaitIdx < 30 && !bPostWriteCancelDone; ++WaitIdx) {
+            PumpCloudSave(NetService);
+        }
+        TestTrue(TEXT("后台暂存后取消回调完成"), bPostWriteCancelDone);
+        TestEqual(TEXT("CompleteDownloadAfterDiskWrite 检测到取消返回 Cancelled 并清理暂存文件"), PostWriteCancelRes, EGameCloudSaveResult::Cancelled);
+    }
+
+    EGameCloudSaveResult DropMidReadUploadRes = EGameCloudSaveResult::Success;
+    CloudSave.UploadSlotAsync(
+        ValidSlot,
+        5.0f,
+        [&DropMidReadUploadRes](EGameCloudSaveResult Result, const FGameCloudSaveUploadRsp&) {
+            DropMidReadUploadRes = Result;
+        }
+    );
+    NetService.Disconnect();
+    FGameThreadTaskRunner::FlushInFlightTasks();
+    FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+    TestEqual(TEXT("上传读盘完成后若网络已断开则返回 NetworkError"), DropMidReadUploadRes, EGameCloudSaveResult::NetworkError);
+
+    {
+        UGameInstance* DyingGI = NewObject<UGameInstance>(GEngine);
+        DyingGI->InitializeStandalone(FName(TEXT("CloudSaveShutdownRaceWorld")));
+        UGameCloudSaveSubsystem& DyingCloud = UGameCloudSaveSubsystem::Get(DyingGI);
+        UGameNetServiceSubsystem& DyingNet = UGameNetServiceSubsystem::Get(DyingGI);
+        USaveGameSubsystem* DyingSave = USaveGameSubsystem::GetPtr(DyingGI);
+        const TSharedRef<FMockNetTransport> DyingTransport = MakeShared<FMockNetTransport>();
+        DyingNet.SetTransport(DyingTransport);
+        DyingNet.Connect(TEXT("mock://dying_cloud"));
+
+        if (DyingSave != nullptr) {
+            FGameSaveSegment DyingSeg;
+            DyingSeg.SegmentName = FName(TEXT("Dying.Seg"));
+            DyingSeg.SegmentVersion = 1;
+            int32 DummyVal = 1;
+            DyingSeg.Save = [&DummyVal](FArchive& Ar) {
+                Ar << DummyVal;
+            };
+            DyingSeg.Load = [&DummyVal](FArchive& Ar, int32) {
+                Ar << DummyVal;
+                return !Ar.IsError();
+            };
+            (void)DyingSave->RegisterSegment(DyingSeg);
+            (void)DyingSave->SaveGameToSlot(ValidSlot);
+        }
+
+        uint32 CapturedDyingDownSeq = 0;
+        DyingTransport->RegisterMockHandler(
+            NET_MSG_CLOUD_SAVE_DOWNLOAD_REQ,
+            NET_MSG_CLOUD_SAVE_DOWNLOAD_RSP,
+            [&CapturedDyingDownSeq](const FNetPacketHeader& Header, TConstArrayView<uint8>) -> TOptional<TArray<uint8>> {
+                CapturedDyingDownSeq = Header.SequenceId;
+                return NullOpt;
+            }
+        );
+
+        EGameCloudSaveResult ShutdownUploadRes = EGameCloudSaveResult::Success;
+        DyingCloud.UploadSlotAsync(
+            ValidSlot,
+            5.0f,
+            [&ShutdownUploadRes](EGameCloudSaveResult Result, const FGameCloudSaveUploadRsp&) {
+                ShutdownUploadRes = Result;
+            }
+        );
+        EGameCloudSaveResult ShutdownDownRes = EGameCloudSaveResult::Success;
+        DyingCloud.DownloadSlotAsync(
+            ValidSlot,
+            false,
+            5.0f,
+            [&ShutdownDownRes](EGameCloudSaveResult Result, const FGameCloudSaveDownloadRsp&) {
+                ShutdownDownRes = Result;
+            }
+        );
+        DyingNet.Tick(0.02f);
+
+        DyingGI->Shutdown();
+        FGameThreadTaskRunner::FlushInFlightTasks();
+        FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+        TestTrue(
+            TEXT("子系统销毁时在途上传安全结算不崩溃"),
+            ShutdownUploadRes == EGameCloudSaveResult::Cancelled || ShutdownUploadRes == EGameCloudSaveResult::NetworkError
+        );
+        TestTrue(
+            TEXT("子系统销毁时在途下载安全结算不崩溃"),
+            ShutdownDownRes == EGameCloudSaveResult::Cancelled || ShutdownDownRes == EGameCloudSaveResult::NetworkError
+        );
+    }
+
+    {
+        UGameInstance* DestroyedCbGI = NewObject<UGameInstance>(GEngine);
+        DestroyedCbGI->InitializeStandalone(FName(TEXT("CloudSaveDestroyedCbWorld")));
+        UGameCloudSaveSubsystem& DyingCloud = UGameCloudSaveSubsystem::Get(DestroyedCbGI);
+        UGameNetServiceSubsystem& LiveNet = UGameNetServiceSubsystem::Get(DestroyedCbGI);
+        USaveGameSubsystem* LiveSave = USaveGameSubsystem::GetPtr(DestroyedCbGI);
+        const TSharedRef<FMockNetTransport> LiveTransport = MakeShared<FMockNetTransport>();
+        LiveNet.SetTransport(LiveTransport);
+        LiveNet.Connect(TEXT("mock://dying_cloud_cb"));
+        if (LiveSave != nullptr) {
+            FGameSaveSegment DestroyedCbSeg;
+            DestroyedCbSeg.SegmentName = FName(TEXT("DyingCb.Seg"));
+            DestroyedCbSeg.SegmentVersion = 1;
+            int32 Val = 7;
+            DestroyedCbSeg.Save = [&Val](FArchive& Ar) {
+                Ar << Val;
+            };
+            DestroyedCbSeg.Load = [&Val](FArchive& Ar, int32) {
+                Ar << Val;
+                return !Ar.IsError();
+            };
+            (void)LiveSave->RegisterSegment(DestroyedCbSeg);
+            (void)LiveSave->SaveGameToSlot(ValidSlot);
+        }
+
+        uint32 PendingUpSeq = 0;
+        uint32 PendingDownSeq = 0;
+        LiveTransport->RegisterMockHandler(
+            NET_MSG_CLOUD_SAVE_UPLOAD_REQ,
+            NET_MSG_CLOUD_SAVE_UPLOAD_RSP,
+            [&PendingUpSeq](const FNetPacketHeader& Hdr, TConstArrayView<uint8>) -> TOptional<TArray<uint8>> {
+                PendingUpSeq = Hdr.SequenceId;
+                return NullOpt;
+            }
+        );
+        LiveTransport->RegisterMockHandler(
+            NET_MSG_CLOUD_SAVE_DOWNLOAD_REQ,
+            NET_MSG_CLOUD_SAVE_DOWNLOAD_RSP,
+            [&PendingDownSeq](const FNetPacketHeader& Hdr, TConstArrayView<uint8>) -> TOptional<TArray<uint8>> {
+                PendingDownSeq = Hdr.SequenceId;
+                return NullOpt;
+            }
+        );
+
+        EGameCloudSaveResult GcUploadNetRes = EGameCloudSaveResult::Success;
+        EGameCloudSaveResult GcDownNetRes = EGameCloudSaveResult::Success;
+        DyingCloud.UploadSlotAsync(ValidSlot, 5.0f, [&GcUploadNetRes](EGameCloudSaveResult R, const FGameCloudSaveUploadRsp&) {
+            GcUploadNetRes = R;
+        });
+        DyingCloud.DownloadSlotAsync(ValidSlot, false, 5.0f, [&GcDownNetRes](EGameCloudSaveResult R, const FGameCloudSaveDownloadRsp&) {
+            GcDownNetRes = R;
+        });
+        for (int32 WaitIdx = 0; WaitIdx < 15 && PendingUpSeq == 0; ++WaitIdx) {
+            FGameThreadTaskRunner::FlushInFlightTasks();
+            FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+            LiveNet.Tick(0.02f);
+        }
+
+        DyingCloud.MarkAsGarbage();
+        FGameCloudSaveUploadRsp MockUpRsp;
+        MockUpRsp.SlotName = ValidSlot;
+        MockUpRsp.bSuccess = true;
+        TArray<uint8> UpRspBytes;
+        (void)LiveNet.GetSerializer()->SerializeStructTo(MockUpRsp, UpRspBytes);
+        LiveTransport->SimulateServerPush(NET_MSG_CLOUD_SAVE_UPLOAD_RSP, UpRspBytes, PendingUpSeq);
+        LiveTransport->SimulateServerPush(NET_MSG_CLOUD_SAVE_DOWNLOAD_RSP, CapturedDownloadRspBytes, PendingDownSeq);
+        LiveNet.Tick(0.02f);
+        TestEqual(TEXT("子系统失效后上传网络回调仍触发安全收敛"), GcUploadNetRes, EGameCloudSaveResult::Success);
+        TestEqual(TEXT("子系统失效后下载网络回调触发 Cancelled"), GcDownNetRes, EGameCloudSaveResult::Cancelled);
+        DestroyedCbGI->Shutdown();
+    }
+
+    {
+        UGameInstance* GcBgGI = NewObject<UGameInstance>(GEngine);
+        GcBgGI->InitializeStandalone(FName(TEXT("CloudSaveDestroyedBgWorld")));
+        UGameCloudSaveSubsystem& DyingCloud = UGameCloudSaveSubsystem::Get(GcBgGI);
+        UGameNetServiceSubsystem& LiveNet = UGameNetServiceSubsystem::Get(GcBgGI);
+        const TSharedRef<FMockNetTransport> LiveTransport = MakeShared<FMockNetTransport>();
+        LiveNet.SetTransport(LiveTransport);
+        LiveNet.Connect(TEXT("mock://dying_cloud_bg"));
+        LiveTransport->RegisterMockHandler(
+            NET_MSG_CLOUD_SAVE_DOWNLOAD_REQ,
+            NET_MSG_CLOUD_SAVE_DOWNLOAD_RSP,
+            [&LiveNet, ValidSlot, ValidBytes](const FNetPacketHeader&, TConstArrayView<uint8>) -> TOptional<TArray<uint8>> {
+                FGameCloudSaveDownloadRsp Rsp;
+                Rsp.SlotName = ValidSlot;
+                Rsp.bSuccess = true;
+                Rsp.ArchiveVersion = UGameSaveArchive::CurrentArchiveVersion;
+                Rsp.SaveBytes = ValidBytes;
+                TArray<uint8> RspBytes;
+                (void)LiveNet.GetSerializer()->SerializeStructTo(Rsp, RspBytes);
+                return RspBytes;
+            }
+        );
+
+        bool bBgUploadCbFired = false;
+        EGameCloudSaveResult BgUploadRes = EGameCloudSaveResult::Success;
+        DyingCloud.UploadSlotAsync(
+            ValidSlot,
+            5.0f,
+            [&bBgUploadCbFired, &BgUploadRes](EGameCloudSaveResult R, const FGameCloudSaveUploadRsp&) {
+                BgUploadRes = R;
+                bBgUploadCbFired = true;
+            }
+        );
+        bool bBgDownCbFired = false;
+        EGameCloudSaveResult BgDownRes = EGameCloudSaveResult::Success;
+        DyingCloud.DownloadSlotAsync(
+            ValidSlot,
+            true,
+            5.0f,
+            [&bBgDownCbFired, &BgDownRes](EGameCloudSaveResult R, const FGameCloudSaveDownloadRsp&) {
+                BgDownRes = R;
+                bBgDownCbFired = true;
+            }
+        );
+        LiveNet.Tick(0.02f);
+        DyingCloud.MarkAsGarbage();
+        FGameThreadTaskRunner::FlushInFlightTasks();
+        FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+        TestTrue(TEXT("后台读盘返回时子系统失效仍触发上传取消回调"), bBgUploadCbFired);
+        TestEqual(TEXT("后台读盘返回时子系统失效返回 Cancelled"), BgUploadRes, EGameCloudSaveResult::Cancelled);
+        TestTrue(TEXT("后台暂存返回时子系统失效仍触发下载取消回调并清理暂存文件"), bBgDownCbFired);
+        TestEqual(TEXT("后台暂存返回时子系统失效返回 Cancelled"), BgDownRes, EGameCloudSaveResult::Cancelled);
+        GcBgGI->Shutdown();
+    }
+
     return true;
 }
 

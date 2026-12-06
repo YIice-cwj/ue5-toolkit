@@ -202,11 +202,20 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 )
 
 /**
- * @brief 验证启停开关关闭时跳过扫描且不产生变更通知
- * @param Parameters 自动化框架参数（未使用）
+ * @brief 验证启停开关关闭时跳过扫描、空目录/无变化/跨线程调频与生命周期析构安全取消
+ * @param Parameters 自动化测试参数（未使用）
  * @return 断言全部通过返回 true
  */
 bool FGameDirectoryChangeWatcherToggleTest::RunTest([[maybe_unused]] const FString& Parameters) {
+    const FDirectoryFingerprint EmptyDirFp = FDirectoryChangeWatcher::ComputeDirectoryFingerprint(TEXT(""), TEXT("json"), false);
+    TestEqual(TEXT("空目录路径指纹文件数为 0"), EmptyDirFp.FileCount, 0);
+    const FDirectoryFingerprint MissingDirFp = FDirectoryChangeWatcher::ComputeDirectoryFingerprint(
+        GetWatcherTestDirectory(TEXT("NonExistentDir")),
+        TEXT(".json"),
+        true
+    );
+    TestEqual(TEXT("不存在目录指纹文件数为 0"), MissingDirFp.FileCount, 0);
+
     const FString TestDir = GetWatcherTestDirectory(TEXT("Toggle"));
     CleanupWatcherTestDirectory(TestDir);
     IFileManager::Get().MakeDirectory(*TestDir, true);
@@ -215,6 +224,7 @@ bool FGameDirectoryChangeWatcherToggleTest::RunTest([[maybe_unused]] const FStri
     const FName EnabledKey(TEXT("UnitTestWatcher_Toggle.Enabled"));
 
     FDirectoryChangeWatcher Watcher(WatcherName, EnabledKey, TestDir);
+    FConfigRegistry::Get().SetConfig<float>(FName(TEXT("DirectoryWatch.UnitTestWatcher_Toggle.IntervalSeconds")), 0.1f);
     FConfigRegistry::Get().SetConfig<bool>(EnabledKey, false);
 
     Watcher.Start();
@@ -228,6 +238,41 @@ bool FGameDirectoryChangeWatcherToggleTest::RunTest([[maybe_unused]] const FStri
     }
 
     TestEqual(TEXT("禁用状态下变更序号保持为 0"), Watcher.GetChangeObserver().Get(), 0u);
+
+    FConfigRegistry::Get().SetConfig<bool>(EnabledKey, true);
+    FConfigRegistry::Get().SetConfig<float>(FName(TEXT("DirectoryWatch.UnitTestWatcher_Toggle.IntervalSeconds")), 0.05f);
+    for (int32 Index = 0; Index < 3; ++Index) {
+        FTSTicker::GetCoreTicker().Tick(0.1f);
+        FGameThreadTaskRunner::FlushInFlightTasks();
+    }
+    const uint32 ChangedSeq = Watcher.GetChangeObserver().Get();
+    TestTrue(TEXT("恢复启用后检测到新建文件触发通知"), ChangedSeq >= 1u);
+
+    for (int32 Index = 0; Index < 2; ++Index) {
+        FTSTicker::GetCoreTicker().Tick(0.1f);
+        FGameThreadTaskRunner::FlushInFlightTasks();
+    }
+    TestEqual(TEXT("目录无变化再次扫描后序号不递增"), Watcher.GetChangeObserver().Get(), ChangedSeq);
+
+    {
+        FDirectoryChangeWatcher ThreadSafeWatcher(
+            FName(TEXT("UnitTestWatcher_OffThread")),
+            FName(TEXT("UnitTestWatcher_OffThread.Enabled")),
+            TestDir
+        );
+        TFuture<void> OffThreadUpdate = Async(EAsyncExecution::ThreadPool, []() {
+            FConfigRegistry::Get().SetConfig<float>(
+                FName(TEXT("DirectoryWatch.UnitTestWatcher_OffThread.IntervalSeconds")),
+                0.2f
+            );
+        });
+        OffThreadUpdate.Wait();
+        FGameThreadTaskRunner::FlushInFlightTasks();
+    }
+    FConfigRegistry::Get().SetConfig<float>(
+        FName(TEXT("DirectoryWatch.UnitTestWatcher_OffThread.IntervalSeconds")),
+        0.3f
+    );
 
     Watcher.Stop();
     CleanupWatcherTestDirectory(TestDir);

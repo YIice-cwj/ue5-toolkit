@@ -204,6 +204,8 @@ bool FSaveGameSegmentRegistryTest::RunTest([[maybe_unused]] const FString& Param
     int32 EconomyGold = 100;
     int32 InventoryCount = 5;
     bool bFailInventoryLoad = false;
+    bool bFailEconomyRollback = false;
+    int32 EconomyLoadCalls = 0;
 
     FGameSaveSegment EconomySeg;
     EconomySeg.SegmentName = FName(TEXT("TxEconomy"));
@@ -211,7 +213,11 @@ bool FSaveGameSegmentRegistryTest::RunTest([[maybe_unused]] const FString& Param
     EconomySeg.Save = [&EconomyGold](FArchive& Ar) {
         Ar << EconomyGold;
     };
-    EconomySeg.Load = [&EconomyGold](FArchive& Ar, int32) {
+    EconomySeg.Load = [&EconomyGold, &bFailEconomyRollback, &EconomyLoadCalls](FArchive& Ar, int32) {
+        ++EconomyLoadCalls;
+        if (bFailEconomyRollback && EconomyLoadCalls >= 2) {
+            return false;
+        }
         Ar << EconomyGold;
         return !Ar.IsError();
     };
@@ -255,6 +261,16 @@ bool FSaveGameSegmentRegistryTest::RunTest([[maybe_unused]] const FString& Param
     TestTrue(TEXT("取消故障注入后重放 ApplyArchive 成功"), Registry.ApplyArchive(SlotName, *IncomingArchive).IsSuccess());
     TestEqual(TEXT("重放成功后 Economy 更新为 9999"), EconomyGold, 9999);
     TestEqual(TEXT("重放成功后 Inventory 更新为 88"), InventoryCount, 88);
+
+    bFailInventoryLoad = true;
+    bFailEconomyRollback = true;
+    EconomyLoadCalls = 0;
+    AddExpectedErrorPlain(TEXT("存档段加载失败"), EAutomationExpectedErrorFlags::Contains, 1);
+    AddExpectedErrorPlain(TEXT("回滚存档段状态失败"), EAutomationExpectedErrorFlags::Contains, 1);
+    TestTrue(
+        TEXT("回滚阶段同样失败时记录回滚异常并保持返回 SegmentLoadFailed"),
+        Registry.ApplyArchive(SlotName, *IncomingArchive).IsFailure()
+    );
 
     return true;
 }

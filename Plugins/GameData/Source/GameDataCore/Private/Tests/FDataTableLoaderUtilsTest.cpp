@@ -12,7 +12,13 @@
 #include "Misc/AutomationTest.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
 #include "Tests/FStaticDataRepositoryTestRows.h"
+
+#if PLATFORM_MAC || PLATFORM_LINUX
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FDataTableLoaderUtilsTest,
@@ -128,6 +134,25 @@ bool FDataTableLoaderUtilsTest::RunTest([[maybe_unused]] const FString& Paramete
     if (TestTrue(TEXT("字段类型不匹配 JSON 加载失败"), TypeMismatchRes.IsFailure())) {
         TestEqual(TEXT("字段类型不匹配错误码为 JsonRowValidationFailed"), TypeMismatchRes.GetError().ErrorCode, Game::DataErrorCodes::JsonRowValidationFailed);
     }
+
+#if PLATFORM_MAC || PLATFORM_LINUX
+    const FString UnreadablePath = TestDirectory / TEXT("Unreadable.json");
+    if (TestTrue(TEXT("写入待设不可读的 JSON 文件成功"), FFileHelper::SaveStringToFile(ValidJson, *UnreadablePath))) {
+        ON_SCOPE_EXIT {
+            ::chmod(TCHAR_TO_UTF8(*UnreadablePath), 0644);
+        };
+        if (::chmod(TCHAR_TO_UTF8(*UnreadablePath), 0000) == 0 && ::geteuid() != 0) {
+            const auto UnreadableRes = FDataTableLoaderUtils::LoadTableFromJson<FRepositoryTestRowA>(UnreadablePath);
+            if (TestTrue(TEXT("无读权限 JSON 文件返回失败"), UnreadableRes.IsFailure())) {
+                TestEqual(
+                    TEXT("无读权限文件错误码为 JsonReadFailed"),
+                    UnreadableRes.GetError().ErrorCode,
+                    Game::DataErrorCodes::JsonReadFailed
+                );
+            }
+        }
+    }
+#endif
 
     FileManager.DeleteDirectory(*TestDirectory, false, true);
     return true;

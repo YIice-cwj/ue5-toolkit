@@ -134,7 +134,8 @@ bool FStaticDataBinCodecTest::RunTest([[maybe_unused]] const FString& Parameters
     int32 OneTable = 1;
     FString EmptyName;
     int32 ZeroRows = 0;
-    EmptyStructWriter << ValidVersion << OneTable << EmptyName << ZeroRows;
+    uint32 TrailingPad = 0;
+    EmptyStructWriter << ValidVersion << OneTable << EmptyName << ZeroRows << TrailingPad;
     const auto EmptyStructRes = FStaticDataBinCodec::Decode(BuildFileBytesFromPayload(EmptyStructNamePayload));
     if (TestTrue(TEXT("空结构名应失败"), EmptyStructRes.IsFailure())) {
         TestEqual(TEXT("空结构名返回 IoFailure"), EmptyStructRes.GetError(), EStaticDataBinError::IoFailure);
@@ -145,7 +146,7 @@ bool FStaticDataBinCodecTest::RunTest([[maybe_unused]] const FString& Parameters
     FString ValidTableName = TEXT("ValidTable");
     int32 OneRow = 1;
     int32 ZeroLen = 0;
-    EmptyRowWriter << ValidVersion << OneTable << ValidTableName << OneRow << EmptyName << ZeroLen;
+    EmptyRowWriter << ValidVersion << OneTable << ValidTableName << OneRow << EmptyName << ZeroLen << TrailingPad;
     const auto EmptyRowRes = FStaticDataBinCodec::Decode(BuildFileBytesFromPayload(EmptyRowKeyPayload));
     if (TestTrue(TEXT("空行键应失败"), EmptyRowRes.IsFailure())) {
         TestEqual(TEXT("空行键返回 IoFailure"), EmptyRowRes.GetError(), EStaticDataBinError::IoFailure);
@@ -281,6 +282,34 @@ bool FStaticDataBinCodecTest::RunTest([[maybe_unused]] const FString& Parameters
     TestEqual(TEXT("ToDataErrorCode: TableNotFound"), FStaticDataBinCodec::ToDataErrorCode(EStaticDataBinError::TableNotFound), Game::DataErrorCodes::BinTableNotFound);
     TestEqual(TEXT("ToDataErrorCode: RowDeserializeFailed"), FStaticDataBinCodec::ToDataErrorCode(EStaticDataBinError::RowDeserializeFailed), Game::DataErrorCodes::BinRowDeserializeFailed);
     TestEqual(TEXT("ToDataErrorCode: SerializerNotFound"), FStaticDataBinCodec::ToDataErrorCode(EStaticDataBinError::SerializerNotFound), Game::DataErrorCodes::BinSerializerNotFound);
+    TestEqual(
+        TEXT("ToDataErrorCode: Unknown 回退 BinIoFailure"),
+        FStaticDataBinCodec::ToDataErrorCode(static_cast<EStaticDataBinError>(255)),
+        Game::DataErrorCodes::BinIoFailure
+    );
+
+    TMap<FName, FStaticDataBinaryTable> NoneStructTables;
+    NoneStructTables.Add(NAME_None, FStaticDataBinaryTable{});
+    const auto NoneStructEncodeRes = FStaticDataBinCodec::Encode(NoneStructTables);
+    if (TestTrue(TEXT("NAME_None 结构名表编码失败"), NoneStructEncodeRes.IsFailure())) {
+        TestEqual(TEXT("NAME_None 结构名编码返回 IoFailure"), NoneStructEncodeRes.GetError(), EStaticDataBinError::IoFailure);
+    }
+
+    TMap<FName, FStaticDataBinaryTable> NoneRowTables;
+    FStaticDataBinaryTable TableWithNoneRow;
+    TableWithNoneRow.StructName = TEXT("ValidRowOwner");
+    TableWithNoneRow.Rows.Add(NAME_None, TArray<uint8>{1, 2});
+    NoneRowTables.Add(FName(TEXT("ValidRowOwner")), MoveTemp(TableWithNoneRow));
+    const auto NoneRowEncodeRes = FStaticDataBinCodec::Encode(NoneRowTables);
+    if (TestTrue(TEXT("NAME_None 行键编码失败"), NoneRowEncodeRes.IsFailure())) {
+        TestEqual(TEXT("NAME_None 行键编码返回 IoFailure"), NoneRowEncodeRes.GetError(), EStaticDataBinError::IoFailure);
+    }
+
+    TArray<uint8> TruncatedPayloadHeaderFile;
+    TruncatedPayloadHeaderFile.SetNumZeroed(14);
+    const uint32 ValidMagicBytes = (uint32('T') << 24) | (uint32('S') << 16) | (uint32('D') << 8) | uint32('B');
+    FMemory::Memcpy(TruncatedPayloadHeaderFile.GetData(), &ValidMagicBytes, sizeof(ValidMagicBytes));
+    TestTrue(TEXT("低于最小合法文件长度时解码失败"), FStaticDataBinCodec::Decode(TruncatedPayloadHeaderFile).IsFailure());
 
     const FGameError MappedErr = FStaticDataBinCodec::MakeError(EStaticDataBinError::ChecksumMismatch);
     TestEqual(TEXT("MakeError 模块归属为 Data"), MappedErr.ModuleId, Game::ModuleId::Data);
