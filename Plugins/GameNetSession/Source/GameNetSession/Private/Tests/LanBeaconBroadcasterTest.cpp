@@ -215,6 +215,26 @@ bool FGameNetLanBeaconBroadcasterTest::RunTest([[maybe_unused]] const FString& P
     TestTrue(TEXT("超过静默淘汰阈值后新源触发闲置桶批量清理"), RateLimitHost.TestTryConsumeProbeReplyToken(TEXT("10.99.99.99")));
     TestEqual(TEXT("过期闲置来源桶全部淘汰后仅余最新 1 桶"), RateLimitHost.GetTrackedProbeSourceCount(), 1);
 
+    FGameNetRoomDescriptor InvalidHostDesc;
+    InvalidHostDesc.RoomName = TEXT("");
+    FLanBeaconBroadcaster InvalidHostBeacon;
+    TestFalse(TEXT("非法房间名 StartHosting 返回 false"), InvalidHostBeacon.StartHosting(InvalidHostDesc, 0, TEXT("127.0.0.1")));
+
+    FGameNetRoomDescriptor ValidHostDesc = HostedDesc;
+    ValidHostDesc.RoomId = TEXT("explicit-id-beacon");
+    TestTrue(TEXT("显式 RoomId 建房成功"), InvalidHostBeacon.StartHosting(ValidHostDesc, 0, TEXT("127.0.0.1")));
+    TestEqual(TEXT("显式 RoomId 原样保留"), InvalidHostBeacon.GetHostedRoom().RoomId, FString(TEXT("explicit-id-beacon")));
+    InvalidHostBeacon.Stop();
+
+    FLanBeaconBroadcaster UnstartedBeacon;
+    FGameNetLanEndpoint DummyEp;
+    DummyEp.IpAddress = TEXT("127.0.0.1");
+    DummyEp.Port = 17777;
+    TestFalse(TEXT("未运行状态 SendDiscoveryProbe 返回 false"), UnstartedBeacon.SendDiscoveryProbe(DummyEp));
+    TestFalse(TEXT("未运行状态 BroadcastAnnouncement 返回 false"), UnstartedBeacon.BroadcastAnnouncement(DummyEp));
+    TestFalse(TEXT("非法房间描述符 UpdateHostedRoom 返回 false"), InvalidHostBeacon.UpdateHostedRoom(InvalidHostDesc));
+    TestFalse(TEXT("空 WaitForIncomingData 在未启动端返回 false"), UnstartedBeacon.WaitForIncomingData(0.01));
+
     RateLimitHost.Stop();
     RateLimitClient.Stop();
     return true;

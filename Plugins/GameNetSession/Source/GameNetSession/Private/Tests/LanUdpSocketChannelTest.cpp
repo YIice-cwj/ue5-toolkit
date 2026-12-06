@@ -87,6 +87,21 @@ bool FGameNetLanUdpSocketChannelTest::RunTest([[maybe_unused]] const FString& Pa
     TestFalse(TEXT("Close 后通道关闭"), SenderChannel.IsOpen());
     TestEqual(TEXT("Close 后绑定端口归零"), ReceiverChannel.GetBoundPort(), 0);
 
+    FLanUdpSocketChannel EmptyBindChannel;
+    TestTrue(TEXT("空 BindIp 默认按 Any 绑定成功"), EmptyBindChannel.Open(TEXT(""), 0));
+    TestTrue(TEXT("重复 Open 已开启通道先关闭并重新绑定成功"), EmptyBindChannel.Open(TEXT("127.0.0.1"), 0));
+    const int32 TakenPort = EmptyBindChannel.GetBoundPort();
+    FLanUdpSocketChannel ConflictChannel;
+    TestFalse(TEXT("绑定已被占用的本地端口返回 false"), ConflictChannel.Open(TEXT("127.0.0.1"), TakenPort));
+
+    TArray<uint8> OversizedPayload;
+    OversizedPayload.Init(0x5A, 70000);
+    TestFalse(
+        TEXT("发送超出单 UDP 包最大载荷的数据报失败返回 false"),
+        EmptyBindChannel.SendTo(OversizedPayload, TEXT("127.0.0.1"), TakenPort)
+    );
+    EmptyBindChannel.Close();
+
     return true;
 }
 

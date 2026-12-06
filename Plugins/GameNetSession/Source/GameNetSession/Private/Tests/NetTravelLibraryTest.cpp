@@ -8,6 +8,11 @@
 
 #if WITH_AUTOMATION_TESTS
 
+#include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
+#include "Engine/LocalPlayer.h"
+#include "Engine/World.h"
+#include "GameFramework/PlayerController.h"
 #include "Travel/NetTravelLibrary.h"
 #include "Types/NetErrorCodes.h"
 
@@ -105,6 +110,90 @@ bool FGameNetTravelLibraryTest::RunTest([[maybe_unused]] const FString& Paramete
         EmptyConnectRes.GetError().ModuleId,
         Game::ModuleId::Net
     );
+
+    TestEqual(
+        TEXT("FGameNetRoomDescriptor::GetConnectUrl 组装标准连接串"),
+        TravelRoom.GetConnectUrl(),
+        FString(TEXT("192.168.1.25:8888"))
+    );
+
+    UGameInstance* TravelGI = NewObject<UGameInstance>(GEngine);
+    TravelGI->InitializeStandalone(FName(TEXT("GameNetTravelTestWorld")));
+    UWorld* TravelWorld = TravelGI->GetWorld();
+    TestNotNull(TEXT("Travel 测试世界有效"), TravelWorld);
+    if (TravelWorld != nullptr) {
+        TestTrue(
+            TEXT("有效世界配合空地图路径 ExecuteListenServerTravel 返回失败态"),
+            UNetTravelLibrary::ExecuteListenServerTravel(TravelWorld, TEXT(""), 7777).IsFailure()
+        );
+        TestTrue(
+            TEXT("有效世界配合合法地图 ExecuteListenServerTravel 执行 ServerTravel"),
+            UNetTravelLibrary::ExecuteListenServerTravel(TravelWorld, TEXT("/Engine/Maps/Entry"), 7777).IsSuccess()
+        );
+        TestTrue(
+            TEXT("有效世界配合非法注入 Room 调用 ExecuteClientRoomTravel 被拦截"),
+            UNetTravelLibrary::ExecuteClientRoomTravel(TravelWorld, BadTravelRoom).IsFailure()
+        );
+
+        const TGameStatusResult<void> MissingPcClientRes =
+            UNetTravelLibrary::ExecuteClientRoomTravel(TravelWorld, TravelRoom);
+        TestTrue(TEXT("无本地 PC 时 ExecuteClientRoomTravel 返回 TravelExecutionFailed"), MissingPcClientRes.IsFailure());
+        if (MissingPcClientRes.IsFailure()) {
+            TestEqual(
+                TEXT("缺少 PC 错误码精确"),
+                MissingPcClientRes.GetError().ErrorCode,
+                Game::NetErrorCodes::TravelExecutionFailed
+            );
+        }
+
+        const TGameStatusResult<void> BadConnectStrRes =
+            UNetTravelLibrary::ExecuteConnectStringTravel(TravelWorld, TEXT("127.0.0.1:7777?inject=1"));
+        TestTrue(TEXT("带注入字符 ConnectString 被安全拒绝"), BadConnectStrRes.IsFailure());
+
+        const TGameStatusResult<void> MissingPcConnectRes =
+            UNetTravelLibrary::ExecuteConnectStringTravel(TravelWorld, TEXT("127.0.0.1:7777"));
+        TestTrue(TEXT("无本地 PC 时 ExecuteConnectStringTravel 返回 TravelMissingLocalController"), MissingPcConnectRes.IsFailure());
+
+        APlayerController* LocalPC = TravelWorld->SpawnActor<APlayerController>();
+        if (TestNotNull(TEXT("生成本地 PlayerController 成功"), LocalPC)) {
+            ULocalPlayer* LocalPlayer = NewObject<ULocalPlayer>(GEngine);
+            TravelGI->AddLocalPlayer(LocalPlayer, FPlatformUserId::CreateFromInternalId(0));
+            LocalPC->SetPlayer(LocalPlayer);
+            LocalPlayer->PlayerController = LocalPC;
+            TravelWorld->AddController(LocalPC);
+            TestTrue(
+                TEXT("持有本地 PC 时 ExecuteClientRoomTravel 成功发起 ClientTravel"),
+                UNetTravelLibrary::ExecuteClientRoomTravel(TravelWorld, TravelRoom).IsSuccess()
+            );
+            TestTrue(
+                TEXT("持有本地 PC 时 ExecuteConnectStringTravel 成功发起 ClientTravel"),
+                UNetTravelLibrary::ExecuteConnectStringTravel(TravelWorld, TEXT("127.0.0.1:7777")).IsSuccess()
+            );
+            LocalPlayer->PlayerController = nullptr;
+            LocalPC->Player = nullptr;
+            TravelGI->RemoveLocalPlayer(LocalPlayer);
+        }
+    }
+    TravelGI->Shutdown();
+
+    FGameNetRoomDescriptor EmptyHostRoom = TravelRoom;
+    EmptyHostRoom.HostAddress.Empty();
+    TestTrue(
+        TEXT("空 HostAddress 客户端 URL 组装返回空串"),
+        UNetTravelLibrary::BuildClientTravelUrl(EmptyHostRoom).IsEmpty()
+    );
+    TestTrue(
+        TEXT("含非法注入 ExtraOptions 的客户端 URL 组装返回空串"),
+        UNetTravelLibrary::BuildClientTravelUrl(TravelRoom, TEXT("bad option=1")).IsEmpty()
+    );
+
+    if (UWorld* BareWorld = UWorld::CreateWorld(EWorldType::Game, false, FName(TEXT("NetTravelBareWorld")))) {
+        TestTrue(
+            TEXT("无 GameInstance 的孤立世界调用 ExecuteConnectStringTravel 返回失败"),
+            UNetTravelLibrary::ExecuteConnectStringTravel(BareWorld, TEXT("127.0.0.1:7777")).IsFailure()
+        );
+        BareWorld->DestroyWorld(false);
+    }
 
     return true;
 }

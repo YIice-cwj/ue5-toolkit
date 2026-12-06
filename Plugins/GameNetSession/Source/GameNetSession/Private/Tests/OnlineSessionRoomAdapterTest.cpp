@@ -24,6 +24,11 @@ public:
     TArray<FOnlineSessionSearchResult> MockSearchResults;
     FString MockResolvedConnectString{TEXT("10.0.0.8:7777")};
     bool bEmitForeignCallbackBeforeReal{false};
+    bool bFailCreateSession{false};
+    bool bFailFindSessions{false};
+    bool bFailJoinSession{false};
+    bool bFailDestroySession{false};
+    bool bDeferCallbacks{false};
 
     FNamedOnlineSession* AddNamedSession(FName SessionName, const FOnlineSessionSettings& SessionSettings) override {
         ActiveNamedSession = MakeUnique<FNamedOnlineSession>(SessionName, SessionSettings);
@@ -66,14 +71,19 @@ public:
         FName SessionName,
         const FOnlineSessionSettings& NewSessionSettings
     ) override {
+        if (bFailCreateSession) {
+            return false;
+        }
         LastCreatedSettings = NewSessionSettings;
         ActiveNamedSession = MakeUnique<FNamedOnlineSession>(SessionName, NewSessionSettings);
         ActiveNamedSession->HostingPlayerNum = HostingPlayerNum;
         ActiveNamedSession->SessionState = EOnlineSessionState::Pending;
-        if (bEmitForeignCallbackBeforeReal) {
-            TriggerOnCreateSessionCompleteDelegates(FName(TEXT("ForeignSession")), false);
+        if (!bDeferCallbacks) {
+            if (bEmitForeignCallbackBeforeReal) {
+                TriggerOnCreateSessionCompleteDelegates(FName(TEXT("ForeignSession")), false);
+            }
+            TriggerOnCreateSessionCompleteDelegates(SessionName, true);
         }
-        TriggerOnCreateSessionCompleteDelegates(SessionName, true);
         return true;
     }
 
@@ -94,8 +104,16 @@ public:
     }
 
     bool DestroySession(FName SessionName, const FOnDestroySessionCompleteDelegate&) override {
+        if (bFailDestroySession) {
+            return false;
+        }
         RemoveNamedSession(SessionName);
-        TriggerOnDestroySessionCompleteDelegates(SessionName, true);
+        if (!bDeferCallbacks) {
+            if (bEmitForeignCallbackBeforeReal) {
+                TriggerOnDestroySessionCompleteDelegates(FName(TEXT("ForeignSession")), false);
+            }
+            TriggerOnDestroySessionCompleteDelegates(SessionName, true);
+        }
         return true;
     }
 
@@ -121,9 +139,14 @@ public:
     }
 
     bool FindSessions(int32, const TSharedRef<FOnlineSessionSearch>& SearchSettings) override {
+        if (bFailFindSessions) {
+            return false;
+        }
         SearchSettings->SearchResults = MockSearchResults;
         SearchSettings->SearchState = EOnlineAsyncTaskState::Done;
-        TriggerOnFindSessionsCompleteDelegates(true);
+        if (!bDeferCallbacks) {
+            TriggerOnFindSessionsCompleteDelegates(true);
+        }
         return true;
     }
 
@@ -149,8 +172,16 @@ public:
     }
 
     bool JoinSession(int32, FName SessionName, const FOnlineSessionSearchResult& DesiredSession) override {
+        if (bFailJoinSession) {
+            return false;
+        }
         ActiveNamedSession = MakeUnique<FNamedOnlineSession>(SessionName, DesiredSession.Session);
-        TriggerOnJoinSessionCompleteDelegates(SessionName, EOnJoinSessionCompleteResult::Success);
+        if (!bDeferCallbacks) {
+            if (bEmitForeignCallbackBeforeReal) {
+                TriggerOnJoinSessionCompleteDelegates(FName(TEXT("ForeignSession")), EOnJoinSessionCompleteResult::UnknownError);
+            }
+            TriggerOnJoinSessionCompleteDelegates(SessionName, EOnJoinSessionCompleteResult::Success);
+        }
         return true;
     }
 
@@ -324,6 +355,7 @@ bool FGameNetOnlineSessionRoomAdapterTest::RunTest([[maybe_unused]] const FStrin
     WithoutHostReq.MaxPlayers = 6;
     MockSession->bEmitForeignCallbackBeforeReal = false;
     TestTrue(TEXT("Mock OSS 未填 HostAddress CreateRoom 成功"), Adapter.CreateRoom(nullptr, WithoutHostReq, 0));
+    TestFalse(TEXT("存在同名活跃命名会话时重复 CreateRoom 被拒绝"), Adapter.CreateRoom(nullptr, WithoutHostReq, 0));
     FString MissingHostAddress;
     TestFalse(
         TEXT("请求未填写 HostAddress 时不得写入空 GAMENET_HOST_ADDRESS"),
@@ -364,6 +396,10 @@ bool FGameNetOnlineSessionRoomAdapterTest::RunTest([[maybe_unused]] const FStrin
     TestFalse(TEXT("CreateRoom 拒绝含 '\\\\' 路径字符的 HostAddress"), Adapter.CreateRoom(nullptr, MaliciousHostReq, 0));
     MaliciousHostReq.HostAddress = TEXT("10.0.0.8 bad");
     TestFalse(TEXT("CreateRoom 拒绝含空白字符的 HostAddress"), Adapter.CreateRoom(nullptr, MaliciousHostReq, 0));
+    MaliciousHostReq.HostAddress = TEXT("   ");
+    TestFalse(TEXT("CreateRoom 拒绝纯空白裁剪后为空的 HostAddress"), Adapter.CreateRoom(nullptr, MaliciousHostReq, 0));
+    MaliciousHostReq.HostAddress = FString::ChrN(260, TEXT('a'));
+    TestFalse(TEXT("CreateRoom 拒绝超过 255 字符上限的 HostAddress"), Adapter.CreateRoom(nullptr, MaliciousHostReq, 0));
 
     FOnlineSessionSearchResult MaliciousRemoteSearchItem = SearchItemWithHost;
     MaliciousRemoteSearchItem.Session.SessionSettings.Set(
@@ -379,6 +415,77 @@ bool FGameNetOnlineSessionRoomAdapterTest::RunTest([[maybe_unused]] const FStrin
         TestFalse(TEXT("丢弃非法地址后房间 IsValid 为 false，阻断直连 Travel URL 注入"), SanitizedRoom.IsValid());
     }
 
+    Adapter.SetSessionInterfaceOverride(nullptr);
+
+    const TSharedRef<FMockOnlineSession, ESPMode::ThreadSafe> FaultSession =
+        MakeShared<FMockOnlineSession, ESPMode::ThreadSafe>();
+    FaultSession->bFailCreateSession = true;
+    FaultSession->bFailFindSessions = true;
+    FaultSession->bFailJoinSession = true;
+    FaultSession->bFailDestroySession = true;
+    Adapter.SetSessionInterfaceOverride(FaultSession);
+
+    TestFalse(TEXT("底层 CreateSession 返回 false 时 CreateRoom 清理句柄并返回 false"), Adapter.CreateRoom(nullptr, WithHostReq, 0));
+    TestFalse(TEXT("底层 FindSessions 返回 false 时 FindRooms 清理句柄并返回 false"), Adapter.FindRooms(nullptr, false, 10, 0));
+
+    FaultSession->bFailCreateSession = false;
+    FaultSession->bFailFindSessions = false;
+    FaultSession->MockSearchResults = {SearchItemWithHost};
+    TestTrue(TEXT("FaultSession CreateRoom 成功"), Adapter.CreateRoom(nullptr, WithHostReq, 0));
+    TestFalse(TEXT("DestroySession 返回 false 时 DestroyRoom 清理句柄并返回 false"), Adapter.DestroyRoom(nullptr));
+
+    FaultSession->bFailDestroySession = false;
+    FaultSession->bEmitForeignCallbackBeforeReal = true;
+    TestTrue(TEXT("FaultSession FindRooms 成功"), Adapter.FindRooms(nullptr, false, 10, 0));
+    TestFalse(TEXT("越界负下标 JoinRoomByIndex 拒绝"), Adapter.JoinRoomByIndex(nullptr, -1, 0));
+    TestFalse(TEXT("越界正下标 JoinRoomByIndex 拒绝"), Adapter.JoinRoomByIndex(nullptr, 99, 0));
+    TestFalse(TEXT("底层 JoinSession 返回 false 时 JoinRoomByIndex 返回 false"), Adapter.JoinRoomByIndex(nullptr, 0, 0));
+
+    FaultSession->bFailJoinSession = false;
+    TestTrue(TEXT("JoinRoomByIndex 忽略异源 Join 回调后成功"), Adapter.JoinRoomByIndex(nullptr, 0, 0));
+    TestTrue(TEXT("DestroyRoom 忽略异源 Destroy 回调后成功"), Adapter.DestroyRoom(nullptr));
+
+    FaultSession->bDeferCallbacks = true;
+    TestTrue(TEXT("延迟回调模式下 CreateRoom 挂载未决委托"), Adapter.CreateRoom(nullptr, WithHostReq, 0));
+    TestTrue(TEXT("延迟回调模式下 FindRooms 挂载未决委托"), Adapter.FindRooms(nullptr, false, 10, 0));
+    TestTrue(TEXT("延迟回调模式下 JoinRoomByIndex 挂载未决委托"), Adapter.JoinRoomByIndex(nullptr, 0, 0));
+    TestTrue(TEXT("延迟回调模式下 DestroyRoom 挂载未决委托"), Adapter.DestroyRoom(nullptr));
+
+    const TSharedRef<FMockOnlineSession, ESPMode::ThreadSafe> SecondSession =
+        MakeShared<FMockOnlineSession, ESPMode::ThreadSafe>();
+    TestTrue(TEXT("未清理覆盖前切换目标适配器场景模拟跨实例切换"), SecondSession->FindSessions(0, MakeShared<FOnlineSessionSearch>()));
+
+    FOnlineSessionRoomAdapter SwitchAdapter;
+    TSharedPtr<FMockOnlineSession, ESPMode::ThreadSafe> EphemeralSessionA =
+        MakeShared<FMockOnlineSession, ESPMode::ThreadSafe>();
+    EphemeralSessionA->bDeferCallbacks = true;
+    const TSharedRef<FMockOnlineSession, ESPMode::ThreadSafe> SessionB =
+        MakeShared<FMockOnlineSession, ESPMode::ThreadSafe>();
+    SessionB->bDeferCallbacks = true;
+    SwitchAdapter.SetSessionInterfaceOverride(EphemeralSessionA);
+    TestTrue(TEXT("首会话挂起 Create 句柄以验证跨实例清理"), SwitchAdapter.CreateRoom(nullptr, WithHostReq, 0));
+    TestTrue(TEXT("首会话挂起 Find 句柄以验证跨实例清理"), SwitchAdapter.FindRooms(nullptr, false, 10, 0));
+    SwitchAdapter.SetSessionInterfaceOverride(SessionB);
+    TestTrue(TEXT("切换至新会话发起 FindRooms 时必须自动清理旧会话残留句柄"), SwitchAdapter.FindRooms(nullptr, false, 10, 0));
+
+    SwitchAdapter.SetSessionInterfaceOverride(nullptr);
+    EphemeralSessionA.Reset();
+    TestFalse(TEXT("BoundSessionInterface 弱引用失效且无有效上下文时回退解析并安全返回 false"), SwitchAdapter.DestroyRoom(nullptr));
+
+    FOnlineSessionRoomAdapter RebindAdapter;
+    TSharedPtr<FMockOnlineSession, ESPMode::ThreadSafe> ExpiringBound =
+        MakeShared<FMockOnlineSession, ESPMode::ThreadSafe>();
+    ExpiringBound->bDeferCallbacks = true;
+    RebindAdapter.SetSessionInterfaceOverride(ExpiringBound);
+    TestTrue(TEXT("绑定可释放 Override 会话并挂起 FindRooms"), RebindAdapter.FindRooms(nullptr, false, 10, 0));
+    ExpiringBound.Reset();
+    TestFalse(
+        TEXT("弱绑定会话析构后 ResolveBoundOrFallbackSession 回退至 WorldContext 查询无 OSS 返回 false"),
+        RebindAdapter.DestroyRoom(nullptr)
+    );
+    RebindAdapter.SetSessionInterfaceOverride(nullptr);
+
+    Adapter.Shutdown(nullptr);
     Adapter.SetSessionInterfaceOverride(nullptr);
     return true;
 }

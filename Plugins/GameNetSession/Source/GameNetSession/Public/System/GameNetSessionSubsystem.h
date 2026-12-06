@@ -14,6 +14,8 @@
 
 #include "GameNetSessionSubsystem.generated.h"
 
+class IOnlineSession;
+
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnGameNetSessionStateChanged, EGameNetSessionState, NewState);
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnGameNetSessionStateChangedNative, EGameNetSessionState);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnGameNetLanRoomDiscovered, const FGameNetRoomDescriptor&, Room);
@@ -192,6 +194,14 @@ public:
      */
     [[nodiscard]] const TArray<FGameNetRoomDescriptor>& GetOnlineSearchResultsRef() const noexcept {
         return OnlineAdapter.GetCachedRooms();
+    }
+
+    /**
+     * @brief 注入自定义 OnlineSession 接口覆盖实现（仅供自动化测试离线验证在线流程）
+     * @param InSessionInterface 自定义会话接口共享指针
+     */
+    void SetOnlineSessionInterfaceOverride(TSharedPtr<IOnlineSession, ESPMode::ThreadSafe> InSessionInterface) {
+        OnlineAdapter.SetSessionInterfaceOverride(MoveTemp(InSessionInterface));
     }
 
     /**
