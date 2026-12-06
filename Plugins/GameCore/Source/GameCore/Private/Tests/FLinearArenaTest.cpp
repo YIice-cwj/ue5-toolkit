@@ -167,6 +167,24 @@ bool FLinearArenaScopeMarkerAndDestructorsTest::RunTest([[maybe_unused]] const F
 
     FLinearArena::FScopeMarker OuterMarker = AssignTarget.CreateScopeMarker();
     FLinearArena::FScopeMarker MovedMarker(MoveTemp(OuterMarker));
+    {
+        int32 TrackedDestructions = 0;
+        FLinearArena MoveAssignArena(512);
+        FLinearArena::FScopeMarker TargetMarker = MoveAssignArena.CreateScopeMarker();
+        MoveAssignArena.New<FDestructorProbe>(&TrackedDestructions, 1);
+
+        FLinearArena::FScopeMarker InnerMarker = MoveAssignArena.CreateScopeMarker();
+        TargetMarker = MoveTemp(InnerMarker);
+        TestEqual(TEXT("覆盖移动赋值作用域标记后原内层对象析构"), TrackedDestructions, 1);
+
+        MoveAssignArena.New<FDestructorProbe>(&TrackedDestructions, 2);
+        FLinearArena::FScopeMarker* SelfPtr = &TargetMarker;
+        TargetMarker = MoveTemp(*SelfPtr);
+        TestEqual(TEXT("自移动赋值不误析构当前活跃对象"), TrackedDestructions, 1);
+    }
+
+    TestNull(TEXT("SIZE_MAX 溢出申请安全返回 nullptr"), AssignTarget.Allocate(SIZE_MAX, 16));
+
     TestEqual(TEXT("移动作用域标记后活跃深度保持为 1"), AssignTarget.GetActiveScopeCount(), 1);
 
     return true;
@@ -208,8 +226,14 @@ bool FLinearArenaMultiChunkAndConcurrencyTest::RunTest([[maybe_unused]] const FS
     TestEqual(TEXT("Reset 游标归零"), Arena.GetTotalAllocatedBytes(), static_cast<size_t>(0));
     TestEqual(TEXT("Reset 保留已申请块总容量供零 Malloc 复用"), Arena.GetTotalCapacityBytes(), CapacityBeforeReset);
 
-    uint8* ReusedAlloc = static_cast<uint8*>(Arena.Allocate(1200, 8));
-    TestNotNull(TEXT("Reset 后大块连续分配无需额外 Malloc 顺利复用"), ReusedAlloc);
+    uint8* ReusedFirstAlloc = static_cast<uint8*>(Arena.Allocate(600, 8));
+    TestNotNull(TEXT("Reset 后首块连续分配成功"), ReusedFirstAlloc);
+    uint8* ReusedSecondAlloc = static_cast<uint8*>(Arena.Allocate(800, 8));
+    TestNotNull(TEXT("Reset 后次块连续复用已分配内存成功"), ReusedSecondAlloc);
+    TestEqual(TEXT("Reset 后零额外 Malloc 复用既有块总容量"), Arena.GetTotalCapacityBytes(), CapacityBeforeReset);
+
+    uint8* OversizedAlloc = static_cast<uint8*>(Arena.Allocate(3000, 8));
+    TestNotNull(TEXT("超出次块容量时回收旧后继块并扩容"), OversizedAlloc);
 
     constexpr int32 WorkerCount = 8;
     std::atomic<int32> ConcurrentSuccessCount{0};

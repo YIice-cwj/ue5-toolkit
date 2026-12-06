@@ -8,7 +8,7 @@
 #include "Async/Async.h"
 #include "Async/TaskGraphInterfaces.h"
 #include "HAL/CriticalSection.h"
-#include "HAL/PlatformProcess.h"
+#include "HAL/Event.h"
 #include "HAL/PlatformTime.h"
 #include "Misc/ScopeLock.h"
 
@@ -17,9 +17,73 @@
 namespace {
 
 std::atomic<int32> GInFlightBackgroundTasks{0};
+std::atomic<int32> GActiveFlushWaiters{0};
 std::atomic<uint64> GTaskCancelEpoch{1ULL};
 FCriticalSection GActiveTasksLock;
 TArray<UE::Tasks::FTask> GActiveTasks;
+FCriticalSection GFlushWakeLock;
+TArray<FEvent*> GFlushWakeEvents;
+
+/**
+ * @brief 唤醒所有正在排空等待中的 FlushInFlightTasks 调用方
+ */
+void NotifyFlushWaiters() noexcept {
+    FScopeLock Lock(&GFlushWakeLock);
+    for (FEvent* WakeEvent : GFlushWakeEvents) {
+        if (WakeEvent != nullptr) {
+            WakeEvent->Trigger();
+        }
+    }
+}
+
+/**
+ * @brief 仅当存在活跃排空等待者时触发唤醒（常态热路径零锁开销）
+ */
+void NotifyFlushWaitersIfActive() noexcept {
+    if (GActiveFlushWaiters.load(std::memory_order_seq_cst) > 0) {
+        NotifyFlushWaiters();
+    }
+}
+
+/**
+ * @brief 清理任务追踪表中已完成的底层任务句柄
+ */
+void PruneCompletedActiveTasks() {
+    FScopeLock Lock(&GActiveTasksLock);
+    GActiveTasks.RemoveAllSwap([](const UE::Tasks::FTask& Existing) {
+        return Existing.IsCompleted();
+    }, EAllowShrinking::No);
+}
+
+/**
+ * @brief FlushInFlightTasks 栈局部唤醒事件注册 RAII 守卫，保证析构前安全注销
+ */
+struct FScopedFlushWaiter {
+    /**
+     * @brief 注册局部唤醒事件并递增活跃排空等待者计数
+     * @param InWakeEvent 栈局部自动复位同步事件指针
+     */
+    explicit FScopedFlushWaiter(FEvent* InWakeEvent) noexcept
+        : WakeEvent(InWakeEvent) {
+        FScopeLock Lock(&GFlushWakeLock);
+        GFlushWakeEvents.Add(WakeEvent);
+        GActiveFlushWaiters.fetch_add(1, std::memory_order_seq_cst);
+    }
+
+    /**
+     * @brief 从唤醒表中注销事件并递减活跃排空等待者计数
+     */
+    ~FScopedFlushWaiter() noexcept {
+        FScopeLock Lock(&GFlushWakeLock);
+        GFlushWakeEvents.RemoveSingleSwap(WakeEvent, EAllowShrinking::No);
+        GActiveFlushWaiters.fetch_sub(1, std::memory_order_seq_cst);
+    }
+
+    FScopedFlushWaiter(const FScopedFlushWaiter&) = delete;
+    FScopedFlushWaiter& operator=(const FScopedFlushWaiter&) = delete;
+
+    FEvent* WakeEvent = nullptr;
+};
 
 /**
  * @brief 在飞任务计数 RAII 守卫
@@ -28,7 +92,9 @@ struct FScopedInFlightTaskTracker {
     FScopedInFlightTaskTracker() noexcept = default;
 
     ~FScopedInFlightTaskTracker() noexcept {
-        GInFlightBackgroundTasks.fetch_sub(1, std::memory_order_acq_rel);
+        if (GInFlightBackgroundTasks.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            NotifyFlushWaiters();
+        }
     }
 
     FScopedInFlightTaskTracker(const FScopedInFlightTaskTracker&) = delete;
@@ -225,6 +291,7 @@ void FGameThreadTaskRunner::RunOnGameThread(TWeakObjectPtr<UObject> Owner, TFunc
         }
         GameThreadWork();
     });
+    NotifyFlushWaitersIfActive();
 }
 
 /**
@@ -242,6 +309,7 @@ void FGameThreadTaskRunner::RunOnGameThread(TFunction<void()> GameThreadWork) {
         }
         GameThreadWork();
     });
+    NotifyFlushWaitersIfActive();
 }
 
 /**
@@ -260,46 +328,69 @@ int32 FGameThreadTaskRunner::GetInFlightTaskCount() noexcept {
 }
 
 /**
- * @brief 等待所有已派发的后台在飞任务执行完毕（主线程安全等待并泵送续体队列，消除自旋死锁，供模块关停或单元测试排空使用）
+ * @brief 等待所有已派发的后台在飞任务执行完毕（事件驱动零休眠等待并按需泵送主线程续体队列，供模块关停或单元测试排空使用）
  * @param TimeoutSeconds 最大等待超时秒数
  * @return 超时前全部在飞任务排空返回 true
  */
 bool FGameThreadTaskRunner::FlushInFlightTasks(double TimeoutSeconds) {
-    const double ClampedTimeout = FMath::Max(0.0, TimeoutSeconds);
-    const double Deadline = FPlatformTime::Seconds() + ClampedTimeout;
-
-    TArray<UE::Tasks::FTask> Snapshot;
-    {
-        FScopeLock Lock(&GActiveTasksLock);
-        Snapshot = GActiveTasks;
-    }
-
-    for (const UE::Tasks::FTask& Task : Snapshot) {
-        if (Task.IsValid() && !Task.IsCompleted()) {
-            const double Remaining = FMath::Max(0.0, Deadline - FPlatformTime::Seconds());
-            Task.Wait(FTimespan::FromSeconds(Remaining));
-        }
-    }
-
-    while (GInFlightBackgroundTasks.load(std::memory_order_acquire) > 0) {
-        if (FPlatformTime::Seconds() >= Deadline) {
-            return GInFlightBackgroundTasks.load(std::memory_order_acquire) == 0;
-        }
+    if (GInFlightBackgroundTasks.load(std::memory_order_acquire) == 0) {
         if (IsInGameThread()) {
             FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
         }
-        FPlatformProcess::Sleep(0.001f);
+        PruneCompletedActiveTasks();
+        return true;
+    }
+
+    const double ClampedTimeout = FMath::Max(0.0, TimeoutSeconds);
+    const double Deadline = FPlatformTime::Seconds() + ClampedTimeout;
+    FEventRef WakeEvent(EEventMode::AutoReset);
+    const FScopedFlushWaiter WaiterGuard(WakeEvent.Get());
+
+    while (true) {
+        if (IsInGameThread()) {
+            FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+        }
+
+        if (GInFlightBackgroundTasks.load(std::memory_order_acquire) == 0) {
+            break;
+        }
+
+        const double RemainingSeconds = Deadline - FPlatformTime::Seconds();
+        if (RemainingSeconds <= 0.0) {
+            return GInFlightBackgroundTasks.load(std::memory_order_acquire) == 0;
+        }
+
+        if (!IsInGameThread()) {
+            TArray<UE::Tasks::FTask> Snapshot;
+            {
+                FScopeLock Lock(&GActiveTasksLock);
+                Snapshot = GActiveTasks;
+            }
+            bool bWaitedTask = false;
+            for (const UE::Tasks::FTask& Task : Snapshot) {
+                if (Task.IsValid() && !Task.IsCompleted()) {
+                    const double TaskRemaining = FMath::Max(0.0, Deadline - FPlatformTime::Seconds());
+                    Task.Wait(FTimespan::FromSeconds(TaskRemaining));
+                    bWaitedTask = true;
+                }
+            }
+            if (bWaitedTask) {
+                continue;
+            }
+        }
+
+        const uint32 WaitMs = static_cast<uint32>(FMath::Clamp(
+            FMath::CeilToDouble(RemainingSeconds * 1000.0),
+            1.0,
+            static_cast<double>(MAX_uint32 - 1)
+        ));
+        WakeEvent->Wait(WaitMs);
     }
 
     if (IsInGameThread()) {
         FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
     }
 
-    {
-        FScopeLock Lock(&GActiveTasksLock);
-        GActiveTasks.RemoveAllSwap([](const UE::Tasks::FTask& Existing) {
-            return Existing.IsCompleted();
-        }, EAllowShrinking::No);
-    }
+    PruneCompletedActiveTasks();
     return true;
 }

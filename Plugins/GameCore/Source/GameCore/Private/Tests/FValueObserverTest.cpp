@@ -11,6 +11,7 @@
 #include "Async/Async.h"
 #include "Engine/GameInstance.h"
 #include "Misc/AutomationTest.h"
+#include "UObject/StrongObjectPtr.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGameValueObserverReplayTest, "Game.Core.Listener.Observer.ReplayAndToggle",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -205,85 +206,42 @@ bool FGameValueObserverOwnerLifecycleAndInitialValueTest::RunTest([[maybe_unused
     TestEqual(TEXT("const FValueObserver::NumListeners 可正常调用"), ConstObserverRef.NumListeners(), 1);
     TestTrue(TEXT("const FValueObserver::HasListeners 可正常调用"), ConstObserverRef.HasListeners());
 
-    return true;
-}
+    {
+        FObserverSubscription EmptySub;
+        FObserverSubscription MovedEmptySub(MoveTemp(EmptySub));
+        TestFalse(TEXT("空 FObserverSubscription 移动构造后保持非活跃"), MovedEmptySub.IsActive());
+        const TSharedRef<FObserverSubscription> TempActive = Observer.Subscribe([](const int32&) {});
+        FObserverSubscription AssignTarget;
+        AssignTarget = MoveTemp(*TempActive);
+        TestTrue(TEXT("FObserverSubscription 移动赋值接管订阅"), AssignTarget.IsActive());
+        TestFalse(TEXT("源订阅句柄移动后归零失活"), TempActive->IsActive());
+        AssignTarget.Reset();
+    }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FGameListenerHubTest,
-    "Game.Core.Listener.ListenerHub.FullLifecycle",
-    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
-)
+    {
+        TStrongObjectPtr<UGameInstance> ThreadOwner(NewObject<UGameInstance>(GetTransientPackage()));
+        std::atomic<int32> CrossThreadVal{0};
+        std::atomic<int32> WorkerSeenListeners{-1};
+        const TSharedRef<FObserverSubscription> CrossSub = Observer.Subscribe(
+            ThreadOwner.Get(),
+            [&CrossThreadVal](const int32& NewVal) {
+                if (IsInGameThread()) {
+                    CrossThreadVal.store(NewVal, std::memory_order_release);
+                }
+            }
+        );
 
-/**
- * @brief 验证 FListenerHub 事件总线全生命周期（注册、广播、COW 多监听、类型指纹防伪、退订与重置）
- * @param Parameters 自动化测试参数
- * @return 全部断言通过返回 true
- */
-bool FGameListenerHubTest::RunTest([[maybe_unused]] const FString& Parameters) {
-    FListenerHub& Hub = FListenerHub::Get();
-    Hub.Reset();
+        TFuture<void> WorkerFuture = Async(EAsyncExecution::Thread, [&Observer, &WorkerSeenListeners]() {
+            WorkerSeenListeners.store(Observer.NumListeners(), std::memory_order_release);
+            Observer.Set(777);
+        });
+        WorkerFuture.Wait();
+        FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
 
-    TestTrue(TEXT("初始状态事件总线为空"), Hub.IsEmpty());
-    TestEqual(TEXT("初始事件通道数为 0"), Hub.Num(), 0);
-
-    const FName TestEvent(TEXT("UnitTest.Event.PlayerDamaged"));
-    TestFalse(TEXT("未注册事件 Contains 返回 false"), Hub.Contains(TestEvent));
-    TestFalse(TEXT("未注册事件 HasListeners 返回 false"), Hub.HasListeners(TestEvent));
-    TestEqual(TEXT("未注册事件 NumListeners 返回 0"), Hub.NumListeners(TestEvent), 0);
-
-    TestFalse(TEXT("未注册事件 Emit 安全返回 false"), Hub.Emit(TestEvent, 100));
-    TestFalse(TEXT("NAME_None 事件 Emit 安全返回 false"), Hub.Emit(NAME_None, 100));
-
-    const TSharedRef<FObserverSubscription> NoneSub = Hub.Subscribe<int32>(NAME_None, [](const int32&) {});
-    TestFalse(TEXT("NAME_None 事件 Subscribe 返回非活跃句柄"), NoneSub->IsActive());
-
-    int32 Listener1Val = 0;
-    int32 Listener2Val = 0;
-
-    TSharedPtr<FObserverSubscription> Sub1 = Hub.Subscribe<int32>(TestEvent, [&Listener1Val](const int32& Damage) {
-        Listener1Val = Damage;
-    });
-
-    TestTrue(TEXT("有效注册后 Contains 返回 true"), Hub.Contains(TestEvent));
-    TestFalse(TEXT("注册后总线非空"), Hub.IsEmpty());
-    TestEqual(TEXT("事件通道数为 1"), Hub.Num(), 1);
-    TestTrue(TEXT("HasListeners 返回 true"), Hub.HasListeners(TestEvent));
-    TestEqual(TEXT("NumListeners 为 1"), Hub.NumListeners(TestEvent), 1);
-    TestTrue(TEXT("Sub1 处于活跃状态"), Sub1->IsActive());
-    TestTrue(TEXT("Sub1 订阅 ID 有效"), Sub1->GetSubscriptionId() > 0);
-
-    TSharedPtr<FObserverSubscription> Sub2 = Hub.Subscribe<int32>(TestEvent, [&Listener2Val](const int32& Damage) {
-        Listener2Val = Damage;
-    });
-    TestEqual(TEXT("追加订阅后 NumListeners 为 2"), Hub.NumListeners(TestEvent), 2);
-
-    TestTrue(TEXT("成功触发事件广播"), Hub.Emit(TestEvent, 50));
-    TestEqual(TEXT("监听者 1 收到载荷"), Listener1Val, 50);
-    TestEqual(TEXT("监听者 2 收到载荷"), Listener2Val, 50);
-
-    TestFalse(TEXT("不同载荷类型 Emit 被类型指纹安全拦截"), Hub.Emit(TestEvent, FString(TEXT("NotAnInt"))));
-
-    AddExpectedErrorPlain(TEXT("已注册为其他载荷类型"), EAutomationExpectedErrorFlags::Contains, 1);
-    const TSharedRef<FObserverSubscription> MismatchSub = Hub.Subscribe<FString>(TestEvent, [](const FString&) {});
-    TestFalse(TEXT("不同载荷类型 Subscribe 被类型指纹拦截返回非活跃句柄"), MismatchSub->IsActive());
-    TestEqual(TEXT("拦截后 NumListeners 依然为 2"), Hub.NumListeners(TestEvent), 2);
-
-    Sub1->Reset();
-    TestFalse(TEXT("Sub1 退订后处于非活跃状态"), Sub1->IsActive());
-    TestEqual(TEXT("退订后 NumListeners 降为 1"), Hub.NumListeners(TestEvent), 1);
-
-    TestTrue(TEXT("再次触发广播"), Hub.Emit(TestEvent, 80));
-    TestEqual(TEXT("已退订监听者 1 不再更新"), Listener1Val, 50);
-    TestEqual(TEXT("活跃监听者 2 收到新载荷"), Listener2Val, 80);
-
-    Sub2.Reset();
-    TestEqual(TEXT("所有监听者退订后 NumListeners 为 0"), Hub.NumListeners(TestEvent), 0);
-    TestFalse(TEXT("无监听者时 HasListeners 为 false"), Hub.HasListeners(TestEvent));
-
-    Hub.Reset();
-    TestTrue(TEXT("Reset 后总线恢复为空"), Hub.IsEmpty());
-    TestEqual(TEXT("Reset 后通道数归零"), Hub.Num(), 0);
-    TestFalse(TEXT("Reset 后原通道不再存在"), Hub.Contains(TestEvent));
+        TestTrue(TEXT("工作线程查询 NumListeners 成功"), WorkerSeenListeners.load(std::memory_order_acquire) >= 1);
+        TestEqual(TEXT("工作线程 Set 通过主线程派发器安全通知 Owner"), CrossThreadVal.load(std::memory_order_acquire), 777);
+        CrossSub->Reset();
+    }
 
     return true;
 }

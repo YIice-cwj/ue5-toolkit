@@ -4,12 +4,14 @@
  */
 
 #include "Async/FGameThreadTaskRunner.h"
+#include "Async/FCancellationTokenSource.h"
 
 #if WITH_AUTOMATION_TESTS
 
 #include "Async/Async.h"
 #include "Async/TaskGraphInterfaces.h"
 #include "Engine/GameInstance.h"
+#include "HAL/Event.h"
 #include "Misc/AutomationTest.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGameTaskRunnerBasicContinuationTest, "Game.Core.Async.Tasks.TaskRunner.BasicContinuation",
@@ -164,7 +166,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGameTaskRunnerFlushTest, "Game.Core.Async.Task
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 /**
- * @brief 验证主线程安全排空在飞任务并消除自旋死锁
+ * @brief 验证事件驱动排空在飞任务、泵送主线程续体以及超时边界处理
  * @param Parameters 自动化框架参数（未使用）
  * @return 断言全部通过返回 true
  */
@@ -184,6 +186,100 @@ bool FGameTaskRunnerFlushTest::RunTest([[maybe_unused]] const FString& Parameter
     TestTrue(TEXT("FlushInFlightTasks 超时前排空成功"), bFlushed);
     TestEqual(TEXT("全部 5 个任务均已完成"), CompletedCount.load(std::memory_order_relaxed), 5);
     TestEqual(TEXT("排空后在飞任务数为 0"), FGameThreadTaskRunner::GetInFlightTaskCount(), 0);
+
+    FEventRef ContinuationDone(EEventMode::AutoReset);
+    std::atomic<bool> bContinuationRan{false};
+    FGameThreadTaskRunner::Run(
+        FCancellationToken::None(),
+        [&ContinuationDone, &bContinuationRan]() {
+            FGameThreadTaskRunner::RunOnGameThread([&ContinuationDone, &bContinuationRan]() {
+                bContinuationRan.store(IsInGameThread(), std::memory_order_release);
+                ContinuationDone->Trigger();
+            });
+            ContinuationDone->Wait(2000);
+        }
+    );
+
+    TestTrue(TEXT("含主线程续体等待的后台任务可被事件驱动排空且零死锁"), FGameThreadTaskRunner::FlushInFlightTasks(5.0));
+    TestTrue(TEXT("排空过程中主线程续体被泵送执行"), bContinuationRan.load(std::memory_order_acquire));
+    TestEqual(TEXT("续体任务排空后在飞计数归零"), FGameThreadTaskRunner::GetInFlightTaskCount(), 0);
+
+    FEventRef StartedEvent(EEventMode::AutoReset);
+    FEventRef ReleaseGate(EEventMode::ManualReset);
+    FGameThreadTaskRunner::Run(
+        FCancellationToken::None(),
+        [&StartedEvent, &ReleaseGate]() {
+            StartedEvent->Trigger();
+            ReleaseGate->Wait(5000);
+        }
+    );
+
+    TestTrue(TEXT("受门控的后台任务已启动"), StartedEvent->Wait(2000));
+    TestFalse(TEXT("在飞任务阻塞时短超时 FlushInFlightTasks 应返回 false"), FGameThreadTaskRunner::FlushInFlightTasks(0.01));
+    ReleaseGate->Trigger();
+    TestTrue(TEXT("释放门控后 FlushInFlightTasks 排空返回 true"), FGameThreadTaskRunner::FlushInFlightTasks(5.0));
+    TestEqual(TEXT("全部任务退出后在飞计数为 0"), FGameThreadTaskRunner::GetInFlightTaskCount(), 0);
+
+    {
+        FGameAsyncTaskHandle EmptyHandle;
+        EmptyHandle.Cancel();
+        TestTrue(TEXT("空句柄 WaitWithTimeout 立即返回 true"), EmptyHandle.WaitWithTimeout(FTimespan::FromSeconds(0.1)));
+        TestFalse(TEXT("空句柄 Cancel 后 IsCancelled 为 false"), EmptyHandle.IsCancelled());
+
+        FCancellationTokenSource PreCancelled;
+        PreCancelled.Cancel();
+        TestFalse(TEXT("预取消令牌 Run 返回空句柄"), FGameThreadTaskRunner::Run(PreCancelled.GetToken(), []() {}).IsValid());
+        UGameInstance* TempOwner = NewObject<UGameInstance>(GetTransientPackage());
+        TestFalse(TEXT("空任务回调 Run 返回空句柄"), FGameThreadTaskRunner::Run(TempOwner, nullptr).IsValid());
+        FGameThreadTaskRunner::RunOnGameThread(nullptr);
+        FGameThreadTaskRunner::RunOnGameThread(TempOwner, nullptr);
+
+        std::atomic<bool> bWaitedWorkRan{false};
+        FGameAsyncTaskHandle ValidWaitHandle = FGameThreadTaskRunner::Run(
+            FCancellationToken::None(),
+            [&bWaitedWorkRan]() {
+                bWaitedWorkRan.store(true, std::memory_order_release);
+            }
+        );
+        ValidWaitHandle.Wait();
+        TestTrue(TEXT("ValidHandle.Wait 阻塞等待任务完成后标志已写入"), bWaitedWorkRan.load(std::memory_order_acquire));
+
+        FEventRef GateStarted(EEventMode::AutoReset);
+        FEventRef GateRelease(EEventMode::ManualReset);
+        std::atomic<bool> bFlushedFromWorker{false};
+        FGameThreadTaskRunner::Run(
+            FCancellationToken::None(),
+            [&GateStarted, &GateRelease]() {
+                GateStarted->Trigger();
+                GateRelease->Wait(5000);
+            }
+        );
+        TestTrue(TEXT("待后台 Flush 任务已启动"), GateStarted->Wait(2000));
+        TFuture<void> WorkerFlushFuture = Async(EAsyncExecution::Thread, [&bFlushedFromWorker]() {
+            bFlushedFromWorker.store(FGameThreadTaskRunner::FlushInFlightTasks(5.0), std::memory_order_release);
+        });
+        GateRelease->Trigger();
+        WorkerFlushFuture.Wait();
+        TestTrue(TEXT("后台线程调用 FlushInFlightTasks 事件驱动排空成功"), bFlushedFromWorker.load(std::memory_order_acquire));
+
+        std::atomic<bool> bClearedEpochSkipped{false};
+        FEventRef EpochGate(EEventMode::ManualReset);
+        FGameThreadTaskRunner::Run(
+            FCancellationToken::None(),
+            [&EpochGate, &bClearedEpochSkipped]() {
+                EpochGate->Wait(5000);
+                FGameThreadTaskRunner::RunOnGameThread([&bClearedEpochSkipped]() {
+                    bClearedEpochSkipped.store(true, std::memory_order_release);
+                });
+            }
+        );
+        FGameThreadTaskRunner::CancelAllPendingTasks();
+        EpochGate->Trigger();
+        TestTrue(TEXT("CancelAllPendingTasks 后旧纪元 任务排空成功"), FGameThreadTaskRunner::FlushInFlightTasks(5.0));
+        FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+        TestFalse(TEXT("CancelAllPendingTasks 旧纪元在飞任务派发的续体被纪元校验跳过"), bClearedEpochSkipped.load(std::memory_order_acquire));
+    }
+
     return true;
 }
 

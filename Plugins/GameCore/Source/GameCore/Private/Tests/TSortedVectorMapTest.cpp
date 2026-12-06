@@ -209,6 +209,25 @@ bool FSortedVectorMapRangeAndBatchTest::RunTest([[maybe_unused]] const FString& 
     TestFalse(TEXT("值修改后克隆字典不再相等"), Map == MapClone);
     TestTrue(TEXT("值修改后克隆字典不相等为真"), Map != MapClone);
 
+    {
+        int32 KeyTmp = 20;
+        FString ValTmp = TEXT("MovedTwenty");
+        TestFalse(TEXT("移动语义 Add 更新已有键返回 false"), Map.Add(MoveTemp(KeyTmp), MoveTemp(ValTmp)));
+        TestEqual(TEXT("移动语义 Add 更新值生效"), Map[20], TEXT("MovedTwenty"));
+
+        Map.AppendOrAssign(TConstArrayView<FEntry>{});
+        TestEqual(TEXT("空切片 AppendOrAssign 不改变字典条目数"), Map.Num(), 6);
+
+        int32 InvertedHits = 0;
+        Map.ForRange(100, 10, [&InvertedHits](const int32&, const FString&) {
+            ++InvertedHits;
+        });
+        TestEqual(TEXT("倒置区间 ForRange 触发次数为 0"), InvertedHits, 0);
+
+        MapClone.Remove(99);
+        TestFalse(TEXT("尺寸不等字典 == 比较返回 false"), Map == MapClone);
+    }
+
     return true;
 }
 

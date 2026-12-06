@@ -309,6 +309,54 @@ bool FGameStateMachineStopInExitCallbackTest::RunTest([[maybe_unused]] const FSt
     TestEqual(TEXT("Idle 的 OnExit 回调必须严格仅触发 1 次，绝不重复重入"), IdleExitInvocations, 1);
     TestEqual(TEXT("目标态 Combat 的 OnEnter 绝不触发"), CombatEnterInvocations, 0);
 
+    {
+        TGameStateMachine<ETestActorState> BoundaryFsm;
+        BoundaryFsm.RegisterState(ETestActorState::Idle, {nullptr, nullptr, nullptr});
+        BoundaryFsm.RegisterState(ETestActorState::Patrol, {nullptr, nullptr, nullptr});
+        BoundaryFsm.RegisterState(ETestActorState::Combat, {nullptr, nullptr, nullptr});
+
+        BoundaryFsm.AddTransition(ETestActorState::Idle, ETestActorState::Patrol, [&BoundaryFsm]() {
+            BoundaryFsm.AddTransition(ETestActorState::Idle, ETestActorState::Combat, []() { return true; }, 20);
+            BoundaryFsm.Stop();
+            return true;
+        }, 10);
+        BoundaryFsm.Start(ETestActorState::Idle);
+        BoundaryFsm.Update(0.016f);
+        TestFalse(TEXT("Guard 内 Stop() 安全中止当前步进并停留在 Idle"), BoundaryFsm.IsRunning());
+
+        TGameStateMachine<ETestActorState> RestartFsm;
+        int32 RestartIdleExits = 0;
+        int32 RestartPatrolEnters = 0;
+        RestartFsm.RegisterState(ETestActorState::Idle, {nullptr, nullptr, [&RestartIdleExits](ETestActorState) { ++RestartIdleExits; }});
+        RestartFsm.RegisterState(ETestActorState::Patrol, {
+            [&RestartPatrolEnters, &RestartFsm](ETestActorState) {
+                ++RestartPatrolEnters;
+                RestartFsm.ChangeState(ETestActorState::Patrol);
+                RestartFsm.ChangeState(ETestActorState::Combat);
+            },
+            nullptr,
+            nullptr
+        });
+        RestartFsm.RegisterState(ETestActorState::Combat, {nullptr, nullptr, nullptr});
+        RestartFsm.Start(ETestActorState::Idle);
+        RestartFsm.Start(ETestActorState::Patrol);
+        TestEqual(TEXT("运行中再次 Start 自动触发原态 Exit"), RestartIdleExits, 1);
+        TestEqual(TEXT("Patrol OnEnter 排入同态后继 Combat 正常推进至 Combat"), RestartFsm.GetCurrentState(), ETestActorState::Combat);
+
+        TGameStateMachine<ETestActorState> EnterStopFsm;
+        EnterStopFsm.RegisterState(ETestActorState::Idle, {nullptr, nullptr, nullptr});
+        EnterStopFsm.RegisterState(ETestActorState::Patrol, {
+            [&EnterStopFsm](ETestActorState) {
+                EnterStopFsm.Stop();
+            },
+            nullptr,
+            nullptr
+        });
+        EnterStopFsm.Start(ETestActorState::Idle);
+        EnterStopFsm.ChangeState(ETestActorState::Patrol);
+        TestFalse(TEXT("OnEnter 内 Stop() 中止后继跃迁"), EnterStopFsm.IsRunning());
+    }
+
     return true;
 }
 

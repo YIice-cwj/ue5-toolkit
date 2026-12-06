@@ -146,6 +146,10 @@ bool FGameListenerHubErrorBranchesTest::RunTest([[maybe_unused]] const FString& 
     const TSharedRef<FObserverSubscription> NullSub = Hub.Subscribe<int32>(EventName, nullptr);
     TestFalse(TEXT("空回调订阅返回无效句柄"), NullSub->IsActive());
 
+    TestFalse(TEXT("NAME_None 事件 Emit 安全返回 false"), Hub.Emit(NAME_None, 100));
+    const TSharedRef<FObserverSubscription> NoneSub = Hub.Subscribe<int32>(NAME_None, [](const int32&) {});
+    TestFalse(TEXT("NAME_None 事件 Subscribe 返回非活跃句柄"), NoneSub->IsActive());
+
     const TSharedRef<FObserverSubscription> ValidSub = Hub.Subscribe<int32>(EventName, [](const int32&) {});
     TestTrue(TEXT("有效回调订阅返回有效句柄"), ValidSub->IsActive());
 

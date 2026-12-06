@@ -97,11 +97,31 @@ bool FGameConfigSourceBridgeParseAndInjectTest::RunTest([[maybe_unused]] const F
         FConfigSourceBridge::ApplySingleEntry(TEXT("int32:UnitTest.Bridge.BadInt"), TEXT("NotANumber")));
     TestFalse(TEXT("未知显式类型前缀返回 false"),
         FConfigSourceBridge::ApplySingleEntry(TEXT("unknown_type:UnitTest.Bridge.Key"), TEXT("123")));
+    TestTrue(TEXT("显式 bool 标签注入 true 成功"),
+        FConfigSourceBridge::ApplySingleEntry(TEXT("bool:UnitTest.Bridge.ExplicitBool"), TEXT("true")));
+    TestTrue(TEXT("显式 bool 值生效"),
+        Registry.GetConfig<bool>(FName(TEXT("UnitTest.Bridge.ExplicitBool")), false));
+    TestFalse(TEXT("非法 int64 值返回 false"),
+        FConfigSourceBridge::ApplySingleEntry(TEXT("int64:UnitTest.Bridge.BadI64"), TEXT("NotAnInt64")));
+    TestFalse(TEXT("非法 float 值返回 false"),
+        FConfigSourceBridge::ApplySingleEntry(TEXT("float:UnitTest.Bridge.BadFloat"), TEXT("NotAFloat")));
+    TestFalse(TEXT("非法 double 值返回 false"),
+        FConfigSourceBridge::ApplySingleEntry(TEXT("double:UnitTest.Bridge.BadDouble"), TEXT("NotADouble")));
+    TestFalse(TEXT("非法 vector 值返回 false"),
+        FConfigSourceBridge::ApplySingleEntry(TEXT("vector:UnitTest.Bridge.BadVec"), TEXT("NotAVector")));
+    TestFalse(TEXT("非法 rotator 值返回 false"),
+        FConfigSourceBridge::ApplySingleEntry(TEXT("rotator:UnitTest.Bridge.BadRot"), TEXT("NotARotator")));
     TestFalse(TEXT("空键名返回 false"),
         FConfigSourceBridge::ApplySingleEntry(TEXT("int32:"), TEXT("123")));
+    TestFalse(TEXT("纯空白键名返回 false"),
+        FConfigSourceBridge::ApplySingleEntry(TEXT("   "), TEXT("123")));
     TestFalse(TEXT("未注册 GameplayTag 字符串返回 false"),
         FConfigSourceBridge::ApplySingleEntry(TEXT("tag:UnitTest.Bridge.InvalidTag"), TEXT("NonExistent.Tag.X99")));
     TestEqual(TEXT("空命令行返回 0"), FConfigSourceBridge::ApplyCommandLineOverrides(nullptr), 0);
+    TestEqual(TEXT("纯短横线前缀命令行返回 0"), FConfigSourceBridge::ApplyCommandLineOverrides(TEXT("-Config.A=1"), TEXT("-")), 0);
+    TestEqual(TEXT("位置参数命令行被跳过返回 0"), FConfigSourceBridge::ApplyCommandLineOverrides(TEXT("positionalArg -Config.A=1"), TEXT("-Config.")), 1);
+    TestEqual(TEXT("空 INI 参数返回 0"), FConfigSourceBridge::LoadIniSection(TEXT(""), TEXT("Sec")), 0);
+    TestEqual(TEXT("不存在 INI 节返回 0"), FConfigSourceBridge::LoadIniSection(GGameIni, TEXT("UnitTest.MissingSection.Zero")), 0);
 
     if (GConfig != nullptr && !GGameIni.IsEmpty()) {
         const FString TestSection = TEXT("UnitTest.GameCore.ConfigSourceBridgeSection");

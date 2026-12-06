@@ -80,6 +80,12 @@ bool FGameLocalIdBasicOpsTest::RunTest([[maybe_unused]] const FString& Parameter
     TestEqual(TEXT("反序列化后 ID 裸值与原值一致"), DeserializedId.GetValue(), 200ULL);
     TestEqual(TEXT("反序列化后 ID 对象相等"), DeserializedId, IdB);
 
+    TestEqual(TEXT("LexToString 与 ToString 一致"), LexToString(IdA), IdA.ToString());
+    FGameLocalId LexLocal;
+    TestTrue(TEXT("LexFromString 有效解析"), LexFromString(LexLocal, TEXT("0x100")));
+    TestEqual(TEXT("LexFromString 值匹配"), LexLocal.GetValue(), 256ULL);
+    TestFalse(TEXT("LexFromString 空指针返回 false"), LexFromString(LexLocal, nullptr));
+
     return true;
 }
 

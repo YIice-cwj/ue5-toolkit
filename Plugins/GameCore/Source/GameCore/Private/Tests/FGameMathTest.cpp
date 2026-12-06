@@ -70,11 +70,21 @@ bool FGameMathCriticalSpringDampTest::RunTest([[maybe_unused]] const FString& Pa
 
     const FGameMath::FSpringFloatState StateA{1.0f, 2.0f};
     const FGameMath::FSpringFloatState StateB{1.0f, 2.0f};
+    const FGameMath::FSpringFloatState StateC{2.0f, 2.0f};
     TestTrue(TEXT("FSpringFloatState 等号运算符一致"), StateA == StateB);
+    TestFalse(TEXT("FSpringFloatState 不相等结构体判假"), StateA == StateC);
 
     const FGameMath::FSpringVectorState VecA{FVector(1, 2, 3), FVector(4, 5, 6)};
     const FGameMath::FSpringVectorState VecB{FVector(1, 2, 3), FVector(4, 5, 6)};
+    const FGameMath::FSpringVectorState VecC{FVector(1, 2, 9), FVector(4, 5, 6)};
     TestTrue(TEXT("FSpringVectorState 等号运算符一致"), VecA == VecB);
+    TestFalse(TEXT("FSpringVectorState 不相等结构体判假"), VecA == VecC);
+
+    const FGameMath::FSpringFloatState ZeroDtAngle = FGameMath::CriticalSpringDampAngleDegrees(StateA, 90.0f, 0.1f, 0.0f);
+    TestEqual(TEXT("角度弹簧零帧长保持原角度不变"), ZeroDtAngle.Value, StateA.Value);
+    const FGameMath::FSpringFloatState NanAngleRecovered =
+        FGameMath::CriticalSpringDampAngleDegrees(FGameMath::FSpringFloatState{NanVal, 0.0f}, 270.0f, 0.1f, 0.016f);
+    TestTrue(TEXT("角度弹簧输入 NaN 安全重置至标准化目标角度 -90 度"), FMath::IsNearlyEqual(NanAngleRecovered.Value, -90.0f, 0.01f));
 
     FGameMath::FSpringFloatState AngleState{170.0f, 0.0f};
     for (int32 Step = 0; Step < 60; ++Step) {
@@ -160,19 +170,53 @@ bool FGameMathExpDecayTest::RunTest([[maybe_unused]] const FString& Parameters) 
     const float InstantVal = FGameMath::ExpDecayFloat(10.0f, 100.0f, 0.0f, 0.016f);
     TestEqual(TEXT("HalfLife 为 0 时瞬时收敛至目标值"), InstantVal, 100.0f);
 
+    const float NanDecay = std::numeric_limits<float>::quiet_NaN();
+    TestEqual(TEXT("ExpDecayFloat NaN 安全返回目标值"), FGameMath::ExpDecayFloat(NanDecay, 88.0f, HalfLife, 0.016f), 88.0f);
+
     const FVector VecInitial(0.0, 0.0, 0.0);
     const FVector VecTarget(100.0, 200.0, 300.0);
     const FVector VecHalf = FGameMath::ExpDecayVector(VecInitial, VecTarget, HalfLife, HalfLife);
     TestTrue(TEXT("向量各分量在 1 个半衰期精准到达中点"), VecHalf.Equals(FVector(50.0, 100.0, 150.0), 0.1));
+    TestTrue(
+        TEXT("ExpDecayVector NaN 安全返回目标向量"),
+        FGameMath::ExpDecayVector(FVector(NanDecay, 0.0, 0.0), VecTarget, HalfLife, 0.016f).Equals(VecTarget, 1e-4)
+    );
+    TestTrue(
+        TEXT("ExpDecayVector 零帧长保持原向量不变"),
+        FGameMath::ExpDecayVector(VecTarget, VecInitial, HalfLife, 0.0f).Equals(VecTarget, 1e-4)
+    );
+    TestTrue(
+        TEXT("ExpDecayVector 零半衰期瞬时收敛至目标向量"),
+        FGameMath::ExpDecayVector(VecInitial, VecTarget, 0.0f, 0.016f).Equals(VecTarget, 1e-4)
+    );
 
     const FQuat QuatA = FQuat::Identity;
     const FQuat QuatB = FQuat(FVector::UpVector, FMath::DegreesToRadians(90.0f));
     const FQuat QuatHalf = FGameMath::ExpDecayQuat(QuatA, QuatB, HalfLife, HalfLife);
     const FQuat QuatExpected = FQuat(FVector::UpVector, FMath::DegreesToRadians(45.0f));
     TestTrue(TEXT("四元数在 1 个半衰期平滑旋转 45 度"), QuatHalf.Equals(QuatExpected, 0.02f));
+    TestTrue(
+        TEXT("ExpDecayQuat NaN 安全返回目标四元数"),
+        FGameMath::ExpDecayQuat(FQuat(NanDecay, 0.0, 0.0, 1.0), QuatB, HalfLife, 0.016f).Equals(QuatB, 1e-4f)
+    );
+    TestTrue(
+        TEXT("ExpDecayQuat 零帧长保持原四元数不变"),
+        FGameMath::ExpDecayQuat(QuatB, QuatA, HalfLife, 0.0f).Equals(QuatB, 1e-4f)
+    );
+    TestTrue(
+        TEXT("ExpDecayQuat 零半衰期瞬时收敛至目标四元数"),
+        FGameMath::ExpDecayQuat(QuatA, QuatB, 0.0f, 0.016f).Equals(QuatB, 1e-4f)
+    );
+    const FQuat NegQuatB(-QuatB.X, -QuatB.Y, -QuatB.Z, -QuatB.W);
+    const FQuat AntipodalHalf = FGameMath::ExpDecayQuat(QuatA, NegQuatB, HalfLife, HalfLife);
+    TestTrue(TEXT("对跖负四元数沿最短圆弧翻转并收敛至等价旋转"), AntipodalHalf.Equals(QuatExpected, 0.02f));
 
     const float AngleHalf = FGameMath::ExpDecayAngleDegrees(170.0f, -170.0f, HalfLife, HalfLife);
     TestTrue(TEXT("角度在 1 个半衰期沿最短弧度旋转到达 180 度附近"), FMath::IsNearlyEqual(FMath::Abs(AngleHalf), 180.0f, 0.1f));
+    TestTrue(
+        TEXT("ExpDecayAngleDegrees NaN 安全标准化目标角度"),
+        FMath::IsNearlyEqual(FGameMath::ExpDecayAngleDegrees(NanDecay, 270.0f, HalfLife, 0.016f), -90.0f, 0.01f)
+    );
 
     return true;
 }

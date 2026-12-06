@@ -67,6 +67,33 @@ bool FGameRandomManagerPureTest::RunTest([[maybe_unused]] const FString& Paramet
     CopiedManager.GetOrCreateStream(LootChannel).RandRange(1, 1000);
     TestEqual(TEXT("拷贝管理器具有深拷贝独立性，修改副本不影响原流状态"), LootStream.GetState(), StateBeforeMutateCopy);
 
+    FGameRandomManager CopyAssignedManager;
+    CopyAssignedManager = Manager;
+    const uint64 StateBeforeMutateAssign = LootStream.GetState();
+    CopyAssignedManager.GetOrCreateStream(LootChannel).RandRange(1, 1000);
+    TestEqual(TEXT("拷贝赋值后独立，修改副本不影响原流状态"), LootStream.GetState(), StateBeforeMutateAssign);
+    FGameRandomManager& SelfAlias = CopyAssignedManager;
+    CopyAssignedManager = SelfAlias;
+    TestEqual(TEXT("自拷贝赋值保持通道数量不变"), CopyAssignedManager.GetStreamCount(), Manager.GetStreamCount());
+
+    {
+        FBufferArchive DupArchive;
+        const uint32 Magic = FGameRandomManager::ARCHIVE_MAGIC;
+        const uint32 Version = FGameRandomManager::ARCHIVE_VERSION;
+        const int32 Count = 2;
+        FString KeyUpper = TEXT("DupChan");
+        FString KeyLower = TEXT("dupchan");
+        uint64 StateA = 11ULL;
+        uint64 StateB = 22ULL;
+        uint32 MutableMagic = Magic;
+        uint32 MutableVersion = Version;
+        int32 MutableCount = Count;
+        DupArchive << MutableMagic << MutableVersion << MutableCount << KeyUpper << StateA << KeyLower << StateB;
+        FMemoryReader DupReader(DupArchive);
+        FGameRandomManager DupTarget;
+        TestFalse(TEXT("ImportStreams 遇到大小写重复归一化通道名安全拒绝返回 false"), DupTarget.ImportStreams(DupReader));
+    }
+
     FBufferArchive Archive;
     Manager.ExportStreams(Archive);
     TestTrue(TEXT("导出二进制归档字节数大于 0"), Archive.Num() > 0);

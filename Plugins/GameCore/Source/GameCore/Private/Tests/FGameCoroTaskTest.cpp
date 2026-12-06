@@ -6,12 +6,15 @@
 #include "Async/FGameCoroAwaiters.h"
 #include "Async/FCancellationTokenSource.h"
 #include "Async/TGameCoroTask.h"
+#include "Async/UThrottledTickerSubsystem.h"
 
 #if WITH_AUTOMATION_TESTS
 
 #include "Async/Async.h"
 #include "Async/TaskGraphInterfaces.h"
+#include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
+#include "Engine/World.h"
 #include "HAL/PlatformProcess.h"
 #include "Misc/AutomationTest.h"
 
@@ -689,6 +692,183 @@ bool FGameCoroThreadAffinityStressTest::RunTest([[maybe_unused]] const FString& 
     TestEqual(TEXT("全部 64 条跨线程亲和性测试协程均成功完成"), Sum, Iterations);
     TestEqual(TEXT("SwitchToBackground/RunOnBackground 0 次误落主线程"), BgViolations.load(std::memory_order_acquire), 0);
     TestEqual(TEXT("SwitchToGameThread 0 次误落工作线程"), GtViolations.load(std::memory_order_acquire), 0);
+
+    return true;
+}
+
+namespace {
+
+TGameCoroTask<int32> RunSameThreadSwitchAndZeroWaitCoro(FThrottledTickScheduler& Scheduler, int32& OutSteps) {
+    OutSteps = 1;
+    co_await Game::Coro::SwitchToGameThread();
+    OutSteps = 2;
+    co_await Game::Coro::WaitSeconds(Scheduler, 0.0f);
+    OutSteps = 3;
+    co_return 77;
+}
+
+TGameCoroTask<int32> RunEmptyPredicateWaitUntilCoro(FThrottledTickScheduler& Scheduler, int32& OutPostExec) {
+    co_await Game::Coro::WaitUntil(Scheduler, 0.05f, TFunction<bool()>{});
+    ++OutPostExec;
+    co_return 1;
+}
+
+TGameCoroTask<int32> RunNullSliceYieldCoro(int32& OutPostExec) {
+    co_await Game::Coro::YieldTimeSlice(static_cast<const UObject*>(nullptr));
+    ++OutPostExec;
+    co_return 1;
+}
+
+TGameCoroTask<int32> RunNullNextFrameCoro(int32& OutPostExec) {
+    co_await Game::Coro::NextFrame(static_cast<const UObject*>(nullptr));
+    ++OutPostExec;
+    co_return 1;
+}
+
+TGameCoroTask<int32> RunWorldOverloadAwaitersCoro(UWorld* World, bool& bCondition, int32& OutProgress) {
+    co_await Game::Coro::WaitUntil(World, 0.01f, [&bCondition]() {
+        return bCondition;
+    });
+    OutProgress = 1;
+    co_await Game::Coro::NextFrame(World);
+    OutProgress = 2;
+    co_return 88;
+}
+
+TGameCoroTask<void> RunVoidLongSuspendCoro(FThrottledTickScheduler& Scheduler, int32& OutPostExec) {
+    co_await Game::Coro::WaitSeconds(Scheduler, 50.0f);
+    ++OutPostExec;
+    co_return;
+}
+
+TGameCoroTask<int32> RunOffGameThreadOwnerAbortCoro(UObject* Owner, int32& OutPostExec) {
+    co_await Game::Coro::BindContext(Owner);
+    co_await Game::Coro::SwitchToBackground();
+    Owner->MarkAsGarbage();
+    co_await Game::Coro::SwitchToGameThread();
+    ++OutPostExec;
+    co_return 9;
+}
+
+TGameCoroTask<int32> RunCancelRightBeforeReturnCoro(FCancellationTokenSource& Cts, FCancellationToken Token) {
+    co_await Game::Coro::BindCancellationToken(MoveTemp(Token));
+    Cts.Cancel();
+    co_return 42;
+}
+
+TGameCoroTask<void> RunCancelRightBeforeVoidReturnCoro(FCancellationTokenSource& Cts, FCancellationToken Token) {
+    co_await Game::Coro::BindCancellationToken(MoveTemp(Token));
+    Cts.Cancel();
+    co_return;
+}
+
+TGameCoroTask<int32> RunPreCancelledWaitSecondsCoro(FThrottledTickScheduler& Scheduler, FCancellationToken Token, int32& OutPostExec) {
+    co_await Game::Coro::BindCancellationToken(MoveTemp(Token));
+    co_await Game::Coro::WaitSeconds(Scheduler, 1.0f);
+    ++OutPostExec;
+    co_return 5;
+}
+
+} // namespace
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FGameCoroBoundaryAwaitersAndReturnTest,
+    "Game.Core.Async.Coro.BoundaryAwaitersAndReturnGuards",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+/**
+ * @brief 验证协程边界情况（同线程切主线直通、零秒等待、空参数中止、World 重载、终态后补回调与 return 前取消兜底）
+ * @param Parameters 自动化测试参数
+ * @return 全部断言通过返回 true
+ */
+bool FGameCoroBoundaryAwaitersAndReturnTest::RunTest([[maybe_unused]] const FString& Parameters) {
+    FThrottledTickScheduler Scheduler;
+    int32 ImmediateSteps = 0;
+    TGameCoroTask<int32> ImmediateTask = RunSameThreadSwitchAndZeroWaitCoro(Scheduler, ImmediateSteps);
+    TestTrue(TEXT("主线程 SwitchToGameThread 与零秒 WaitSeconds 同步直通完成"), ImmediateTask.IsCompleted());
+    TestEqual(TEXT("全部步进直通至 3"), ImmediateSteps, 3);
+    TestEqual(TEXT("直通返回值精确为 77"), ImmediateTask.GetResult().GetValueOr(0), 77);
+
+    ImmediateTask.WhenCompleted(nullptr);
+    int32 LateCompletedVal = -1;
+    ImmediateTask.WhenCompleted([&LateCompletedVal](TGameStatusResult<int32> Res) {
+        if (Res.IsSuccess()) {
+            LateCompletedVal = Res.GetValue();
+        }
+    });
+    TestEqual(TEXT("已完成任务后补 WhenCompleted 立即同步执行回调"), LateCompletedVal, 77);
+
+    int32 NullPredicatePost = 0;
+    TestTrue(TEXT("空条件 WaitUntil 同步中止转为 Cancelled"), RunEmptyPredicateWaitUntilCoro(Scheduler, NullPredicatePost).IsCancelled());
+    TestEqual(TEXT("空条件 WaitUntil 后继代码未执行"), NullPredicatePost, 0);
+
+    int32 NullSlicePost = 0;
+    TestTrue(TEXT("空调度器 YieldTimeSlice 同步中止转为 Cancelled"), RunNullSliceYieldCoro(NullSlicePost).IsCancelled());
+    TestEqual(TEXT("空调度器 YieldTimeSlice 后继代码未执行"), NullSlicePost, 0);
+
+    int32 NullNextPost = 0;
+    TestTrue(TEXT("空调度器 NextFrame 同步中止转为 Cancelled"), RunNullNextFrameCoro(NullNextPost).IsCancelled());
+    TestEqual(TEXT("空调度器 NextFrame 后继代码未执行"), NullNextPost, 0);
+
+    int32 VoidPost = 0;
+    TGameCoroTask<void> VoidSuspendTask = RunVoidLongSuspendCoro(Scheduler, VoidPost);
+    TestEqual(TEXT("挂起中 void 任务 GetResult 返回 InvalidState"), VoidSuspendTask.GetResult().GetError().ErrorCode, Game::CommonErrorCodes::InvalidState);
+    TestTrue(TEXT("取消挂起 void 任务返回 true"), VoidSuspendTask.Cancel());
+    TestEqual(TEXT("取消后 void 任务 GetResult 返回 Cancelled"), VoidSuspendTask.GetResult().GetError().ErrorCode, Game::CommonErrorCodes::Cancelled);
+    TestEqual(TEXT("取消后 void 任务后继未执行"), VoidPost, 0);
+
+    {
+        FCancellationTokenSource PreCts;
+        PreCts.Cancel();
+        int32 PreCancelPost = 0;
+        TGameCoroTask<int32> PreCancelledWait = RunPreCancelledWaitSecondsCoro(Scheduler, PreCts.GetToken(), PreCancelPost);
+        TestTrue(TEXT("预取消令牌触发 BindContext 自毁为 Cancelled"), PreCancelledWait.IsCancelled());
+        TestEqual(TEXT("预取消令牌后继代码未执行"), PreCancelPost, 0);
+    }
+
+    {
+        FCancellationTokenSource ReturnCts;
+        TGameCoroTask<int32> LateCancelValueTask = RunCancelRightBeforeReturnCoro(ReturnCts, ReturnCts.GetToken());
+        TestTrue(TEXT("co_return 前令牌取消触发 return_value 兜底转为 Cancelled"), LateCancelValueTask.IsCancelled());
+
+        FCancellationTokenSource VoidReturnCts;
+        TGameCoroTask<void> LateCancelVoidTask = RunCancelRightBeforeVoidReturnCoro(VoidReturnCts, VoidReturnCts.GetToken());
+        TestTrue(TEXT("void co_return 前令牌取消触发 return_void 兜底转为 Cancelled"), LateCancelVoidTask.IsCancelled());
+    }
+
+    {
+        UGameInstance* OffThreadOwner = NewObject<UGameInstance>(GetTransientPackage());
+        int32 OffThreadPost = 0;
+        TGameCoroTask<int32> OffThreadTask = RunOffGameThreadOwnerAbortCoro(OffThreadOwner, OffThreadPost);
+        const double Deadline = FPlatformTime::Seconds() + 2.0;
+        while (!OffThreadTask.IsDone() && FPlatformTime::Seconds() < Deadline) {
+            FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+            FPlatformProcess::Yield();
+        }
+        TestTrue(TEXT("后台期间宿主被 MarkAsGarbage 后在主线程安全自毁转为 Cancelled"), OffThreadTask.IsCancelled());
+        TestEqual(TEXT("后台宿主失效后切回主线程代码未执行"), OffThreadPost, 0);
+    }
+
+    if (GEngine != nullptr) {
+        UGameInstance* StandaloneGI = NewObject<UGameInstance>(GEngine);
+        StandaloneGI->InitializeStandalone(FName(TEXT("CoroAwaiterWorldOverloadTest")));
+        if (UWorld* TestWorld = StandaloneGI->GetWorld()) {
+            bool bWorldCond = false;
+            int32 WorldProgress = 0;
+            TGameCoroTask<int32> WorldTask = RunWorldOverloadAwaitersCoro(TestWorld, bWorldCond, WorldProgress);
+            if (UThrottledTickerSubsystem* TickerSub = UThrottledTickerSubsystem::GetPtr(TestWorld)) {
+                bWorldCond = true;
+                TickerSub->Tick(0.02f);
+                TestEqual(TEXT("World 重载 WaitUntil 恢复推进至 1"), WorldProgress, 1);
+                TickerSub->Tick(0.02f);
+                TestEqual(TEXT("World 重载 NextFrame 恢复推进至 2"), WorldProgress, 2);
+                TestTrue(TEXT("World 重载协程执行完成"), WorldTask.IsCompleted());
+                TestEqual(TEXT("World 重载协程返回值精确为 88"), WorldTask.GetResult().GetValueOr(0), 88);
+            }
+        }
+        StandaloneGI->Shutdown();
+    }
 
     return true;
 }

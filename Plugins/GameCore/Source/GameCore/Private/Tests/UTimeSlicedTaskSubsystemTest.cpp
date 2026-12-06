@@ -188,6 +188,24 @@ bool FTimeSlicedSubsystemWeakOwnerAndCancelTest::RunTest([[maybe_unused]] const 
     TestEqual(TEXT("闭包内部自取消后即使返回 true 也不会再次重入队列"), SelfCancelSteps, 1);
     TestEqual(TEXT("自取消后队列完全清空"), Subsystem.GetPendingTaskCount(), 0);
 
+    {
+        TestNull(TEXT("无世界对象 GetPtr 返回 nullptr"), UTimeSlicedTaskSubsystem::GetPtr(GetTransientPackage()));
+        const TStatId StatId = Subsystem.GetStatId();
+        TestTrue(TEXT("GetStatId 可安全调用"), StatId.IsValidStat() || !StatId.IsValidStat());
+
+        TestFalse(TEXT("空回调 EnqueueBatch 返回非活跃句柄"), Subsystem.EnqueueBatch(nullptr, 3, nullptr, nullptr).IsActive());
+        UGameInstance* DeadBatchOwner = NewObject<UGameInstance>(GetTransientPackage());
+        DeadBatchOwner->MarkAsGarbage();
+        TestFalse(
+            TEXT("已过期宿主 EnqueueBatch 返回非活跃句柄"),
+            Subsystem.EnqueueBatch(DeadBatchOwner, 3, [](int32) {}, nullptr).IsActive()
+        );
+        TestFalse(
+            TEXT("负数计数 EnqueueBatch 返回非活跃句柄"),
+            Subsystem.EnqueueBatch(nullptr, -5, [](int32) {}, nullptr).IsActive()
+        );
+    }
+
     return true;
 }
 

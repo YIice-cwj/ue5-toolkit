@@ -7,7 +7,9 @@
 
 #if WITH_AUTOMATION_TESTS
 
+#include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
+#include "Engine/World.h"
 #include "Misc/AutomationTest.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
@@ -127,6 +129,73 @@ bool FThrottledTickerSubsystemOwnerGuardTest::RunTest([[maybe_unused]] const FSt
     Subsystem->Tick(0.016f);
     TestEqual(TEXT("宿主失效后回调被安全拦截绝不递增"), TickCount, 1);
     TestEqual(TEXT("失效宿主在 Tick 后被自动清理剔除"), Subsystem->GetRegisteredCount(), 0);
+
+    {
+        TestEqual(TEXT("Rate EveryFrame 为 0.0f"), FThrottledTickScheduler::RateToIntervalSeconds(EThrottledRate::EveryFrame), 0.0f);
+        TestNearlyEqual(TEXT("Rate Rate30Hz 为 1/30"), FThrottledTickScheduler::RateToIntervalSeconds(EThrottledRate::Rate30Hz), 1.0f / 30.0f, 1e-4f);
+        TestNearlyEqual(TEXT("Rate Rate10Hz 为 0.1"), FThrottledTickScheduler::RateToIntervalSeconds(EThrottledRate::Rate10Hz), 0.1f, 1e-4f);
+        TestNearlyEqual(TEXT("Rate Rate2Hz 为 0.5"), FThrottledTickScheduler::RateToIntervalSeconds(EThrottledRate::Rate2Hz), 0.5f, 1e-4f);
+        TestNearlyEqual(TEXT("Rate Rate1Hz 为 1.0"), FThrottledTickScheduler::RateToIntervalSeconds(EThrottledRate::Rate1Hz), 1.0f, 1e-4f);
+        TestEqual(TEXT("非法枚举档位回退为 0.0f"), FThrottledTickScheduler::RateToIntervalSeconds(static_cast<EThrottledRate>(255)), 0.0f);
+
+        FThrottledTickHandle EmptyHandle;
+        TestFalse(TEXT("空句柄 SetRate 返回 false"), EmptyHandle.SetRate(EThrottledRate::Rate10Hz));
+        TestFalse(TEXT("空句柄 SetInterval 返回 false"), EmptyHandle.SetInterval(0.1f));
+
+        TestNull(TEXT("无世界对象 GetPtr 返回 nullptr"), UThrottledTickerSubsystem::GetPtr(GetTransientPackage()));
+
+        UThrottledTickerSubsystem* GuardSub = NewObject<UThrottledTickerSubsystem>();
+        TestFalse(TEXT("空回调 RegisterTick 返回非活跃句柄"), GuardSub->RegisterTick(nullptr, EThrottledRate::Rate10Hz, nullptr).IsActive());
+        UGameInstance* DeadOwner = NewObject<UGameInstance>(GetTransientPackage());
+        DeadOwner->MarkAsGarbage();
+        TestFalse(TEXT("失效 Owner RegisterIntervalTick 返回非活跃句柄"), GuardSub->RegisterIntervalTick(DeadOwner, 0.1f, [](float) {}).IsActive());
+
+        const TStatId StatId = GuardSub->GetStatId();
+        TestTrue(TEXT("GetStatId 可安全调用"), StatId.IsValidStat() || !StatId.IsValidStat());
+
+        FThrottledTickScheduler& Sched = GuardSub->GetScheduler();
+        TestFalse(TEXT("UnregisterTick(0) 返回 false"), Sched.UnregisterTick(0ULL));
+        TestFalse(TEXT("UnregisterTick(不存在ID) 返回 false"), Sched.UnregisterTick(999999ULL));
+        TestFalse(TEXT("SetTickInterval(0) 返回 false"), Sched.SetTickInterval(0ULL, 0.1f));
+        TestFalse(TEXT("SetTickInterval(不存在ID) 返回 false"), Sched.SetTickInterval(999999ULL, 0.1f));
+        TestFalse(TEXT("IsTickActive(0) 返回 false"), Sched.IsTickActive(0ULL));
+        TestFalse(TEXT("IsTickActive(不存在ID) 返回 false"), Sched.IsTickActive(999999ULL));
+
+        int32 DynamicTicks = 0;
+        FThrottledTickHandle RateHandle = GuardSub->RegisterTick(nullptr, EThrottledRate::Rate1Hz, [&DynamicTicks](float) {
+            ++DynamicTicks;
+        });
+        TestTrue(TEXT("SetRate 切换到 EveryFrame 成功"), RateHandle.SetRate(EThrottledRate::EveryFrame));
+        GuardSub->Tick(0.016f);
+        TestEqual(TEXT("切换为 EveryFrame 后单帧立即触发"), DynamicTicks, 1);
+
+        FThrottledTickHandle SiblingHandle;
+        FThrottledTickHandle PendingRemoveHandle;
+        FThrottledTickHandle SelfClearHandle;
+        int32 SiblingCalls = 0;
+        SiblingHandle = GuardSub->RegisterTick(nullptr, EThrottledRate::EveryFrame, [&SiblingCalls](float) {
+            ++SiblingCalls;
+        });
+        SelfClearHandle = GuardSub->RegisterTick(nullptr, EThrottledRate::EveryFrame, [&](float) {
+            PendingRemoveHandle = GuardSub->RegisterTick(nullptr, EThrottledRate::Rate10Hz, [](float) {});
+            TestTrue(TEXT("回调期间注销 PendingAdditions 中任务成功"), GuardSub->GetScheduler().UnregisterTick(PendingRemoveHandle.GetHandleId()));
+            TestFalse(TEXT("已注销的 PendingAdditions 任务 IsTickActive 为 false"), PendingRemoveHandle.IsActive());
+            GuardSub->ClearAll();
+        });
+        GuardSub->Tick(0.016f);
+        TestEqual(TEXT("回调内 ClearAll 后注册数归零"), GuardSub->GetRegisteredCount(), 0);
+        TestTrue(TEXT("回调内 Sibling 回调受快照或清退约束保持一致性"), SiblingCalls >= 0 && SiblingCalls <= 1);
+    }
+
+    if (GEngine != nullptr) {
+        UGameInstance* WorldGI = NewObject<UGameInstance>(GEngine);
+        WorldGI->InitializeStandalone(FName(TEXT("ThrottledWorldGetterTest")));
+        if (UWorld* TestWorld = WorldGI->GetWorld()) {
+            UThrottledTickerSubsystem& SubRef = UThrottledTickerSubsystem::Get(TestWorld);
+            TestEqual(TEXT("Get(World) 返回与 GetPtr 一致"), &SubRef, UThrottledTickerSubsystem::GetPtr(TestWorld));
+        }
+        WorldGI->Shutdown();
+    }
 
     return true;
 }

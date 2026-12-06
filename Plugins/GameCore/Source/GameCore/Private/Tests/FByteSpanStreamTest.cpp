@@ -348,6 +348,67 @@ bool FByteSpanStreamBoundsSafetyTest::RunTest([[maybe_unused]] const FString& Pa
     TestFalse(TEXT("ReadBytes 负数长度返回 false"), NegReader.ReadBytes(NegTestBuf, -5));
     TestTrue(TEXT("ReadBytes 负数长度置错误位"), NegReader.HasError());
 
+    TestTrue(TEXT("WriteBytes 零字节快速成功"), NegWriter.WriteBytes(nullptr, 0));
+    TestTrue(TEXT("ReadBytes 零字节快速成功"), FByteSpanReader(MakeArrayView(NegTestBuf, 16)).ReadBytes(nullptr, 0));
+
+    {
+        uint8 TinyWriteBuf[2]{0};
+        FByteSpanWriter SmallU32Writer(MakeArrayView(TinyWriteBuf, 1));
+        TestFalse(TEXT("WriteVarUInt32 高位续写容量不足失败"), SmallU32Writer.WriteVarUInt32(0x1FFFFF));
+        TestTrue(TEXT("WriteVarUInt32 溢出置错误位"), SmallU32Writer.HasError());
+
+        FByteSpanWriter ZeroWriter(MakeArrayView(TinyWriteBuf, 0));
+        TestFalse(TEXT("WriteVarUInt32 末字节容量不足失败"), ZeroWriter.WriteVarUInt32(1U));
+        TestFalse(TEXT("WriteVarUInt64 容量不足失败"), ZeroWriter.WriteVarUInt64(1ULL));
+        TestFalse(TEXT("WriteString 长度前缀容量不足失败"), ZeroWriter.WriteString(TEXT("Abc")));
+
+        uint8 StreamBuf[32]{0};
+        FByteSpanWriter ViewWriter(MakeArrayView(StreamBuf, 32));
+        ViewWriter << FStringView(TEXT("ViewStr"));
+        TestEqual(TEXT("GetRemainingSpan 大小匹配 GetRemainingBytes"), ViewWriter.GetRemainingSpan().Num(), ViewWriter.GetRemainingBytes());
+        ViewWriter.Reset();
+        TestEqual(TEXT("Reset 后写入偏移归零"), ViewWriter.GetBytesWritten(), 0);
+        TestTrue(TEXT("Reset 后状态恢复正常"), ViewWriter.IsOk());
+    }
+
+    {
+        const uint8 TruncatedVarInt[1] = { 0x80U };
+        FByteSpanReader TruncU32Reader(MakeArrayView(TruncatedVarInt, 1));
+        uint32 OutU32 = 0U;
+        TestFalse(TEXT("截断 VarUInt32 失败"), TruncU32Reader.ReadVarUInt32(OutU32));
+        TestTrue(TEXT("截断 VarUInt32 置错误位"), TruncU32Reader.HasError());
+
+        FByteSpanReader TruncI32Reader(MakeArrayView(TruncatedVarInt, 1));
+        int32 OutI32 = 0;
+        TestFalse(TEXT("截断 VarInt32 失败"), TruncI32Reader.ReadVarInt32(OutI32));
+
+        FByteSpanReader TruncU64Reader(MakeArrayView(TruncatedVarInt, 1));
+        uint64 OutU64 = 0ULL;
+        TestFalse(TEXT("截断 VarUInt64 失败"), TruncU64Reader.ReadVarUInt64(OutU64));
+
+        FByteSpanReader TruncI64Reader(MakeArrayView(TruncatedVarInt, 1));
+        int64 OutI64 = 0LL;
+        TestFalse(TEXT("截断 VarInt64 失败"), TruncI64Reader.ReadVarInt64(OutI64));
+
+        FByteSpanReader TruncStrReader(MakeArrayView(TruncatedVarInt, 1));
+        FString OutTruncStr;
+        TestFalse(TEXT("截断 VarUInt32 导致 ReadString 失败并回滚"), TruncStrReader.ReadString(OutTruncStr));
+        TestEqual(TEXT("截断 ReadString 回滚读偏移为 0"), TruncStrReader.GetBytesRead(), 0);
+
+        uint32 PeekOut = 0U;
+        TestFalse(TEXT("EOF Peek 返回 false"), TruncStrReader.Peek(PeekOut));
+
+        const uint8 FourBytes[4] = { 1, 2, 3, 4 };
+        FByteSpanReader SkipReader(MakeArrayView(FourBytes, 4));
+        TestTrue(TEXT("有效 Skip(2) 成功"), SkipReader.Skip(2));
+        TestEqual(TEXT("GetRemainingSpan 反映剩余 2 字节"), SkipReader.GetRemainingSpan().Num(), 2);
+        TestFalse(TEXT("越界 Skip 置错误"), SkipReader.Skip(10));
+        SkipReader.ClearError();
+        TestTrue(TEXT("ClearError 清除错误"), SkipReader.IsOk());
+        SkipReader.Reset();
+        TestEqual(TEXT("Reset 读偏移归零"), SkipReader.GetBytesRead(), 0);
+    }
+
     return true;
 }
 

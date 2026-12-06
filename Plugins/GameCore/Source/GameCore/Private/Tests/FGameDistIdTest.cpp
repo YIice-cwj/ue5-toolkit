@@ -85,6 +85,31 @@ bool FGameDistIdBitfieldsAndSerializationTest::RunTest([[maybe_unused]] const FS
     const uint32 DistHashB = GetTypeHash(FGameDistId(SyntheticId.GetValue() + 1ULL));
     TestNotEqual(TEXT("邻近雪花 ID 散列哈希绝不碰撞"), DistHashA, DistHashB);
 
+    TestFalse(TEXT("空 ID operator bool 为假"), static_cast<bool>(EmptyId));
+    TestTrue(TEXT("有效 ID operator bool 为真"), static_cast<bool>(SyntheticId));
+    TestEqual(TEXT("LexToString 与 ToString 一致"), LexToString(SyntheticId), SyntheticId.ToString());
+
+    FGameDistId LexParsed;
+    TestTrue(TEXT("LexFromString 有效解析"), LexFromString(LexParsed, *SyntheticId.ToString()));
+    TestEqual(TEXT("LexFromString 解析数值一致"), LexParsed, SyntheticId);
+    TestFalse(TEXT("LexFromString 空指针返回 false"), LexFromString(LexParsed, nullptr));
+
+    FGameDistId TrimmedParsed;
+    TestTrue(TEXT("FromString 自动裁剪首尾空白并解析成功"), FGameDistId::FromString(TEXT(" 123 "), TrimmedParsed));
+    TestEqual(TEXT("FromString 首尾空白裁剪后数值精确"), TrimmedParsed.GetValue(), 123ULL);
+
+    FGameDistId BadParsed;
+    TestFalse(TEXT("FromString 空串失败"), FGameDistId::FromString(TEXT(""), BadParsed));
+    TestFalse(TEXT("FromString 纯空白串失败"), FGameDistId::FromString(TEXT("   "), BadParsed));
+    TestFalse(TEXT("FromString 内部空白失败"), FGameDistId::FromString(TEXT("12 3"), BadParsed));
+    TestFalse(TEXT("FromString 孤立 0x 失败"), FGameDistId::FromString(TEXT("0x"), BadParsed));
+    TestFalse(TEXT("FromString 非法十六进制字符失败"), FGameDistId::FromString(TEXT("0x12G4"), BadParsed));
+    TestFalse(TEXT("FromString 超 64 位十六进制溢出失败"), FGameDistId::FromString(TEXT("0x123456789ABCDEF01"), BadParsed));
+    TestFalse(TEXT("FromString 超 UINT64_MAX 十进制溢出失败"), FGameDistId::FromString(TEXT("99999999999999999999"), BadParsed));
+    FGameDistId LowerHexParsed;
+    TestTrue(TEXT("FromString 小写十六进制解析成功"), FGameDistId::FromString(TEXT("0xabcd"), LowerHexParsed));
+    TestEqual(TEXT("小写十六进制解析值匹配"), LowerHexParsed.GetValue(), 0xABCDULL);
+
     return true;
 }
 
@@ -165,6 +190,21 @@ bool FGameDistIdGeneratorMonotonicAndConcurrencyTest::RunTest([[maybe_unused]] c
     const FGameDistId OverflowSecond = OverflowGen.NextId();
     TestFalse(TEXT("41 位时间戳耗尽首次溢出返回无效 ID"), OverflowFirst.IsValid());
     TestFalse(TEXT("41 位时间戳耗尽后再次调用绝不因脏 Sequence 产出重复有效 ID"), OverflowSecond.IsValid());
+
+    {
+        FGameDistIdGenerator& GlobalGen = FGameDistIdGenerator::Get();
+        TestTrue(TEXT("全局单例 NextId 产出有效分布式 ID"), GlobalGen.NextId().IsValid());
+
+        FGameDistIdGenerator CustomEpochGen(1);
+        const int64 FutureEpoch = FGameDistIdGenerator::DEFAULT_CUSTOM_EPOCH + 1000000LL;
+        CustomEpochGen.Initialize(99, FutureEpoch);
+        TestEqual(TEXT("Initialize 后 GetNodeId 更新为 99"), CustomEpochGen.GetNodeId(), static_cast<uint16>(99));
+        TestEqual(TEXT("Initialize 后 GetCustomEpoch 更新为目标纪元"), CustomEpochGen.GetCustomEpoch(), FutureEpoch);
+        CustomEpochGen.SetClockSource([FutureEpoch]() {
+            return FutureEpoch - 500LL;
+        });
+        TestFalse(TEXT("系统时钟早于 CustomEpoch 时 NextId 返回无效 ID"), CustomEpochGen.NextId().IsValid());
+    }
 
     return true;
 }

@@ -496,6 +496,29 @@ bool FGameCacheLruIndexPoolAndResetTest::RunTest([[maybe_unused]] const FString&
 
     TestFalse(TEXT("查找 NAME_None 安全返回空指针"), Cache.FindShared(NAME_None).IsValid());
     TestFalse(TEXT("失效 NAME_None 安全返回 false"), Cache.Invalidate(NAME_None));
+    TestFalse(TEXT("Contains NAME_None 安全返回 false"), Cache.Contains(NAME_None));
+
+    {
+        static const FName AutoLazyDomain(TEXT("UnitTestCacheAutoLazy"));
+        Registry.SetConfig<FString>(FName(TEXT("Cache.UnitTestCacheAutoLazy.Strategy")), TEXT("auto"));
+        Registry.SetConfig<int64>(FName(TEXT("Cache.UnitTestCacheAutoLazy.LazyMinRows")), 2);
+        Registry.SetConfig<int64>(FName(TEXT("Cache.UnitTestCacheAutoLazy.LruMinRows")), 5);
+        FVersionedCache<FUnitTestCacheValue> AutoCache(AutoLazyDomain);
+        const TArray<FName> ThreeKeys = {Key1, Key2, Key3};
+        AutoCache.Rebuild(ThreeKeys, [](FName Key) {
+            return FUnitTestCacheValue{Key, 1};
+        });
+        TestEqual(TEXT("Automatic 在行数>=LazyMinRows 时解析为 Lazy"), AutoCache.GetEffectiveStrategy(), ECacheStrategy::Lazy);
+
+        const TArray<FName> SixKeys = {
+            Key1, Key2, Key3,
+            FName(TEXT("AutoK4")), FName(TEXT("AutoK5")), FName(TEXT("AutoK6"))
+        };
+        AutoCache.Rebuild(SixKeys, [](FName Key) {
+            return FUnitTestCacheValue{Key, 2};
+        });
+        TestEqual(TEXT("Automatic 在行数>=LruMinRows 时解析为 Lru"), AutoCache.GetEffectiveStrategy(), ECacheStrategy::Lru);
+    }
 
     return true;
 }

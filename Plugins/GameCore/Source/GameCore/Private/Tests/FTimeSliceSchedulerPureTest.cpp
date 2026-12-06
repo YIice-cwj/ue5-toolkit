@@ -90,6 +90,59 @@ bool FTimeSliceSchedulerPureTest::RunTest([[maybe_unused]] const FString& Parame
     TestTrue(TEXT("唯一执行中任务自取消后 IsEmpty 与 GetPendingTaskCount 一致返回 true"), bIsEmptyAfterSelfCancel);
     TestTrue(TEXT("Step 结束后队列保持为空"), Scheduler.IsEmpty());
 
+    {
+        TestEqual(TEXT("无效 FOwnerValidator 入队返回 0"), Scheduler.EnqueueTask([]() { return false; }, []() { return false; }), 0ULL);
+        TestEqual(TEXT("空回调 EnqueueBatch 返回 0"), Scheduler.EnqueueBatch(3, nullptr, nullptr), 0ULL);
+        bool bNegativeBatchComplete = false;
+        TestEqual(TEXT("非正数量 EnqueueBatch 触发完成并返回 0"), Scheduler.EnqueueBatch(0, [](int32) {}, [&bNegativeBatchComplete]() { bNegativeBatchComplete = true; }), 0ULL);
+        TestTrue(TEXT("非正数量 EnqueueBatch 完成回调触发"), bNegativeBatchComplete);
+
+        FTimeSliceScheduler GuardedScheduler;
+        double GuardClock = 0.0;
+        GuardedScheduler.SetClockSource([&GuardClock]() {
+            GuardClock += 0.01;
+            return GuardClock;
+        });
+        bool bGuardedOwnerAlive = true;
+        TestTrue(
+            TEXT("已过期宿主任务带自定义时间预算入队成功"),
+            GuardedScheduler.EnqueueTask([&bGuardedOwnerAlive]() { return bGuardedOwnerAlive; }, []() { return true; }) > 0ULL
+        );
+        bGuardedOwnerAlive = false;
+        GuardedScheduler.Step(0.005);
+        TestTrue(TEXT("跳过已过期宿主任务且超出预算后跳出循环并完成清理"), GuardedScheduler.IsEmpty());
+
+        FTimeSliceScheduler CompactionScheduler;
+        uint64 TaskA = CompactionScheduler.EnqueueTask([]() { return false; });
+        uint64 TaskB = CompactionScheduler.EnqueueTask([]() { return false; });
+        TestFalse(TEXT("IsTaskActive(0) 返回 false"), CompactionScheduler.IsTaskActive(0ULL));
+        TestTrue(TEXT("CancelTask 非队头 TaskB 成功"), CompactionScheduler.CancelTask(TaskB));
+        TestFalse(TEXT("被取消的 TaskB 不再活跃"), CompactionScheduler.IsTaskActive(TaskB));
+        TestTrue(TEXT("队头 TaskA 依然活跃"), CompactionScheduler.IsTaskActive(TaskA));
+
+        uint64 SelfClearId = 0ULL;
+        bool bActiveAfterSelfClear = true;
+        SelfClearId = CompactionScheduler.EnqueueTask([&CompactionScheduler, &SelfClearId, &bActiveAfterSelfClear]() {
+            CompactionScheduler.ClearAllTasks();
+            bActiveAfterSelfClear = CompactionScheduler.IsTaskActive(SelfClearId);
+            return true;
+        });
+        CompactionScheduler.Step(1.0);
+        TestFalse(TEXT("回调内 ClearAllTasks 后当前任务 IsTaskActive 为 false"), bActiveAfterSelfClear);
+        TestTrue(TEXT("ClearAllTasks 后队列保持空"), CompactionScheduler.IsEmpty());
+
+        FTimeSliceScheduler BulkScheduler;
+        BulkScheduler.SetFrameBudgetMilliseconds(1000.0);
+        for (int32 Idx = 0; Idx < 40; ++Idx) {
+            const uint64 Id = BulkScheduler.EnqueueTask([]() { return false; });
+            if (Idx < 36) {
+                TestTrue(TEXT("批量入队任务成功"), Id > 0ULL);
+            }
+        }
+        BulkScheduler.Step(1.0);
+        TestTrue(TEXT("40 项队列步进触发 QueueHeadIndex>=32 紧缩并全部执行完毕"), BulkScheduler.IsEmpty());
+    }
+
     return true;
 }
 

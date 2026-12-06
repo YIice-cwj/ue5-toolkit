@@ -66,6 +66,8 @@ bool FConfigRegistryPIEIsolationTest::RunTest([[maybe_unused]] const FString& Pa
 
     GameInstanceA->Shutdown();
     GameInstanceB->Shutdown();
+    FConfigRegistry::Shutdown();
+    TestTrue(TEXT("Shutdown 后再次 Get(主世界) 可安全重建委托与隔离注册表"), FConfigRegistry::GetShared(nullptr).IsValid());
     FConfigRegistry::ClearWorldRegistriesForTesting();
 
     return true;

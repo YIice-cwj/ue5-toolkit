@@ -194,6 +194,14 @@ bool FCachedConfigHandleConcurrencyAndAtomicTest::RunTest([[maybe_unused]] const
     TestEqual(TEXT("切换至 KeyB 后旧键 KeyA 的更新不会污染句柄值"), ScalarHandle.Get(), 777.0f);
     TestEqual(TEXT("GetKey 准确返回当前绑定键 KeyB"), ScalarHandle.GetKey(), KeyB);
 
+    {
+        TCachedConfigHandle<int32> DefaultUninit;
+        TestFalse(TEXT("默认构造句柄 IsBound 为 false"), DefaultUninit.IsBound());
+        TestEqual(TEXT("默认构造句柄 GetFallback 为 0"), DefaultUninit.GetFallback(), 0);
+        DefaultUninit.Rebind(nullptr);
+        TestFalse(TEXT("空状态句柄 Rebind(nullptr) 保持未绑定"), DefaultUninit.IsBound());
+    }
+
     return true;
 }
 

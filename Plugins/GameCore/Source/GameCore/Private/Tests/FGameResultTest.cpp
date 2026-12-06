@@ -262,6 +262,38 @@ bool FGameResultMonadicOperatorsTest::RunTest([[maybe_unused]] const FString& Pa
     TestTrue(TEXT("仅移动类型通过右值重载成功完成零拷贝 Map 链式流转"), MoveOnlyFinal.IsSuccess());
     TestEqual(TEXT("仅移动类型解引用计算值精确匹配 (888+12=900)"), MoveOnlyFinal.GetValue(), 900);
 
+    {
+        const TGameStatusResult<int32> ValueFail = TGameStatusResult<int32>::Failure(501, TEXT("ValFail"));
+        TestEqual(
+            TEXT("TGameResult<int32> 左值 AndThen 失败透传错误码"),
+            ValueFail.AndThen([](int32 V) { return TGameStatusResult<int32>::Success(V); }).GetError().ErrorCode,
+            501
+        );
+        TestEqual(
+            TEXT("TGameResult<int32> 左值 AndThen 转换为 void 失败透传错误码"),
+            ValueFail.AndThen([](int32) { return TGameStatusResult<void>::Success(); }).GetError().ErrorCode,
+            501
+        );
+
+        const TGameStatusResult<void> VoidFailConst = TGameStatusResult<void>::Failure(502, TEXT("VoidConstFail"));
+        TestEqual(
+            TEXT("TGameResult<void> 左值 AndThen 失败透传错误码"),
+            VoidFailConst.AndThen([]() { return TGameStatusResult<int32>::Success(1); }).GetError().ErrorCode,
+            502
+        );
+        TestEqual(
+            TEXT("TGameResult<void> 左值 Map 失败透传错误码"),
+            VoidFailConst.Map([]() { return 1; }).GetError().ErrorCode,
+            502
+        );
+        TestTrue(
+            TEXT("TGameResult<void> 左值 OrElse 成功态原样返回"),
+            TGameStatusResult<void>::Success().OrElse([](const FGameError&) {
+                return TGameStatusResult<void>::Failure(599, TEXT("Unused"));
+            }).IsSuccess()
+        );
+    }
+
     return true;
 }
 

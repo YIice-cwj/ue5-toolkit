@@ -351,6 +351,25 @@ bool FGameConfigIdempotencyAndVersionTest::RunTest([[maybe_unused]] const FStrin
     TestEqual(TEXT("GetRegisteredKeys 返回数量与 Num() 一致"), KeyCount, Registry.Num());
     TestTrue(TEXT("导出的键列表中包含指定测试键"), AllKeys.Contains(Key));
 
+    {
+        FConfigRegistry RegA;
+        FConfigRegistry RegB;
+        const FName CopyKeyA(TEXT("UnitTest.Inherit.KeyA"));
+        const FName CopyKeyB(TEXT("UnitTest.Inherit.KeyB"));
+        RegA.SetConfig<int32>(CopyKeyA, 11);
+        RegB.SetConfig<int32>(CopyKeyB, 22);
+        RegA.InheritFrom(RegA);
+        RegA.InheritFrom(RegB);
+        TestEqual(TEXT("RegA 继承 RegB 键值"), RegA.GetConfig<int32>(CopyKeyB, 0), 22);
+        RegB.InheritFrom(RegA);
+        TestEqual(TEXT("逆地址序 RegB 继承 RegA 键值"), RegB.GetConfig<int32>(CopyKeyB, 0), 22);
+
+        FConfigRegistry EmptyReg;
+        TestTrue(TEXT("空 FConfigRegistry IsEmpty 返回 true"), EmptyReg.IsEmpty());
+        TestFalse(TEXT("空 FConfigRegistry IsReadOnly 普通键返回 false"), EmptyReg.IsReadOnly(CopyKeyA));
+        TestTrue(TEXT("空 FConfigRegistry IsReadOnly 内置 Env.* 返回 true"), EmptyReg.IsReadOnly(FName(TEXT("Env.IsEditor"))));
+    }
+
     return true;
 }
 
