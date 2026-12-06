@@ -11,8 +11,8 @@
   - 属性与伤害：`UGameBaseAttributeSet` 提供元属性归位、阈值闩与安全增量；`UGameDamageExecution` 支持动态通道结算。
   - 表现桥接：`UGameGasBuffBridge` 承载 GAS Buff，`UGameplayCueNotify_GameFeedback` / `UGameFeedbackAdapter` 汇聚到 GameFeedback 总线。
   - UI 解耦：`UGameplayAttributeValueMapping` 将属性变更转为蓝图 / 原生双轨委托，支持对象池复用。
-- **什么时候用**：项目已使用或计划使用 GameplayAbilitySystem，并希望复用统一的 Bootstrap、ExecCalc 与表现桥接。
-- **什么时候不用**：不打算引入 GAS 时使用 [GameGameplayCore](../GameGameplayCore/README.md)；只需要打击表现时使用 [GameFeedback](../GameFeedback/README.md)。
+- **什么时候用**：项目已使用或计划使用 GameplayAbilitySystem，并希望复用统一的 Bootstrap、ExecCalc 与开箱即用的打击表现桥接（默认包含 `GameFeedback` 表现栈与引擎 `Niagara` 插件）。
+- **什么时候不用**：不打算引入 GAS 或希望保持零表现层 / 零 `Niagara` 依赖的纯逻辑战斗核心时，请直接使用 [GameGameplayCore](../GameGameplayCore/README.md)；只需要打击表现时使用 [GameFeedback](../GameFeedback/README.md)。
 
 ## 快速开始
 
@@ -98,7 +98,7 @@ Mapping->QueryAndBroadcast();
 | 禁止依赖 | `GameData`（避免配置数据与技能框架循环引用） |
 | C++ 标准 | C++20 |
 
-- **`GameFeedback` 是公开依赖**：`UGameFeedbackAdapter` 与 `UGameplayCueNotify_GameFeedback` 直接位于 `Public/`，移除该依赖会破坏公开头文件契约。
+- **有意架构取舍（GAS 层默认包含表现桥接）**：`GameGameplay` 将 `GameFeedback` 设为公开依赖（并随 `GameFeedback.uplugin` 在插件级启用引擎 `Niagara` 插件，`GameFeedback` C++ 模块内部已将 `Niagara` 降为私有依赖避免头文件传播），以便开箱提供 `Public/Bridge/UGameFeedbackAdapter.h` 与 `Public/Bridge/UGameplayCueNotify_GameFeedback.h` 公共契约。若项目只需零表现层、零 `Niagara` 的纯战斗/数值/Buff 逻辑，应引入 [GameGameplayCore](../GameGameplayCore/README.md)。
 - 分层定位 Level 3 业务实现层：向下依赖 `GameGameplayCore` 的战斗契约，向游戏层暴露可直接继承的 GAS 基类。
 - 子域日志基于 `GameLogging` 与 `Game::Config::bEnableLog` 编译期门控，拆分为 `LogGameAbility` / `LogGameAttribute` / `LogGameDamage` / `LogGameGasBridge`，战斗热路径降级至 `Verbose`。
 
