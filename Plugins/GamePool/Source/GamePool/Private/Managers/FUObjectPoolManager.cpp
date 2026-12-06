@@ -39,9 +39,6 @@ void FUObjectPoolManager::Deinitialize() {
     ObjectPoolMap.Empty();
 
     for (auto& Pair : LocalPools) {
-        if (!Pair.Value.IsValid()) {
-            continue;
-        }
         TPoolBucket<UObject>& Bucket = *Pair.Value;
         DestroyBucketIdleObjects(Bucket);
 
@@ -91,17 +88,6 @@ void FUObjectPoolManager::Prewarm(TSubclassOf<UObject> ObjectClass, const int32 
  */
 TGameStatusResult<void> FUObjectPoolManager::SpawnIdleObjectToPool(TSubclassOf<UObject> ObjectClass) {
     UClass* RawClass = ObjectClass.Get();
-    if (!IsValidPoolableUObjectClass(RawClass)) {
-        return TGameStatusResult<void>::Failure(
-            FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::InvalidClass, TEXT("ObjectClass is null, abstract, or derives from AActor"))
-        );
-    }
-    if (OuterObject == nullptr) {
-        return TGameStatusResult<void>::Failure(
-            FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::InvalidContext, TEXT("OuterObject context is null"))
-        );
-    }
-
     TPoolBucket<UObject>& Bucket = FindOrCreateBucket(RawClass);
     if (Bucket.MaxIdleCount > 0 && Bucket.GetIdleCount() >= Bucket.MaxIdleCount) {
         return TGameStatusResult<void>::Failure(
@@ -140,9 +126,7 @@ void FUObjectPoolManager::SetMaxPoolCapacity(TSubclassOf<UObject> ObjectClass, c
 
     while (Bucket.GetIdleCount() > InMaxIdleCount) {
         TPoolBucket<UObject>::FIdleEntry ColdEntry;
-        if (!Bucket.TryPopColdIdle(ColdEntry)) {
-            break;
-        }
+        Bucket.TryPopColdIdle(ColdEntry);
         DEC_DWORD_STAT(STAT_GamePool_IdleObjects);
         DiscardIdleObject(ColdEntry.Instance.Get());
     }
@@ -184,9 +168,6 @@ bool FUObjectPoolManager::GetMinimumEvictionCheckIntervalSeconds(float& OutMinIn
     bool bFoundAny = false;
     float MinInterval = MAX_flt;
     for (const auto& Pair : ObjectPoolMap) {
-        if (!Pair.Value.IsValid()) {
-            continue;
-        }
         const FPoolEvictionSettings& Settings = Pair.Value->EvictionSettings;
         if (!Settings.bEnableEviction) {
             continue;
@@ -215,17 +196,10 @@ int32 FUObjectPoolManager::EvictExpiredObjects(
     SCOPE_CYCLE_COUNTER(STAT_GamePool_EvictStep);
     TRACE_CPUPROFILER_EVENT_SCOPE(GamePool_EvictObjects);
 
-    if (MaxGlobalQuota <= 0) {
-        return 0;
-    }
-
     int32 TotalEvicted = 0;
     for (auto& Pair : ObjectPoolMap) {
         if (TotalEvicted >= MaxGlobalQuota) {
             break;
-        }
-        if (!Pair.Value.IsValid()) {
-            continue;
         }
 
         TPoolBucket<UObject>& Bucket = *Pair.Value;
@@ -459,9 +433,6 @@ void FUObjectPoolManager::ClearAllPools() {
 int32 FUObjectPoolManager::FlushIdleObjects(const bool bPreserveMinCount) {
     int32 TotalFlushed = 0;
     for (auto& Pair : ObjectPoolMap) {
-        if (!Pair.Value.IsValid()) {
-            continue;
-        }
         TPoolBucket<UObject>& Bucket = *Pair.Value;
         const int32 PreservedLimit = bPreserveMinCount ? FMath::Max(0, Bucket.EvictionSettings.MinPreservedCount) : 0;
 
@@ -483,9 +454,6 @@ int32 FUObjectPoolManager::FlushIdleObjects(const bool bPreserveMinCount) {
  */
 bool FUObjectPoolManager::IsAtIdleCapacity(TSubclassOf<UObject> ObjectClass) const {
     const UClass* RawClass = ObjectClass.Get();
-    if (RawClass == nullptr) {
-        return false;
-    }
     const TPoolBucket<UObject>* Bucket = FindBucket(RawClass);
     return Bucket != nullptr && Bucket->MaxIdleCount > 0 && Bucket->GetIdleCount() >= Bucket->MaxIdleCount;
 }
@@ -580,9 +548,6 @@ const TPoolBucket<UObject>* FUObjectPoolManager::FindBucket(const UClass* RawCla
  * @param Object 待回收对象指针
  */
 void FUObjectPoolManager::DiscardIdleObject(UObject* Object) {
-    if (Object == nullptr) {
-        return;
-    }
     if (GenerationTracker != nullptr) {
         GenerationTracker->RemoveGeneration(Object);
     }

@@ -13,6 +13,7 @@
 #if WITH_AUTOMATION_TESTS
 
 #include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
 #include "Misc/AutomationTest.h"
 #include "Tests/GamePoolTestUtils.h"
 
@@ -105,6 +106,91 @@ bool FGameObjectPoolHandleGenerationSafetyTest::RunTest([[maybe_unused]] const F
 
     Pool->ClearPool(ActorClass);
     Pool->ClearObjectPool(ObjClass);
+
+    struct FDefaultPoolableProbe final : public IGamePoolable {
+    };
+    FDefaultPoolableProbe DefaultProbe;
+    DefaultProbe.OnAcquireFromPool_Implementation();
+    DefaultProbe.OnAcquireFromPoolWithPayload(FPoolAcquirePayload::From(1));
+    DefaultProbe.OnReleaseToPool_Implementation();
+
+    const TGameStatusResult<TPooledObjectHandle<AGamePoolableTestActor>> ActorPayloadHandleRes =
+        Pool->AcquireActorHandleWithPayload<AGamePoolableTestActor>(ActorClass, FTransform::Identity, 77);
+    if (TestTrue(TEXT("AcquireActorHandleWithPayload 成功借出"), ActorPayloadHandleRes.IsSuccess())) {
+        TestEqual(TEXT("带载荷 Actor 句柄正确接收载荷"), ActorPayloadHandleRes.GetValue()->LastReceivedPayloadValue, 77);
+        (void)Pool->ReleaseActor(ActorPayloadHandleRes.GetValue());
+    }
+    const TGameStatusResult<TPooledObjectHandle<UGamePoolableTestObject>> ObjPayloadHandleRes =
+        Pool->AcquireObjectHandleWithPayload<UGamePoolableTestObject>(ObjClass, 88);
+    if (TestTrue(TEXT("AcquireObjectHandleWithPayload 成功借出"), ObjPayloadHandleRes.IsSuccess())) {
+        TestEqual(TEXT("带载荷 UObject 句柄正确接收载荷"), ObjPayloadHandleRes.GetValue()->PayloadValue, 88);
+        (void)Pool->ReleaseObject(ObjPayloadHandleRes.GetValue());
+    }
+
+    TestTrue(
+        TEXT("AcquireActor 传入空类返回 InvalidClass"),
+        Pool->AcquireActor<AGamePoolableTestActor>(nullptr).IsFailure()
+    );
+    TestTrue(
+        TEXT("AcquireActorHandle 传入类型不匹配返回 TypeMismatch"),
+        Pool->AcquireActorHandle<AGamePoolableTestActor>(AActor::StaticClass()).IsFailure()
+    );
+    TestTrue(
+        TEXT("AcquireActorHandleWithPayload 传入类型不匹配返回 TypeMismatch"),
+        Pool->AcquireActorHandleWithPayload<AGamePoolableTestActor>(AActor::StaticClass(), FTransform::Identity, 123).IsFailure()
+    );
+    TestTrue(
+        TEXT("AcquireScopedActor 传入类型不匹配返回 TypeMismatch"),
+        Pool->AcquireScopedActor<AGamePoolableTestActor>(AActor::StaticClass()).IsFailure()
+    );
+    TestTrue(
+        TEXT("AcquireScopedActorWithPayload 传入类型不匹配返回 TypeMismatch"),
+        Pool->AcquireScopedActorWithPayload<AGamePoolableTestActor>(AActor::StaticClass(), FTransform::Identity, 123).IsFailure()
+    );
+    TestTrue(
+        TEXT("AcquireObjectHandle 传入空类返回 InvalidClass"),
+        Pool->AcquireObjectHandle<UGamePoolableTestObject>(nullptr).IsFailure()
+    );
+    TestTrue(
+        TEXT("AcquireObjectHandleWithPayload 传入不匹配类返回 TypeMismatch"),
+        Pool->AcquireObjectHandleWithPayload<UGamePoolableTestObject>(UObject::StaticClass(), 123).IsFailure()
+    );
+    TestTrue(
+        TEXT("AcquireScopedObject 传入空类返回 InvalidClass"),
+        Pool->AcquireScopedObject<UGamePoolableTestObject>(nullptr).IsFailure()
+    );
+    TestTrue(
+        TEXT("AcquireScopedObjectWithPayload 传入不匹配类返回 TypeMismatch"),
+        Pool->AcquireScopedObjectWithPayload<UGamePoolableTestObject>(UObject::StaticClass(), 123).IsFailure()
+    );
+
+    UGameInstance* ForeignGI = NewObject<UGameInstance>(GEngine);
+    ForeignGI->InitializeStandalone(FName(TEXT("ForeignPoolHandleWorld")));
+    UObjectPoolSubsystem* ForeignPool = ForeignGI->GetWorld()->GetSubsystem<UObjectPoolSubsystem>();
+    TPooledObjectHandle<AGamePoolableTestActor> OrphanForeignHandle;
+    if (TestNotNull(TEXT("异世界 Pool 子系统有效"), ForeignPool)) {
+        OrphanForeignHandle = ForeignPool->AcquireActorHandle<AGamePoolableTestActor>(ActorClass).GetValue();
+        auto LocalActorHandle = Pool->AcquireActorHandle<AGamePoolableTestActor>(ActorClass).GetValue();
+        auto LocalObjHandle = Pool->AcquireObjectHandle<UGamePoolableTestObject>(ObjClass).GetValue();
+        TestTrue(TEXT("跨子系统归还 Actor 句柄被拒绝返回 InvalidHandle"), ForeignPool->ReleaseActor(LocalActorHandle).IsFailure());
+        TestTrue(TEXT("跨子系统归还 UObject 句柄被拒绝返回 InvalidHandle"), ForeignPool->ReleaseObject(LocalObjHandle).IsFailure());
+        TestTrue(TEXT("归还过期 UObject 句柄被拒绝返回 InvalidHandle"), Pool->ReleaseObject(LocalObjHandle).IsSuccess() && Pool->ReleaseObject(LocalObjHandle).IsFailure());
+        (void)Pool->ReleaseActor(LocalActorHandle);
+    }
+    ForeignPool->Deinitialize();
+    ForeignGI->Shutdown();
+    ForeignPool->MarkAsGarbage();
+    CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+    TestFalse(TEXT("所属子系统销毁并回收后安全句柄 IsValid 返回 false"), OrphanForeignHandle.IsValid());
+    TestNull(TEXT("所属子系统销毁并回收后安全句柄 Get 返回 nullptr"), OrphanForeignHandle.Get());
+
+    const int32 PayloadSample = 42;
+    const FPoolAcquirePayload PayloadView = FPoolAcquirePayload::From(PayloadSample);
+    TestTrue(TEXT("强类型载荷携带非零指纹"), PayloadView.GetTypeFingerprint() != 0ULL);
+    TestNull(TEXT("类型不匹配调用 ExtractPayload 返回 nullptr"), IGamePoolable::ExtractPayload<float>(PayloadView));
+
+    Pool->ClearPool(ActorClass);
+    Pool->ClearObjectPool(ObjClass);
     return true;
 }
 
@@ -184,15 +270,20 @@ bool FGameObjectPoolScopedRentalTest::RunTest([[maybe_unused]] const FString& Pa
     const TSubclassOf<UObject> ObjClass = UGamePoolableTestObject::StaticClass();
     Pool->ClearObjectPool(ObjClass);
     {
-        TGameStatusResult<TScopedPoolRental<UGamePoolableTestObject>> ObjRentalRes =
+        TGameStatusResult<TScopedPoolRental<UGamePoolableTestObject>> PlainObjRentalRes =
             Pool->AcquireScopedObject<UGamePoolableTestObject>(ObjClass);
-        TestTrue(TEXT("借出 UObject 租约成功"), ObjRentalRes.IsSuccess());
+        TestTrue(TEXT("借出纯 UObject 租约成功"), PlainObjRentalRes.IsSuccess());
+
+        TGameStatusResult<TScopedPoolRental<UGamePoolableTestObject>> ObjRentalRes =
+            Pool->AcquireScopedObjectWithPayload<UGamePoolableTestObject>(ObjClass, 2027);
+        TestTrue(TEXT("借出带载荷 UObject 租约成功"), ObjRentalRes.IsSuccess());
         TScopedPoolRental<UGamePoolableTestObject> ObjRental = ObjRentalRes.ExtractValue();
         TestTrue(TEXT("UObject 租约有效"), ObjRental.IsValid());
+        TestEqual(TEXT("带载荷 UObject 租约正确接收载荷"), ObjRental->PayloadValue, 2027);
     }
     const FPoolStats ObjStats = Pool->GetObjectPoolStats(ObjClass);
     TestEqual(TEXT("UObject 离开作用域后自动归还活跃数为 0"), ObjStats.ActiveCount, 0);
-    TestEqual(TEXT("UObject 离开作用域后自动归还空闲数为 1"), ObjStats.IdleCount, 1);
+    TestEqual(TEXT("UObject 离开作用域后自动归还空闲数为 2"), ObjStats.IdleCount, 2);
 
     Pool->ClearPool(ActorClass);
     Pool->ClearObjectPool(ObjClass);

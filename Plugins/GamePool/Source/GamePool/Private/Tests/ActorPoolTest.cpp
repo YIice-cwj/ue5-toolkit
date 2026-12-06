@@ -11,6 +11,7 @@
 #if WITH_AUTOMATION_TESTS
 
 #include "Engine/Engine.h"
+#include "GameFramework/Controller.h"
 #include "GameFramework/Pawn.h"
 #include "Logging/FGameLogRegistry.h"
 #include "Misc/AutomationTest.h"
@@ -559,6 +560,101 @@ bool FGameObjectPoolFacadeAndContractsTest::RunTest([[maybe_unused]] const FStri
         TestTrue(TEXT("SpawnActor 扩容后正常归还"), Pool->ReleaseActor(SpawnReenterResult.GetValue()).IsSuccess());
     }
 
+    Pool->ClearAllPools();
+
+    TestNull(TEXT("无 World 对象调用 GetPtr 安全返回 nullptr"), UObjectPoolSubsystem::GetPtr(NewObject<UGamePoolableTestObject>(GetTransientPackage())));
+    TestTrue(TEXT("空 Actor 归还返回 InvalidInstance"), Pool->ReleaseActor(static_cast<AActor*>(nullptr)).IsFailure());
+    TestTrue(TEXT("未池化 Actor 归还返回 NotOwnedActiveInstance"), Pool->ReleaseActor(World->SpawnActor<AActor>()).IsFailure());
+    Pool->Prewarm(nullptr, 1);
+    Pool->Prewarm(AGamePoolableTestActor::StaticClass(), 0);
+    Pool->SetMaxPoolCapacity(nullptr, 1);
+    Pool->SetMaxPoolCapacity(AGamePoolableTestActor::StaticClass(), 0);
+    Pool->SetPoolResetFlags(nullptr, EPoolResetFlags::None);
+    TestEqual(TEXT("nullptr 类查询 ResetFlags 默认返回 All"), Pool->GetPoolResetFlags(nullptr), EPoolResetFlags::All);
+    Pool->SetActorPoolEvictionSettings(nullptr, FPoolEvictionSettings{});
+    TestFalse(TEXT("nullptr 类查询 Actor EvictionSettings 默认未启用"), Pool->GetActorPoolEvictionSettings(nullptr).bEnableEviction);
+    TestEqual(TEXT("nullptr 类查询 GetPoolStats 返回全零"), Pool->GetPoolStats(nullptr).TotalCount, 0);
+    Pool->ClearPool(nullptr);
+    TestEqual(TEXT("ForceEvictExpired(0) 返回 0"), Pool->ForceEvictExpired(0), 0);
+
+    Pool->SetMaxPoolCapacity(AGamePoolableTestActor::StaticClass(), 10);
+    Pool->Prewarm(AGamePoolableTestActor::StaticClass(), 2);
+    TestEqual(TEXT("新设 Actor 容量上限小于当前空闲数时立即裁剪多余空闲"), Pool->GetPoolStats(AGamePoolableTestActor::StaticClass()).IdleCount, 2);
+    Pool->SetMaxPoolCapacity(AGamePoolableTestActor::StaticClass(), 1);
+    TestEqual(TEXT("裁剪后空闲数为 1"), Pool->GetPoolStats(AGamePoolableTestActor::StaticClass()).IdleCount, 1);
+
+    Pool->Prewarm(AGamePoolableTestActor::StaticClass(), 3);
+    TestEqual(TEXT("Actor Prewarm 触及上限 MaxIdleCount=1 后停止继续生成"), Pool->GetPoolStats(AGamePoolableTestActor::StaticClass()).IdleCount, 1);
+    Pool->Prewarm(APawn::StaticClass(), 1);
+
+    if (AGamePoolableTestActor* GarbageIdle = Pool->AcquireActor<AGamePoolableTestActor>(AGamePoolableTestActor::StaticClass()).GetValue()) {
+        TestTrue(TEXT("借出后归还进入空闲池"), Pool->ReleaseActor(GarbageIdle).IsSuccess());
+        GarbageIdle->MarkAsGarbage();
+        const TGameStatusResult<AGamePoolableTestActor*> FreshAfterGarbageIdle =
+            Pool->AcquireActor<AGamePoolableTestActor>(AGamePoolableTestActor::StaticClass());
+        TestTrue(TEXT("跳过已标记垃圾空闲 Actor 并重新生成有效 Actor"), FreshAfterGarbageIdle.IsSuccess() && IsValid(FreshAfterGarbageIdle.GetValue()));
+        (void)Pool->ReleaseActor(FreshAfterGarbageIdle.GetValue());
+    }
+
+    Pool->Prewarm(AController::StaticClass(), 1);
+    TestTrue(
+        TEXT("抽象类 AcquireActor 被拒绝返回 InvalidClass"),
+        Pool->AcquireActor<AActor>(AController::StaticClass()).IsFailure()
+    );
+    TestFalse(
+        TEXT("未建桶类查询 Actor EvictionSettings 返回默认关闭配置"),
+        Pool->GetActorPoolEvictionSettings(AActor::StaticClass()).bEnableEviction
+    );
+
+    Pool->SetMaxPoolCapacity(AGamePoolableTestActor::StaticClass(), 2);
+    Pool->Prewarm(AGamePoolableTestActor::StaticClass(), 2);
+    if (AGamePoolableTestActor* KeepIdleFirst = Pool->AcquireActor<AGamePoolableTestActor>(AGamePoolableTestActor::StaticClass()).GetValue()) {
+        if (AGamePoolableTestActor* DestroyIdleSecond = Pool->AcquireActor<AGamePoolableTestActor>(AGamePoolableTestActor::StaticClass()).GetValue()) {
+            (void)Pool->ReleaseActor(KeepIdleFirst);
+            (void)Pool->ReleaseActor(DestroyIdleSecond);
+            DestroyIdleSecond->Destroy();
+            TestEqual(TEXT("销毁空闲队列第二项后剩余空闲数为 1"), Pool->GetPoolStats(AGamePoolableTestActor::StaticClass()).IdleCount, 1);
+        } else {
+            (void)Pool->ReleaseActor(KeepIdleFirst);
+        }
+    }
+
+    Pool->ClearPool(AGamePoolableTestActor::StaticClass());
+    Pool->SetMaxPoolCapacity(AGamePoolableTestActor::StaticClass(), 1);
+    AGamePoolableTestActor* KeepInPool = Pool->AcquireActor<AGamePoolableTestActor>(AGamePoolableTestActor::StaticClass()).GetValue();
+    AGamePoolableTestActor* OverflowActor = Pool->AcquireActor<AGamePoolableTestActor>(AGamePoolableTestActor::StaticClass()).GetValue();
+    if (KeepInPool != nullptr && OverflowActor != nullptr) {
+        TestTrue(TEXT("首枚归还填满上限"), Pool->ReleaseActor(KeepInPool).IsSuccess());
+        TestTrue(TEXT("第二枚超限归还触发上限裁剪销毁且返回成功"), Pool->ReleaseActor(OverflowActor).IsSuccess());
+        TestEqual(TEXT("超限销毁后空闲数维持上限 1"), Pool->GetPoolStats(AGamePoolableTestActor::StaticClass()).IdleCount, 1);
+    }
+
+    if (AGamePoolableTestActor* SelfGarbageOnAcquire = Pool->AcquireActor<AGamePoolableTestActor>(AGamePoolableTestActor::StaticClass()).GetValue()) {
+        SelfGarbageOnAcquire->AcquireCallback = [](AGamePoolableTestActor* Self) {
+            Self->MarkAsGarbage();
+            Self->AcquireCallback = nullptr;
+        };
+        TestTrue(TEXT("先归还待复用自毁 Actor"), Pool->ReleaseActor(SelfGarbageOnAcquire).IsSuccess());
+        const TGameStatusResult<AGamePoolableTestActor*> SelfInvalidAcquireRes =
+            Pool->AcquireActor<AGamePoolableTestActor>(AGamePoolableTestActor::StaticClass());
+        TestTrue(TEXT("OnAcquireFromPool 期间标记垃圾返回 InvalidatedDuringAcquire"), SelfInvalidAcquireRes.IsFailure());
+        TestEqual(
+            TEXT("借出期间失效错误码精确"),
+            SelfInvalidAcquireRes.GetError().ErrorCode,
+            Game::PoolErrorCodes::InvalidatedDuringAcquire
+        );
+    }
+
+    if (AGamePoolableTestActor* SelfGarbageOnRelease = Pool->AcquireActor<AGamePoolableTestActor>(AGamePoolableTestActor::StaticClass()).GetValue()) {
+        SelfGarbageOnRelease->ReleaseCallback = [](AGamePoolableTestActor* Self) {
+            Self->MarkAsGarbage();
+            Self->ReleaseCallback = nullptr;
+        };
+        TestTrue(TEXT("OnReleaseToPool 期间标记垃圾安全短路返回 Success"), Pool->ReleaseActor(SelfGarbageOnRelease).IsSuccess());
+        TestEqual(TEXT("归还期失效不计入活跃数或空闲数"), Pool->GetPoolStats(AGamePoolableTestActor::StaticClass()).ActiveCount, 0);
+    }
+
+    Pool->SetMaxPoolCapacity(AGamePoolableTestActor::StaticClass(), 10);
     Pool->ClearAllPools();
     return true;
 }

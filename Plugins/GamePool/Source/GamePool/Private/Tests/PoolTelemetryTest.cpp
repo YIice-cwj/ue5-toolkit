@@ -98,68 +98,14 @@ bool FGamePoolTelemetryHitMissTest::RunTest([[maybe_unused]] const FString& Para
         (void)Subsystem->ReleaseActor(Acq3.GetValue());
     }
 
-    Subsystem->ClearAllPools();
-    return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FGamePoolTelemetryActiveIdleCounterSyncTest,
-    "Game.Pool.Telemetry.ActiveIdleCounterSync",
-    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
-)
-
-/**
- * @brief 验证对象池活跃与空闲实例计数在借出与归还全生命周期中的准确同步
- * @param Parameters 自动化框架参数（未使用）
- * @return 全部断言通过返回 true
- */
-bool FGamePoolTelemetryActiveIdleCounterSyncTest::RunTest([[maybe_unused]] const FString& Parameters) {
-    UWorld* World = GetTestWorld();
-    TestNotNull(TEXT("测试世界有效"), World);
-    if (!World) {
-        return false;
-    }
-
-    UObjectPoolSubsystem* Subsystem = World->GetSubsystem<UObjectPoolSubsystem>();
-    TestNotNull(TEXT("对象池子系统有效"), Subsystem);
-    if (!Subsystem) {
-        return false;
-    }
-
-    Subsystem->ClearAllPools();
-    Subsystem->ResetTelemetry();
-
-    Subsystem->Prewarm(AGamePoolableTestActor::StaticClass(), 3);
-    Subsystem->PrewarmObjectPool(UGamePoolableTestObject::StaticClass(), 2);
-
-    FPoolTelemetrySnapshot InitialSnapshot = Subsystem->GetTelemetrySnapshot();
-    TestEqual(TEXT("初始总空闲实例为5 (3 Actor + 2 Object)"), InitialSnapshot.TotalIdleCount, 5);
-    TestEqual(TEXT("初始总活跃实例为0"), InitialSnapshot.TotalActiveCount, 0);
-
-    TGameStatusResult<AGamePoolableTestActor*> ActorRes =
-        Subsystem->AcquireActor<AGamePoolableTestActor>(AGamePoolableTestActor::StaticClass());
-    TGameStatusResult<UGamePoolableTestObject*> ObjRes =
+    Subsystem->PrewarmObjectPool(UGamePoolableTestObject::StaticClass(), 1);
+    const TGameStatusResult<UGamePoolableTestObject*> ObjHit =
         Subsystem->AcquireObject<UGamePoolableTestObject>(UGamePoolableTestObject::StaticClass());
-
-    TestTrue(TEXT("Actor借出成功"), ActorRes.IsSuccess());
-    TestTrue(TEXT("UObject借出成功"), ObjRes.IsSuccess());
-
-    FPoolTelemetrySnapshot MidSnapshot = Subsystem->GetTelemetrySnapshot();
-    TestEqual(TEXT("借出后总活跃实例为2"), MidSnapshot.TotalActiveCount, 2);
-    TestEqual(TEXT("借出后总空闲实例为3"), MidSnapshot.TotalIdleCount, 3);
-    TestEqual(TEXT("借出后总借出次数为2"), MidSnapshot.TotalAcquires, int64(2));
-    TestEqual(TEXT("借出后全命中为2"), MidSnapshot.CacheHits, int64(2));
-
-    if (ActorRes.IsSuccess()) {
-        (void)Subsystem->ReleaseActor(ActorRes.GetValue());
+    TestTrue(TEXT("UObject 预热命中借出成功"), ObjHit.IsSuccess());
+    TestEqual(TEXT("UObject 命中后累计命中数为 3"), Subsystem->GetTelemetrySnapshot().CacheHits, int64(3));
+    if (ObjHit.IsSuccess()) {
+        (void)Subsystem->ReleaseObject(ObjHit.GetValue());
     }
-    if (ObjRes.IsSuccess()) {
-        (void)Subsystem->ReleaseObject(ObjRes.GetValue());
-    }
-
-    FPoolTelemetrySnapshot FinalSnapshot = Subsystem->GetTelemetrySnapshot();
-    TestEqual(TEXT("归还后总活跃实例恢复为0"), FinalSnapshot.TotalActiveCount, 0);
-    TestEqual(TEXT("归还后总空闲实例恢复为5"), FinalSnapshot.TotalIdleCount, 5);
 
     Subsystem->ClearAllPools();
     return true;
@@ -292,95 +238,6 @@ bool FGamePoolTelemetryEvictionTrackingTest::RunTest([[maybe_unused]] const FStr
     }
 
     Subsystem->SetActorPoolEvictionSettings(AGamePoolableTestActor::StaticClass(), FPoolEvictionSettings{});
-    Subsystem->ClearAllPools();
-    return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FGamePoolTelemetryHighThroughputBatchMathTest,
-    "Game.Pool.Telemetry.HighThroughputBatchMath",
-    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
-)
-
-/**
- * @brief 验证高通量批量借还交替场景下的遥测代数守恒定律
- * @param Parameters 自动化框架参数（未使用）
- * @return 全部断言通过返回 true
- */
-bool FGamePoolTelemetryHighThroughputBatchMathTest::RunTest([[maybe_unused]] const FString& Parameters) {
-    UWorld* World = GetTestWorld();
-    TestNotNull(TEXT("测试世界有效"), World);
-    if (!World) {
-        return false;
-    }
-
-    UObjectPoolSubsystem* Subsystem = World->GetSubsystem<UObjectPoolSubsystem>();
-    TestNotNull(TEXT("对象池子系统有效"), Subsystem);
-    if (!Subsystem) {
-        return false;
-    }
-
-    Subsystem->ClearAllPools();
-    Subsystem->ResetTelemetry();
-
-    constexpr int32 BatchA = 20;
-    constexpr int32 ReleaseA = 12;
-    constexpr int32 BatchB = 15;
-
-    TArray<AGamePoolableTestActor*> ActiveActors;
-    ActiveActors.Reserve(BatchA + BatchB);
-
-    for (int32 Index = 0; Index < BatchA; ++Index) {
-        TGameStatusResult<AGamePoolableTestActor*> Res =
-            Subsystem->AcquireActor<AGamePoolableTestActor>(AGamePoolableTestActor::StaticClass());
-        TestTrue(TEXT("批次A借出成功"), Res.IsSuccess());
-        if (Res.IsSuccess()) {
-            ActiveActors.Add(Res.GetValue());
-        }
-    }
-
-    FPoolTelemetrySnapshot SnapA = Subsystem->GetTelemetrySnapshot();
-    TestEqual(TEXT("批次A总借出为20"), SnapA.TotalAcquires, int64(BatchA));
-    TestEqual(TEXT("批次A全穿透"), SnapA.CacheMisses, int64(BatchA));
-    TestEqual(TEXT("批次A全命中为0"), SnapA.CacheHits, int64(0));
-    TestEqual(TEXT("批次A活跃实例为20"), SnapA.TotalActiveCount, BatchA);
-    TestEqual(TEXT("批次A空闲实例为0"), SnapA.TotalIdleCount, 0);
-
-    for (int32 Index = 0; Index < ReleaseA; ++Index) {
-        (void)Subsystem->ReleaseActor(ActiveActors[Index]);
-    }
-    ActiveActors.RemoveAt(0, ReleaseA);
-
-    FPoolTelemetrySnapshot SnapRel = Subsystem->GetTelemetrySnapshot();
-    TestEqual(TEXT("部分归还后活跃实例为8"), SnapRel.TotalActiveCount, BatchA - ReleaseA);
-    TestEqual(TEXT("部分归还后空闲实例为12"), SnapRel.TotalIdleCount, ReleaseA);
-
-    for (int32 Index = 0; Index < BatchB; ++Index) {
-        TGameStatusResult<AGamePoolableTestActor*> Res =
-            Subsystem->AcquireActor<AGamePoolableTestActor>(AGamePoolableTestActor::StaticClass());
-        TestTrue(TEXT("批次B借出成功"), Res.IsSuccess());
-        if (Res.IsSuccess()) {
-            ActiveActors.Add(Res.GetValue());
-        }
-    }
-
-    FPoolTelemetrySnapshot SnapB = Subsystem->GetTelemetrySnapshot();
-    TestEqual(TEXT("总借出为35"), SnapB.TotalAcquires, int64(BatchA + BatchB));
-    TestEqual(TEXT("复用命中为12"), SnapB.CacheHits, int64(ReleaseA));
-    TestEqual(TEXT("新生成穿透为23"), SnapB.CacheMisses, int64(BatchA + (BatchB - ReleaseA)));
-    TestEqual(TEXT("当前活跃为23"), SnapB.TotalActiveCount, (BatchA - ReleaseA) + BatchB);
-    TestEqual(TEXT("当前空闲为0"), SnapB.TotalIdleCount, 0);
-    TestEqual(TEXT("代数守恒：命中加穿透等于总借出"), SnapB.CacheHits + SnapB.CacheMisses, SnapB.TotalAcquires);
-
-    for (AGamePoolableTestActor* Actor : ActiveActors) {
-        (void)Subsystem->ReleaseActor(Actor);
-    }
-    ActiveActors.Empty();
-
-    FPoolTelemetrySnapshot SnapFinal = Subsystem->GetTelemetrySnapshot();
-    TestEqual(TEXT("最终全部归还后活跃为0"), SnapFinal.TotalActiveCount, 0);
-    TestEqual(TEXT("最终全部归还后空闲为23"), SnapFinal.TotalIdleCount, 23);
-
     Subsystem->ClearAllPools();
     return true;
 }

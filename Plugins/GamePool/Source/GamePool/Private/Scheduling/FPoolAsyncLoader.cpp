@@ -36,9 +36,6 @@ public:
     }
 
     [[nodiscard]] bool await_ready() {
-        if (!TargetPath.IsValid()) {
-            return true;
-        }
         ResolvedClass = Cast<UClass>(TargetPath.ResolveObject());
         return ResolvedClass != nullptr;
     }

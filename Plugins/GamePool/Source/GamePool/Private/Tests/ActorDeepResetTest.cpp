@@ -6,12 +6,17 @@
 #include "Subsystem/UObjectPoolSubsystem.h"
 
 #include "Components/AudioComponent.h"
+#include "Components/BoxComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Engine/AssetManager.h"
+#include "Engine/SkeletalMesh.h"
+#include "Engine/StreamableManager.h"
 #include "GameFramework/Controller.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/ProjectileMovementComponent.h"
 #include "Particles/ParticleSystemComponent.h"
+#include "Sound/SoundWaveProcedural.h"
 #include "Tests/AGamePoolableTestActor.h"
 #include "TimerManager.h"
 
@@ -77,16 +82,33 @@ bool FGameObjectPoolDeepResetTest::RunTest([[maybe_unused]] const FString& Param
     UAudioComponent* AudioComp = NewObject<UAudioComponent>(Actor);
     AudioComp->SetupAttachment(Actor->GetRootComponent());
     AudioComp->RegisterComponent();
+    USoundWaveProcedural* TestSound = NewObject<USoundWaveProcedural>(Actor);
+    TestSound->SetSampleRate(44100);
+    TestSound->NumChannels = 1;
+    TestSound->Duration = 10.0f;
+    AudioComp->SetSound(TestSound);
+    AudioComp->Play();
     TestTrue(TEXT("音频组件注册成功"), AudioComp->IsRegistered());
+    TestTrue(TEXT("归还前音频组件已开始播放"), AudioComp->IsPlaying());
 
     USkeletalMeshComponent* SkelComp = NewObject<USkeletalMeshComponent>(Actor);
     SkelComp->SetupAttachment(Actor->GetRootComponent());
     SkelComp->RegisterComponent();
+    if (UAssetManager::IsInitialized()) {
+        const TSharedPtr<FStreamableHandle> SkelHandle = UAssetManager::GetStreamableManager().RequestSyncLoad(
+            FSoftObjectPath(TEXT("/Engine/EngineMeshes/SkeletalCube.SkeletalCube"))
+        );
+        if (SkelHandle.IsValid()) {
+            if (USkeletalMesh* CubeSkelMesh = Cast<USkeletalMesh>(SkelHandle->GetLoadedAsset())) {
+                SkelComp->SetSkeletalMeshAsset(CubeSkelMesh);
+            }
+        }
+    }
     TestTrue(TEXT("骨骼网格组件注册成功"), SkelComp->IsRegistered());
 
     TestTrue(TEXT("归还携带多类组件的 Actor 成功"), Pool->ReleaseActor(Actor).IsSuccess());
     TestTrue(TEXT("EPoolResetFlags::Movement 归还时立即清零移动速度"), MoveComp->Velocity.IsNearlyZero());
-    TestFalse(TEXT("EPoolResetFlags::Audio 归还后音频不处于播放态"), AudioComp->IsPlaying());
+    TestFalse(TEXT("EPoolResetFlags::Audio 归还后音频停止播放"), AudioComp->IsPlaying());
 
     FTimerHandle ObjectBoundTimer;
     World->GetTimerManager().SetTimer(
@@ -103,6 +125,30 @@ bool FGameObjectPoolDeepResetTest::RunTest([[maybe_unused]] const FString& Param
     TestEqual(TEXT("复用到同一 Actor"), ReacquiredRes.GetValue(), Actor);
     TestTrue(TEXT("再次归还触发 Timers 清理"), Pool->ReleaseActor(Actor).IsSuccess());
     TestFalse(TEXT("EPoolResetFlags::Timers 归还时清理绑定至 Actor 的定时器"), World->GetTimerManager().IsTimerActive(ObjectBoundTimer));
+
+    if (AGamePoolableTestActor* DetachPhysicsActor = Pool->AcquireActor<AGamePoolableTestActor>(ActorClass).GetValue()) {
+        AActor* AttachedChild = World->SpawnActor<AActor>();
+        if (AttachedChild != nullptr) {
+            AttachedChild->AttachToActor(DetachPhysicsActor, FAttachmentTransformRules::KeepWorldTransform);
+        }
+        UBoxComponent* PhysicsRoot = NewObject<UBoxComponent>(DetachPhysicsActor);
+        PhysicsRoot->InitBoxExtent(FVector(25.0f));
+        PhysicsRoot->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+        PhysicsRoot->SetSimulatePhysics(true);
+        DetachPhysicsActor->SetRootComponent(PhysicsRoot);
+        PhysicsRoot->RegisterComponent();
+        PhysicsRoot->SetPhysicsLinearVelocity(FVector(100.0, 0.0, 0.0));
+        PhysicsRoot->SetPhysicsAngularVelocityInDegrees(FVector(0.0, 90.0, 0.0));
+
+        TestTrue(TEXT("归还带挂载子 Actor 与物理模拟根组件的 Actor 成功"), Pool->ReleaseActor(DetachPhysicsActor).IsSuccess());
+        if (AttachedChild != nullptr) {
+            TestNull(TEXT("归还时自动解绑挂载子 Actor"), AttachedChild->GetAttachParentActor());
+            AttachedChild->Destroy();
+        }
+        AGamePoolableTestActor* ReacquiredPhysicsActor = Pool->AcquireActor<AGamePoolableTestActor>(ActorClass).GetValue();
+        TestEqual(TEXT("复用带物理根组件 Actor 成功"), ReacquiredPhysicsActor, DetachPhysicsActor);
+        (void)Pool->ReleaseActor(ReacquiredPhysicsActor);
+    }
 
     World->GetTimerManager().ClearTimer(TestTimerHandle);
 
@@ -210,6 +256,15 @@ bool FGameObjectPoolResetFlagsTest::RunTest([[maybe_unused]] const FString& Para
     TestFalse(TEXT("EPoolResetFlags::None 跳过组件遍历保留移动速度"), MoveComp->Velocity.IsNearlyZero());
 
     Pool->SetPoolResetFlags(ActorClass, EPoolResetFlags::All);
+    if (UPrimitiveComponent* RootPrim = Cast<UPrimitiveComponent>(FXActor->GetRootComponent())) {
+        RootPrim->SetSimulatePhysics(true);
+        RootPrim->SetPhysicsLinearVelocity(FVector(100.0, 200.0, 300.0));
+        RootPrim->SetPhysicsAngularVelocityInDegrees(FVector(10.0, 20.0, 30.0));
+        AGamePoolableTestActor* PhysicsActor = Pool->AcquireActor<AGamePoolableTestActor>(ActorClass).GetValue();
+        TestTrue(TEXT("Physics 模拟 Actor 归还成功"), Pool->ReleaseActor(PhysicsActor).IsSuccess());
+        TestTrue(TEXT("EPoolResetFlags::Physics 清零线速度"), RootPrim->GetPhysicsLinearVelocity().IsNearlyZero());
+        RootPrim->SetSimulatePhysics(false);
+    }
     Pool->ClearPool(ActorClass);
     return true;
 }

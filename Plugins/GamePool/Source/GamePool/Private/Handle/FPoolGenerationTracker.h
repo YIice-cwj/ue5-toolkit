@@ -23,9 +23,6 @@ public:
      * @return 最新的有效世代代数
      */
     uint32 GetOrIncrementGeneration(const UObject* Object) {
-        if (Object == nullptr) {
-            return 0u;
-        }
         FWriteScopeLock WriteLock(GenerationLock);
         uint32& Gen = Generations.FindOrAdd(FObjectKey(Object), 0u);
         return AdvanceGeneration(Gen);
@@ -37,9 +34,6 @@ public:
      * @return 当前代数，未注册返回 0
      */
     [[nodiscard]] uint32 FindGeneration(const UObject* Object) const {
-        if (Object == nullptr) {
-            return 0u;
-        }
         FReadScopeLock ReadLock(GenerationLock);
         const uint32* FoundGen = Generations.Find(FObjectKey(Object));
         return FoundGen != nullptr ? *FoundGen : 0u;
@@ -69,9 +63,6 @@ public:
      * @param Object 目标对象实例
      */
     void InvalidateGeneration(const UObject* Object) {
-        if (Object == nullptr) {
-            return;
-        }
         FWriteScopeLock WriteLock(GenerationLock);
         if (uint32* Gen = Generations.Find(FObjectKey(Object))) {
             AdvanceGeneration(*Gen);
@@ -83,9 +74,6 @@ public:
      * @param Object 目标对象实例
      */
     void RemoveGeneration(const UObject* Object) {
-        if (Object == nullptr) {
-            return;
-        }
         FWriteScopeLock WriteLock(GenerationLock);
         Generations.Remove(FObjectKey(Object));
     }

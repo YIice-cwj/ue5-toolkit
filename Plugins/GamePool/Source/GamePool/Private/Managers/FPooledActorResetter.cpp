@@ -26,10 +26,6 @@ constexpr EPoolResetFlags ComponentScanMask =
     EPoolResetFlags::Animation;
 
 void ResetSingleComponent(UActorComponent* Component, EPoolResetFlags ResetFlags) {
-    if (Component == nullptr) {
-        return;
-    }
-
     if (EnumHasAnyFlags(ResetFlags, EPoolResetFlags::Movement)) {
         if (UMovementComponent* MovementComp = Cast<UMovementComponent>(Component)) {
             MovementComp->StopMovementImmediately();
@@ -125,10 +121,6 @@ void FPooledActorResetter::ResetActorComponents(AActor* Actor, const EPoolResetF
  * @param bAcquire 若为 true 触发借出唤醒回调，若为 false 触发归还休眠回调
  */
 void FPooledActorResetter::InvokePoolableCallback(UObject* TargetObject, const bool bAcquire) {
-    if (TargetObject == nullptr) {
-        return;
-    }
-
     const UClass* TargetClass = TargetObject->GetClass();
     if (TargetClass->IsNative()) {
         if (IGamePoolable* NativePoolable = Cast<IGamePoolable>(TargetObject)) {
@@ -156,9 +148,6 @@ void FPooledActorResetter::InvokePoolableCallback(UObject* TargetObject, const b
  * @param Payload 带编译期类型指纹的业务载荷视图
  */
 void FPooledActorResetter::InvokePoolablePayloadCallback(UObject* TargetObject, const FPoolAcquirePayload Payload) {
-    if (TargetObject == nullptr || !Payload.IsValid()) {
-        return;
-    }
     if (IGamePoolable* NativePoolable = Cast<IGamePoolable>(TargetObject)) {
         NativePoolable->OnAcquireFromPoolWithPayload(Payload);
     }

@@ -12,6 +12,7 @@
 
 #include "Components/SceneComponent.h"
 #include "Engine/Engine.h"
+#include "Engine/Texture.h"
 #include "Misc/AutomationTest.h"
 #include "Tests/GamePoolTestUtils.h"
 #include "UObject/UObjectGlobals.h"
@@ -203,6 +204,61 @@ bool FGameNonActorUObjectPoolTest::RunTest([[maybe_unused]] const FString& Param
             (void)Pool->ReleaseObject(NestedAcquiredDuringAcquire);
         }
     }
+
+    Pool->ClearAllPools();
+
+    TestTrue(TEXT("空 UObject 归还返回 InvalidInstance"), Pool->ReleaseObject(static_cast<UObject*>(nullptr)).IsFailure());
+    TestTrue(
+        TEXT("非池属孤立 UObject 归还返回 NotOwnedActiveInstance"),
+        Pool->ReleaseObject(NewObject<UGamePoolableTestObject>(GetTransientPackage())).IsFailure()
+    );
+    Pool->PrewarmObjectPool(nullptr, 1);
+    Pool->PrewarmObjectPool(ObjClass, 0);
+    Pool->SetMaxObjectPoolCapacity(nullptr, 1);
+    Pool->SetMaxObjectPoolCapacity(ObjClass, 0);
+    Pool->SetObjectPoolEvictionSettings(nullptr, FPoolEvictionSettings{});
+    TestFalse(TEXT("nullptr 类查询 UObject EvictionSettings 默认未启用"), Pool->GetObjectPoolEvictionSettings(nullptr).bEnableEviction);
+    TestFalse(TEXT("未设置类的 UObject EvictionSettings 默认未启用"), Pool->GetObjectPoolEvictionSettings(ObjClass).bEnableEviction);
+    TestEqual(TEXT("nullptr 类查询 GetObjectPoolStats 返回全零"), Pool->GetObjectPoolStats(nullptr).TotalCount, 0);
+    Pool->ClearObjectPool(nullptr);
+
+    Pool->SetMaxObjectPoolCapacity(ObjClass, 1);
+    Pool->PrewarmObjectPool(ObjClass, 3);
+    TestEqual(TEXT("UObject Prewarm 触及上限 MaxIdleCount=1 后停止继续生成"), Pool->GetObjectPoolStats(ObjClass).IdleCount, 1);
+
+    if (UGamePoolableTestObject* WillTrashIdle = Pool->AcquireObject<UGamePoolableTestObject>(ObjClass).GetValue()) {
+        TestTrue(TEXT("归还即将标废的 UObject 至空闲池"), Pool->ReleaseObject(WillTrashIdle).IsSuccess());
+        WillTrashIdle->MarkAsGarbage();
+        const TGameStatusResult<UGamePoolableTestObject*> FreshAfterGarbageIdle =
+            Pool->AcquireObject<UGamePoolableTestObject>(ObjClass);
+        TestTrue(TEXT("跳过已标垃圾回收的空闲 UObject 并分配有效新实例"), FreshAfterGarbageIdle.IsSuccess() && IsValid(FreshAfterGarbageIdle.GetValue()));
+        (void)Pool->ReleaseObject(FreshAfterGarbageIdle.GetValue());
+    }
+
+    Pool->PrewarmObjectPool(UTexture::StaticClass(), 1);
+    TestTrue(
+        TEXT("抽象 UObject 类 AcquireObject 返回 InvalidClass"),
+        Pool->AcquireObject<UObject>(UTexture::StaticClass()).IsFailure()
+    );
+
+    if (UGamePoolableTestObject* SelfGarbageObj = Pool->AcquireObject<UGamePoolableTestObject>(ObjClass).GetValue()) {
+        SelfGarbageObj->ReleaseCallback = [](UGamePoolableTestObject* Self) {
+            Self->MarkAsGarbage();
+            Self->ReleaseCallback = nullptr;
+        };
+        TestTrue(TEXT("OnReleaseToPool 期间标记 UObject 为垃圾安全返回 Success"), Pool->ReleaseObject(SelfGarbageObj).IsSuccess());
+        TestEqual(TEXT("归还期失效 UObject 活跃数归零"), Pool->GetObjectPoolStats(ObjClass).ActiveCount, 0);
+    }
+
+    FPoolEvictionSettings QuickExpireCfg;
+    QuickExpireCfg.bEnableEviction = true;
+    QuickExpireCfg.IdleTimeToLiveSeconds = 0.0f;
+    Pool->SetActorPoolEvictionSettings(AGamePoolableTestActor::StaticClass(), QuickExpireCfg);
+    Pool->SetObjectPoolEvictionSettings(ObjClass, QuickExpireCfg);
+    Pool->Prewarm(AGamePoolableTestActor::StaticClass(), 2);
+    Pool->PrewarmObjectPool(ObjClass, 1);
+    const int32 BoundedEvicted = Pool->ForceEvictExpired(1, FPlatformTime::Seconds() + 10.0);
+    TestEqual(TEXT("总淘汰配额为 1 且 Actor 耗尽全部配额时安全退出"), BoundedEvicted, 1);
 
     Pool->ClearAllPools();
     return true;

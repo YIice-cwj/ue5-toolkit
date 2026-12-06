@@ -49,9 +49,6 @@ void FActorPoolManager::Deinitialize() {
 
     TArray<AActor*, TInlineAllocator<32>> IdleActorsToDestroy;
     for (auto& Pair : LocalPools) {
-        if (!Pair.Value.IsValid()) {
-            continue;
-        }
         TPoolBucket<AActor>& Bucket = *Pair.Value;
         TPoolBucket<AActor>::FIdleEntry Entry;
         while (Bucket.TryPopColdIdle(Entry)) {
@@ -122,17 +119,6 @@ void FActorPoolManager::Prewarm(TSubclassOf<AActor> ActorClass, const int32 Prew
  */
 TGameStatusResult<void> FActorPoolManager::SpawnIdleActorToPool(TSubclassOf<AActor> ActorClass) {
     UClass* RawClass = ActorClass.Get();
-    if (!IsValidPoolableActorClass(RawClass)) {
-        return TGameStatusResult<void>::Failure(
-            FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::InvalidClass, TEXT("ActorClass is null or abstract"))
-        );
-    }
-    if (World == nullptr) {
-        return TGameStatusResult<void>::Failure(
-            FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::InvalidContext, TEXT("World context is null"))
-        );
-    }
-
     TPoolBucket<AActor>& Bucket = FindOrCreateBucket(RawClass);
     if (Bucket.MaxIdleCount > 0 && Bucket.GetIdleCount() >= Bucket.MaxIdleCount) {
         return TGameStatusResult<void>::Failure(
@@ -178,9 +164,7 @@ void FActorPoolManager::SetMaxPoolCapacity(TSubclassOf<AActor> ActorClass, const
     TArray<AActor*, TInlineAllocator<32>> ExcessActors;
     while (Bucket.GetIdleCount() > InMaxIdleCount) {
         TPoolBucket<AActor>::FIdleEntry ColdEntry;
-        if (!Bucket.TryPopColdIdle(ColdEntry)) {
-            break;
-        }
+        Bucket.TryPopColdIdle(ColdEntry);
         ExcessActors.Add(ColdEntry.Instance.Get());
     }
 
@@ -255,9 +239,6 @@ bool FActorPoolManager::GetMinimumEvictionCheckIntervalSeconds(float& OutMinInte
     bool bFoundAny = false;
     float MinInterval = MAX_flt;
     for (const auto& Pair : PoolMap) {
-        if (!Pair.Value.IsValid()) {
-            continue;
-        }
         const FPoolEvictionSettings& Settings = Pair.Value->EvictionSettings;
         if (!Settings.bEnableEviction) {
             continue;
@@ -286,17 +267,10 @@ int32 FActorPoolManager::EvictExpiredActors(
     SCOPE_CYCLE_COUNTER(STAT_GamePool_EvictStep);
     TRACE_CPUPROFILER_EVENT_SCOPE(GamePool_EvictActors);
 
-    if (MaxGlobalQuota <= 0) {
-        return 0;
-    }
-
     TArray<AActor*, TInlineAllocator<32>> ActorsToDestroy;
     for (auto& Pair : PoolMap) {
         if (ActorsToDestroy.Num() >= MaxGlobalQuota) {
             break;
-        }
-        if (!Pair.Value.IsValid()) {
-            continue;
         }
 
         TPoolBucket<AActor>& Bucket = *Pair.Value;
@@ -597,9 +571,6 @@ void FActorPoolManager::ClearPool(TSubclassOf<AActor> ActorClass) {
 void FActorPoolManager::ClearAllPools() {
     TArray<AActor*, TInlineAllocator<32>> ActorsToDestroy;
     for (auto& Pair : PoolMap) {
-        if (!Pair.Value.IsValid()) {
-            continue;
-        }
         TPoolBucket<AActor>::FIdleEntry Entry;
         while (Pair.Value->TryPopColdIdle(Entry)) {
             ActorsToDestroy.Add(Entry.Instance.Get());
@@ -650,9 +621,6 @@ void FActorPoolManager::OnPooledActorDestroyed(AActor* DestroyedActor) {
 int32 FActorPoolManager::FlushIdleActors(const bool bPreserveMinCount) {
     TArray<AActor*, TInlineAllocator<32>> ActorsToDestroy;
     for (auto& Pair : PoolMap) {
-        if (!Pair.Value.IsValid()) {
-            continue;
-        }
         TPoolBucket<AActor>& Bucket = *Pair.Value;
         const int32 PreservedLimit = bPreserveMinCount ? FMath::Max(0, Bucket.EvictionSettings.MinPreservedCount) : 0;
 
@@ -679,9 +647,6 @@ int32 FActorPoolManager::FlushIdleActors(const bool bPreserveMinCount) {
  */
 bool FActorPoolManager::IsAtIdleCapacity(TSubclassOf<AActor> ActorClass) const {
     const UClass* RawClass = ActorClass.Get();
-    if (RawClass == nullptr) {
-        return false;
-    }
     const TPoolBucket<AActor>* Bucket = FindBucket(RawClass);
     return Bucket != nullptr && Bucket->MaxIdleCount > 0 && Bucket->GetIdleCount() >= Bucket->MaxIdleCount;
 }
@@ -775,9 +740,6 @@ const TPoolBucket<AActor>* FActorPoolManager::FindBucket(const UClass* RawClass)
  * @param Actor 待销毁的 Actor 指针
  */
 void FActorPoolManager::DestroyIdleActor(AActor* Actor) {
-    if (Actor == nullptr) {
-        return;
-    }
     if (GenerationTracker != nullptr) {
         GenerationTracker->RemoveGeneration(Actor);
     }
@@ -817,9 +779,6 @@ void FActorPoolManager::DestroyBucketIdleActors(TPoolBucket<AActor>& Bucket) {
  * @param Actor 待休眠实例
  */
 void FActorPoolManager::DeactivateActorForPool(AActor* Actor) {
-    if (!IsValid(Actor)) {
-        return;
-    }
     Actor->SetActorHiddenInGame(true);
     Actor->SetActorEnableCollision(false);
     Actor->SetActorTickEnabled(false);

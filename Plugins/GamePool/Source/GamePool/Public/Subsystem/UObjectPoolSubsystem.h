@@ -650,10 +650,12 @@ TGameStatusResult<T*> UObjectPoolSubsystem::AcquireActorTyped(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::InvalidClass, TEXT("ActorClass is null"))
         );
     }
-    if (!ActorClass->IsChildOf(T::StaticClass())) {
-        return TGameStatusResult<T*>::Failure(
-            FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::TypeMismatch, TEXT("ActorClass is not derived from target type T"))
-        );
+    if constexpr (!std::is_same_v<T, AActor>) {
+        if (!ActorClass->IsChildOf(T::StaticClass())) {
+            return TGameStatusResult<T*>::Failure(
+                FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::TypeMismatch, TEXT("ActorClass is not derived from target type T"))
+            );
+        }
     }
     const TGameStatusResult<AActor*> RawResult = AcquireActorInternal(ActorClass, SpawnTransform, Payload);
     if (RawResult.IsFailure()) {
@@ -765,10 +767,12 @@ TGameStatusResult<T*> UObjectPoolSubsystem::AcquireObjectTyped(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::InvalidClass, TEXT("ObjectClass is null"))
         );
     }
-    if (!ObjectClass->IsChildOf(T::StaticClass())) {
-        return TGameStatusResult<T*>::Failure(
-            FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::TypeMismatch, TEXT("ObjectClass is not derived from target type T"))
-        );
+    if constexpr (!std::is_same_v<T, UObject>) {
+        if (!ObjectClass->IsChildOf(T::StaticClass())) {
+            return TGameStatusResult<T*>::Failure(
+                FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::TypeMismatch, TEXT("ObjectClass is not derived from target type T"))
+            );
+        }
     }
     const TGameStatusResult<UObject*> RawResult = AcquireObjectInternal(ObjectClass, Payload);
     if (RawResult.IsFailure()) {

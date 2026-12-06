@@ -9,9 +9,12 @@
 
 #include "Async/Async.h"
 #include "Async/FCancellationTokenSource.h"
+#include "Async/FGameThreadTaskRunner.h"
 #include "Async/ParallelFor.h"
 #include "Async/UThrottledTickerSubsystem.h"
 #include "Async/UTimeSlicedTaskSubsystem.h"
+#include "Misc/CoreDelegates.h"
+#include "Misc/Optional.h"
 #include "Tests/AGamePoolableTestActor.h"
 #include "Tests/UGamePoolableTestObject.h"
 
@@ -23,6 +26,63 @@
 #include "Tests/GamePoolTestUtils.h"
 
 using Game::Pool::TestUtils::GetTestWorld;
+
+namespace {
+
+/**
+ * @brief 软类异步预热延迟测试命令共享状态上下文
+ */
+struct FPoolSoftPrewarmLatentState {
+    TWeakObjectPtr<UObjectPoolSubsystem> Pool;
+    TWeakObjectPtr<UTimeSlicedTaskSubsystem> TaskSubsystem;
+    TOptional<TGameCoroTask<int32>> ColdSoftActorTask;
+    TOptional<TGameCoroTask<int32>> MissingSoftClassTask;
+    int32 FramesWaited = 0;
+};
+
+DEFINE_LATENT_AUTOMATION_COMMAND_TWO_PARAMETER(
+    FWaitForPoolSoftPrewarmCommand,
+    FAutomationTestBase&,
+    TestRunner,
+    TSharedRef<FPoolSoftPrewarmLatentState>,
+    SharedState
+);
+
+/**
+ * @brief 驱动时间切片子系统并等待冷/缺失软类流式预热协程收敛完成
+ * @return 全部任务完成或超时返回 true
+ */
+bool FWaitForPoolSoftPrewarmCommand::Update() {
+    if (SharedState->TaskSubsystem.IsValid()) {
+        SharedState->TaskSubsystem->Tick(0.016f);
+    }
+
+    const bool bColdDone = SharedState->ColdSoftActorTask.IsSet() && SharedState->ColdSoftActorTask->IsDone();
+    const bool bMissingDone = SharedState->MissingSoftClassTask.IsSet() && SharedState->MissingSoftClassTask->IsDone();
+    if (bColdDone && bMissingDone) {
+        if (TestRunner.TestTrue(TEXT("冷引擎蓝图软类流式预热完成"), SharedState->ColdSoftActorTask->GetResult().IsSuccess())) {
+            TestRunner.TestEqual(TEXT("冷引擎蓝图软类成功生成 2 个实例"), SharedState->ColdSoftActorTask->GetResult().GetValue(), 2);
+        }
+        if (TestRunner.TestTrue(TEXT("缺失软类流式预热安全完成"), SharedState->MissingSoftClassTask->GetResult().IsSuccess())) {
+            TestRunner.TestEqual(TEXT("缺失软类流式预热返回 0"), SharedState->MissingSoftClassTask->GetResult().GetValue(), 0);
+        }
+        if (SharedState->Pool.IsValid()) {
+            SharedState->Pool->ClearAllPools();
+        }
+        return true;
+    }
+
+    if (++SharedState->FramesWaited > 300) {
+        TestRunner.AddError(TEXT("等待软类流式预热协程完成超时"));
+        if (SharedState->Pool.IsValid()) {
+            SharedState->Pool->ClearAllPools();
+        }
+        return true;
+    }
+    return false;
+}
+
+}  // namespace
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FGameObjectPoolPrewarmAsyncTest,
@@ -178,7 +238,41 @@ bool FGameObjectPoolPrewarmPathAsyncTest::RunTest([[maybe_unused]] const FString
     TestTrue(TEXT("已取消令牌的预热协程立即完成"), CanceledTask.IsDone());
     TestTrue(TEXT("已取消令牌的预热协程返回失败状态"), CanceledTask.GetResult().IsFailure());
 
-    Pool->ClearAllPools();
+    FCancellationTokenSource MidStreamCts;
+    TGameCoroTask<int32> MidStreamCancelTask = Pool->PrewarmAsync(
+        FSoftObjectPath(TEXT("/Game/__UnitTest_CancelStreamClass.__UnitTest_CancelStreamClass_C")),
+        2,
+        1,
+        MidStreamCts.GetToken()
+    );
+    TestFalse(TEXT("未加载软类流送预热进入挂起态"), MidStreamCancelTask.IsDone());
+    MidStreamCts.Cancel();
+    TestTrue(TEXT("挂起流送阶段取消令牌立即中止并清理句柄"), MidStreamCancelTask.IsCancelled());
+
+    TSharedRef<FPoolSoftPrewarmLatentState> LatentState = MakeShared<FPoolSoftPrewarmLatentState>();
+    LatentState->Pool = Pool;
+    LatentState->TaskSubsystem = TaskSubsystem;
+    LatentState->ColdSoftActorTask.Emplace(Pool->PrewarmAsync(
+        FSoftObjectPath(TEXT("/Engine/Tutorial/BlueprintTutorials/TutorialAssets/Tutorial_BP_Class.Tutorial_BP_Class_C")),
+        2,
+        1
+    ));
+    LatentState->MissingSoftClassTask.Emplace(Pool->PrewarmAsync(
+        FSoftObjectPath(TEXT("/Game/__UnitTest_PoolSoftMissing.__UnitTest_PoolSoftMissing_C")),
+        2,
+        1
+    ));
+    FCancellationTokenSource MidSoftCancelSrc;
+    TGameCoroTask<int32> MidSoftCancelTask = Pool->PrewarmAsync(
+        FSoftObjectPath(TEXT("/Game/__UnitTest_PoolSoftCancel.__UnitTest_PoolSoftCancel_C")),
+        2,
+        1,
+        MidSoftCancelSrc.GetToken()
+    );
+    MidSoftCancelSrc.Cancel();
+    TestTrue(TEXT("流式加载软类期间取消令牌立即中止预热协程"), MidSoftCancelTask.IsCancelled());
+
+    ADD_LATENT_AUTOMATION_COMMAND(FWaitForPoolSoftPrewarmCommand(*this, LatentState));
     return true;
 }
 
@@ -289,6 +383,22 @@ bool FGameObjectPoolDeferredReleaseTest::RunTest([[maybe_unused]] const FString&
     TestEqual(TEXT("清排满队列仅成功归还 1 次并清空 1024 条积压"), Pool->ProcessDeferredReleases(2048), 1);
     TestEqual(TEXT("清排后延迟队列积压归零"), Pool->GetPendingDeferredReleaseCount(), 0);
 
+    AGamePoolableTestActor* OverflowActor = Pool->AcquireActor<AGamePoolableTestActor>(ActorClass).GetValue();
+    if (TestNotNull(TEXT("Actor 满队测试借出成功"), OverflowActor)) {
+        int32 ActorEnqueuedUntilFull = 0;
+        TGameStatusResult<void> ActorOverflowRes = TGameStatusResult<void>::Success();
+        for (int32 Index = 0; Index < 1100; ++Index) {
+            ActorOverflowRes = Pool->ReleaseActorDeferred(OverflowActor);
+            if (ActorOverflowRes.IsFailure()) {
+                break;
+            }
+            ++ActorEnqueuedUntilFull;
+        }
+        TestEqual(TEXT("Actor 延迟队列同样严格在 1024 处触发满队拒收"), ActorEnqueuedUntilFull, 1024);
+        TestTrue(TEXT("Actor 超出容量入队返回 DeferredQueueFull"), ActorOverflowRes.IsFailure());
+        TestEqual(TEXT("Actor 清排满队列仅成功归还 1 次并清空积压"), Pool->ProcessDeferredReleases(2048), 1);
+    }
+
     {
         UGameInstance* IsolatedGI = NewObject<UGameInstance>(GEngine);
         IsolatedGI->InitializeStandalone(FName(TEXT("PoolWorkerTeardownEvictionTestWorld")));
@@ -317,36 +427,80 @@ bool FGameObjectPoolDeferredReleaseTest::RunTest([[maybe_unused]] const FString&
             EvictionCfg.IdleTimeToLiveSeconds = 60.0f;
             IsolatedPool->SetActorPoolEvictionSettings(ActorClass, EvictionCfg);
 
+            IsolatedPool->Prewarm(ActorClass, 2);
+            IsolatedPool->PrewarmObjectPool(UGamePoolableTestObject::StaticClass(), 2);
+            UObject* TeardownObject =
+                IsolatedPool->AcquireObject<UGamePoolableTestObject>(UGamePoolableTestObject::StaticClass()).GetValue();
+            TestNotNull(TEXT("停机竞态测试借出 UObject 成功"), TeardownObject);
+
             AGamePoolableTestActor* TeardownActor = IsolatedPool->AcquireActor<AGamePoolableTestActor>(ActorClass).GetValue();
             TestNotNull(TEXT("停机竞态测试借出 Actor 成功"), TeardownActor);
 
-            std::atomic<bool> bWorkerEntered{false};
+            std::atomic<int32> CompletedIterations{0};
             std::atomic<bool> bStopWorker{false};
             TFuture<int32> WorkerFuture = Async(
                 EAsyncExecution::ThreadPool,
-                [IsolatedPool, TeardownActor, &bWorkerEntered, &bStopWorker]() {
+                [IsolatedPool, TeardownActor, &CompletedIterations, &bStopWorker]() {
                     int32 Iterations = 0;
-                    bWorkerEntered.store(true, std::memory_order_release);
                     while (!bStopWorker.load(std::memory_order_acquire)) {
                         (void)IsolatedPool->ReleaseActorDeferred(TeardownActor);
                         (void)IsolatedPool->GetPendingDeferredReleaseCount();
                         ++Iterations;
+                        CompletedIterations.store(Iterations, std::memory_order_release);
                     }
                     return Iterations;
                 }
             );
 
-            while (!bWorkerEntered.load(std::memory_order_acquire)) {
+            while (CompletedIterations.load(std::memory_order_acquire) < 1) {
                 FPlatformProcess::YieldThread();
             }
             IsolatedPool->Deinitialize();
             bStopWorker.store(true, std::memory_order_release);
             const int32 WorkerIterations = WorkerFuture.Get();
-            TestTrue(TEXT("工作线程在启用淘汰与 Deinitialize 并发期间安全完成迭代无崩溃"), WorkerIterations >= 0);
+            TestTrue(TEXT("工作线程在 Deinitialize 前真实完成至少 1 次并发投递与查询"), WorkerIterations > 0);
+            TestEqual(TEXT("Deinitialize 后延迟释放队列待处理计数返回 0"), IsolatedPool->GetPendingDeferredReleaseCount(), 0);
+            TestEqual(TEXT("Deinitialize 后 ProcessDeferredReleases 返回 0"), IsolatedPool->ProcessDeferredReleases(16), 0);
+            TestEqual(TEXT("Deinitialize 后 FlushAllIdleInstances 返回 0"), IsolatedPool->FlushAllIdleInstances(true), 0);
+            TestEqual(TEXT("Deinitialize 后 GetTelemetrySnapshot 总借出为 0"), IsolatedPool->GetTelemetrySnapshot().TotalAcquires, int64(0));
+            TestTrue(TEXT("Deinitialize 后 AcquireActor 安全返回失败"), IsolatedPool->AcquireActor<AActor>(ActorClass).IsFailure());
+            TestTrue(TEXT("Deinitialize 后 AcquireObject 安全返回失败"), IsolatedPool->AcquireObject<UGamePoolableTestObject>(UGamePoolableTestObject::StaticClass()).IsFailure());
+            TestTrue(TEXT("Deinitialize 后 ReleaseActor 安全返回失败"), IsolatedPool->ReleaseActor(TeardownActor).IsFailure());
+            TestTrue(TEXT("Deinitialize 后 ReleaseObject 安全返回失败"), IsolatedPool->ReleaseObject(TeardownObject).IsFailure());
+            TestTrue(TEXT("Deinitialize 后 ReleaseObjectDeferred 安全返回失败"), IsolatedPool->ReleaseObjectDeferred(TeardownObject).IsFailure());
+            IsolatedPool->SetActorPoolEvictionSettings(ActorClass, EvictionCfg);
+            IsolatedPool->SetObjectPoolEvictionSettings(UGamePoolableTestObject::StaticClass(), EvictionCfg);
+            TestEqual(TEXT("Deinitialize 后 ForceEvictExpired 返回 0"), IsolatedPool->ForceEvictExpired(4, 100.0), 0);
         }
 
         IsolatedGI->Shutdown();
     }
+
+    TestTrue(TEXT("空 Actor 调用 ReleaseActorDeferred 返回 InvalidInstance"), Pool->ReleaseActorDeferred(nullptr).IsFailure());
+    TestTrue(TEXT("空 Object 调用 ReleaseObjectDeferred 返回 InvalidInstance"), Pool->ReleaseObjectDeferred(nullptr).IsFailure());
+    AGamePoolableTestActor* WrongKindActor = Pool->AcquireActor<AGamePoolableTestActor>(ActorClass).GetValue();
+    TestTrue(TEXT("向 ReleaseObjectDeferred 传入 AActor 返回 InvalidClass"), Pool->ReleaseObjectDeferred(WrongKindActor).IsFailure());
+    TestEqual(TEXT("ProcessDeferredReleases(0) 返回 0"), Pool->ProcessDeferredReleases(0), 0);
+    TestTrue(TEXT("收割前通过常规途径归还 Actor 使延迟队列记录世代失效"), Pool->ReleaseActor(WrongKindActor).IsSuccess());
+    if (AGamePoolableTestActor* ReusedForGen = Pool->AcquireActor<AGamePoolableTestActor>(ActorClass).GetValue()) {
+        TestTrue(TEXT("压入新世代 Actor 至延迟队列"), Pool->ReleaseActorDeferred(ReusedForGen).IsSuccess());
+        ReusedForGen->Destroy();
+        TestEqual(TEXT("已被销毁的对象在收割阶段被自动跳过"), Pool->ProcessDeferredReleases(16), 0);
+    }
+
+    Pool->Prewarm(ActorClass, 2);
+    TestEqual(TEXT("预热 2 个空闲 Actor"), Pool->GetPoolStats(ActorClass).IdleCount, 2);
+    TFuture<void> OffThreadTrimFuture = Async(EAsyncExecution::ThreadPool, []() {
+        FCoreDelegates::GetMemoryTrimDelegate().Broadcast();
+    });
+    OffThreadTrimFuture.Wait();
+    FGameThreadTaskRunner::FlushInFlightTasks();
+    TestEqual(TEXT("工作线程触发内存修剪后在 GameThread 自动清退空闲 Actor"), Pool->GetPoolStats(ActorClass).IdleCount, 0);
+
+    TGameCoroTask<int32> ZeroPrewarmTask = Pool->PrewarmAsync(ActorClass, 0, 2);
+    TestTrue(TEXT("PrewarmCount <= 0 时协程预热立即返回 0"), ZeroPrewarmTask.IsDone() && ZeroPrewarmTask.GetResult().GetValue() == 0);
+    TGameCoroTask<int32> InvalidPathPrewarmTask = Pool->PrewarmAsync(FSoftObjectPath(), 3, 2);
+    TestTrue(TEXT("空软路径协程预热立即返回 0"), InvalidPathPrewarmTask.IsDone() && InvalidPathPrewarmTask.GetResult().GetValue() == 0);
 
     Pool->ClearAllPools();
     return true;
