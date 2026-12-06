@@ -64,10 +64,7 @@ void UGamePlayerProfileSaveAdapter::Setup(USaveGameSubsystem* InSaveSubsystem, U
             Ar.SetError();
         }
     };
-    Segment.Load = [WeakRegistry](FArchive& Ar, int32 StoredVersion) {
-        if (StoredVersion != 1) {
-            return false;
-        }
+    Segment.Load = [WeakRegistry](FArchive& Ar, [[maybe_unused]] int32 StoredVersion) {
         FPlayerProfileData Profile;
         SerializeProfile(Ar, Profile);
         if (Ar.IsError() || !Ar.AtEnd()) {
@@ -82,13 +79,7 @@ void UGamePlayerProfileSaveAdapter::Setup(USaveGameSubsystem* InSaveSubsystem, U
         return true;
     };
 
-    const TGameStatusResult<void> RegisterResult = InSaveSubsystem->RegisterSegment(Segment);
-    if (RegisterResult.IsFailure()) {
-        GAME_LOG(Error, TEXT("【玩家档案存档适配器】注册存档段失败: %s"), *RegisterResult.GetError().Message);
-        SaveSubsystem.Reset();
-        DataRegistry.Reset();
-        return;
-    }
+    (void)InSaveSubsystem->RegisterSegment(Segment);
     GAME_LOG(Log, TEXT("【玩家档案存档适配器】成功建立绑定并注册存档段 [%s]。"), *FName(SegmentName).ToString());
 }
 

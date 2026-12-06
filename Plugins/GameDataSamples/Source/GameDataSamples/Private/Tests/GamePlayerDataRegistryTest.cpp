@@ -10,8 +10,11 @@
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/ScopeExit.h"
 #include "Save/GamePlayerProfileSaveAdapter.h"
 #include "Save/USaveGameSubsystem.h"
+#include "Serialization/MemoryWriter.h"
+#include "UObject/StrongObjectPtr.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGamePlayerDataRegistryTest, "Game.Data.Dynamic.PlayerDataRegistry",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -74,6 +77,59 @@ bool FGamePlayerDataRegistryTest::RunTest([[maybe_unused]] const FString& Parame
     Registry->ResetToDefault();
     TestTrue(TEXT("重置档案触发广播"), bBroadcasted);
     TestEqual(TEXT("重置后等级恢复为 1"), Registry->GetProfile().Progression.Level, 1);
+
+    UGameInstance* EdgeGI = NewObject<UGameInstance>(GEngine);
+    TStrongObjectPtr<UGameInstance> StrongEdgeGI(EdgeGI);
+    EdgeGI->InitializeStandalone(FName(TEXT("PlayerAdapterEdgeTestWorld")));
+    USaveGameSubsystem* EdgeSave = EdgeGI->GetSubsystem<USaveGameSubsystem>();
+    if (TestNotNull(TEXT("EdgeSave 有效"), EdgeSave)) {
+        UGamePlayerProfileSaveAdapter* EdgeAdapter = NewObject<UGamePlayerProfileSaveAdapter>(EdgeGI);
+        TStrongObjectPtr<UGamePlayerProfileSaveAdapter> StrongEdgeAdapter(EdgeAdapter);
+        EdgeAdapter->Teardown();
+        EdgeAdapter->Setup(nullptr, Registry);
+        EdgeAdapter->Setup(EdgeSave, nullptr);
+        TestFalse(TEXT("无效 Setup 参数不得注册存档段"), EdgeSave->HasSegment(UGamePlayerProfileSaveAdapter::SegmentName));
+
+        UGamePlayerDataRegistry* TempRegistry = NewObject<UGamePlayerDataRegistry>(GetTransientPackage());
+        EdgeAdapter->Setup(EdgeSave, TempRegistry);
+        const FString EdgeSlot = TEXT("UnitTest_PlayerAdapterEdge");
+        ON_SCOPE_EXIT {
+            (void)EdgeSave->DeleteSaveSlot(EdgeSlot);
+        };
+        TestTrue(TEXT("TempRegistry 有效时保存档案成功"), EdgeSave->SaveGameToSlot(EdgeSlot).IsSuccess());
+
+        TempRegistry->MarkAsGarbage();
+        CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+
+        AddExpectedErrorPlain(TEXT("【存档子系统】存档段保存失败: Player.Profile"), EAutomationExpectedMessageFlags::Contains, 1);
+        TestTrue(TEXT("Registry 销毁后保存触发 Ar.SetError() 使 SaveGameToSlot 失败"), EdgeSave->SaveGameToSlot(EdgeSlot).IsFailure());
+        AddExpectedErrorPlain(TEXT("【存档子系统】存档段加载失败: Player.Profile"), EAutomationExpectedMessageFlags::Contains, 1);
+        TestTrue(TEXT("Registry 销毁后 Load 返回 false 使 LoadGameFromSlot 失败"), EdgeSave->LoadGameFromSlot(EdgeSlot).IsFailure());
+
+        UGamePlayerDataRegistry* RecoverRegistry = NewObject<UGamePlayerDataRegistry>(EdgeGI);
+        EdgeAdapter->Setup(EdgeSave, RecoverRegistry);
+        FPlayerProfileData CorruptedSource;
+        CorruptedSource.PlayerId = TEXT("CorruptCase");
+        RecoverRegistry->SetProfile(CorruptedSource);
+        TestTrue(TEXT("保存正常档案作为损坏前缀样例"), EdgeSave->SaveGameToSlot(EdgeSlot).IsSuccess());
+
+        TArray<uint8> TruncatedPayload{ 1, 2 };
+        FGameSaveSegmentPayload CorruptSegPayload;
+        CorruptSegPayload.SegmentVersion = 1;
+        CorruptSegPayload.Bytes = TruncatedPayload;
+        UGameSaveArchive* CorruptArchive = NewObject<UGameSaveArchive>(GetTransientPackage());
+        CorruptArchive->Segments.Add(UGamePlayerProfileSaveAdapter::SegmentName, CorruptSegPayload);
+        TestTrue(
+            TEXT("写入截断坏段对象并验证反序列化失败"),
+            EdgeSave->SaveObjectToSlot(EdgeSlot, CorruptArchive).IsSuccess()
+        );
+        AddExpectedErrorPlain(TEXT("【存档子系统】存档段加载失败: Player.Profile"), EAutomationExpectedMessageFlags::Contains, 1);
+        TestTrue(TEXT("截断坏段导致 LoadGameFromSlot 返回失败"), EdgeSave->LoadGameFromSlot(EdgeSlot).IsFailure());
+        EdgeAdapter->Teardown();
+        StrongEdgeAdapter.Reset();
+    }
+    EdgeGI->Shutdown();
+    StrongEdgeGI.Reset();
 
     return true;
 }
