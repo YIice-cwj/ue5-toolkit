@@ -62,7 +62,6 @@ private:
         FSoftObjectPath TargetPath;
         FCancellationToken Token;
         EGameAssetPriority Priority = EGameAssetPriority::Normal;
-        UObject* PreResolvedObject = nullptr;
         TSharedPtr<FSharedCoroLoadState, ESPMode::ThreadSafe> SharedState;
 
         /**
@@ -93,10 +92,12 @@ private:
         FStreamableAssetAwaiter& operator=(FStreamableAssetAwaiter&&) = delete;
 
         /**
-         * @brief 检查目标路径是否无效或已驻留内存以决定是否免挂起直返
-         * @return 无需挂起返回 true
+         * @brief 调用方已预判驻留短路，事件流送等待器恒进入挂起态
+         * @return 恒返回 false
          */
-        [[nodiscard]] bool await_ready();
+        [[nodiscard]] constexpr bool await_ready() const noexcept {
+            return false;
+        }
 
         /**
          * @brief 挂起协程并向 FStreamableManager 注册单次唤醒委托与跨线程安全取消通道

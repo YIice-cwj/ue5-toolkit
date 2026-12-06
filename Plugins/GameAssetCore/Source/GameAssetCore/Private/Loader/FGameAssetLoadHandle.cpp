@@ -16,16 +16,9 @@ namespace {
  * @param bCancelBeforeRelease true 执行 CancelHandle，false 执行 ReleaseHandle
  */
 void ReleaseStreamableHandleSafely(TSharedPtr<FStreamableHandle> InHandle, bool bCancelBeforeRelease) {
-    if (!InHandle.IsValid()) {
-        return;
-    }
     if (IsInGameThread()) {
         if (InHandle->IsActive()) {
-            if (bCancelBeforeRelease) {
-                InHandle->CancelHandle();
-            } else {
-                InHandle->ReleaseHandle();
-            }
+            InHandle->ReleaseHandle();
         }
         return;
     }

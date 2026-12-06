@@ -25,11 +25,27 @@ struct FBpMissingBatchLatentState {
     int32 FramesWaited = 0;
 };
 
+struct FBpSingleLatentState {
+    TStrongObjectPtr<UGameInstance> AliveOwner;
+    TStrongObjectPtr<UGameAssetTestReceiver> SuccessReceiver;
+    TStrongObjectPtr<UGameAssetTestReceiver> FailureReceiver;
+    TStrongObjectPtr<UGameAssetTestReceiver> BatchSuccessReceiver;
+    int32 FramesWaited = 0;
+};
+
 DEFINE_LATENT_AUTOMATION_COMMAND_TWO_PARAMETER(
     FWaitForBpMissingBatchFailureCommand,
     FAutomationTestBase&,
     TestRunner,
     TSharedRef<FBpMissingBatchLatentState>,
+    SharedState
+);
+
+DEFINE_LATENT_AUTOMATION_COMMAND_TWO_PARAMETER(
+    FWaitForBpColdDiskActionsCommand,
+    FAutomationTestBase&,
+    TestRunner,
+    TSharedRef<FBpSingleLatentState>,
     SharedState
 );
 
@@ -59,6 +75,47 @@ bool FWaitForBpMissingBatchFailureCommand::Update() {
     return false;
 }
 
+bool FWaitForBpColdDiskActionsCommand::Update() {
+    const bool bSingleDone = SharedState->SuccessReceiver.IsValid() &&
+        (SharedState->SuccessReceiver->SuccessCount > 0 || SharedState->SuccessReceiver->FailureCount > 0);
+    const bool bFailDone = SharedState->FailureReceiver.IsValid() &&
+        (SharedState->FailureReceiver->SuccessCount > 0 || SharedState->FailureReceiver->FailureCount > 0);
+    const bool bBatchDone = SharedState->BatchSuccessReceiver.IsValid() &&
+        (SharedState->BatchSuccessReceiver->BatchSuccessCount > 0 || SharedState->BatchSuccessReceiver->FailureCount > 0);
+
+    if (bSingleDone && bFailDone && bBatchDone) {
+        TestRunner.TestEqual(TEXT("冷磁盘单资产蓝图节点触发 OnSuccess 1 次"), SharedState->SuccessReceiver->SuccessCount, 1);
+        TestRunner.TestNotNull(TEXT("冷磁盘单资产蓝图节点加载出 BackgroundCube 实例"), SharedState->SuccessReceiver->LastLoadedAsset.Get());
+        TestRunner.TestEqual(TEXT("冷磁盘单资产蓝图节点完成进度为 1.0"), SharedState->SuccessReceiver->LastProgress, 1.0f);
+
+        TestRunner.TestEqual(TEXT("不存在单资产蓝图节点触发 OnFailure 1 次"), SharedState->FailureReceiver->FailureCount, 1);
+        TestRunner.TestEqual(TEXT("不存在单资产蓝图节点不触发 OnSuccess"), SharedState->FailureReceiver->SuccessCount, 0);
+
+        TestRunner.TestEqual(TEXT("冷磁盘批量蓝图节点触发 OnSuccess 1 次"), SharedState->BatchSuccessReceiver->BatchSuccessCount, 1);
+        TestRunner.TestEqual(TEXT("冷磁盘批量蓝图节点返回 1 项结果"), SharedState->BatchSuccessReceiver->LastLoadedBatch.Num(), 1);
+        if (SharedState->BatchSuccessReceiver->LastLoadedBatch.Num() == 1) {
+            TestRunner.TestNotNull(TEXT("冷磁盘批量蓝图节点加载出 Bad 贴图实例"), SharedState->BatchSuccessReceiver->LastLoadedBatch[0].Get());
+        }
+
+        SharedState->SuccessReceiver.Reset();
+        SharedState->FailureReceiver.Reset();
+        SharedState->BatchSuccessReceiver.Reset();
+        SharedState->AliveOwner.Reset();
+        return true;
+    }
+
+    ++SharedState->FramesWaited;
+    if (SharedState->FramesWaited > 300) {
+        TestRunner.AddError(TEXT("等待冷磁盘蓝图异步节点完成超时"));
+        SharedState->SuccessReceiver.Reset();
+        SharedState->FailureReceiver.Reset();
+        SharedState->BatchSuccessReceiver.Reset();
+        SharedState->AliveOwner.Reset();
+        return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
@@ -77,6 +134,11 @@ bool FGameAssetBlueprintPriorityAndLibraryTest::RunTest([[maybe_unused]] const F
     TestEqual(TEXT("Normal 优先级映射为 0"), ToAsyncLoadPriority(EGameAssetPriority::Normal), 0);
     TestEqual(TEXT("High 优先级映射为 50"), ToAsyncLoadPriority(EGameAssetPriority::High), 50);
     TestEqual(TEXT("Critical 优先级映射为 100"), ToAsyncLoadPriority(EGameAssetPriority::Critical), 100);
+    TestEqual(
+        TEXT("非法优先级枚举默认回退为 Normal"),
+        ToAsyncLoadPriority(static_cast<EGameAssetPriority>(99)),
+        Game::AssetPriorityValues::Normal
+    );
 
     FGameAssetPinner::ClearAllPinnedAssets();
     FGameAssetPinner::Startup();
@@ -189,6 +251,38 @@ bool FGameAssetBlueprintSingleActionTest::RunTest([[maybe_unused]] const FString
     TestEqual(TEXT("OnProgress 内重入 Cancel() 后严格阻断后续 OnSuccess 广播"), ReentrantCancelReceiver->SuccessCount, 0);
     TestEqual(TEXT("主动 Cancel() 不误触 OnFailure"), ReentrantCancelReceiver->FailureCount, 0);
 
+    UGameAssetTestReceiver* NonGiContext = NewObject<UGameAssetTestReceiver>(Owner);
+    UAsyncAction_LoadGameAsset* CancelTwiceAction = UAsyncAction_LoadGameAsset::LoadGameAssetAsync(
+        NonGiContext,
+        TSoftObjectPtr<UObject>(FSoftObjectPath(TEXT("/Engine/EngineMeshes/ParticleCube.ParticleCube")))
+    );
+    CancelTwiceAction->OnSuccess.AddDynamic(NonGiContext, &UGameAssetTestReceiver::HandleAssetSuccess);
+    CancelTwiceAction->OnFailure.AddDynamic(NonGiContext, &UGameAssetTestReceiver::HandleAssetFailure);
+    CancelTwiceAction->Activate();
+    CancelTwiceAction->Cancel();
+    CancelTwiceAction->Cancel();
+    TestEqual(TEXT("幂等 Cancel() 在途单资产加载后不触发 OnSuccess"), NonGiContext->SuccessCount, 0);
+    TestEqual(TEXT("幂等 Cancel() 在途单资产加载后不触发 OnFailure"), NonGiContext->FailureCount, 0);
+
+    UAsyncAction_LoadGameAsset* DestroyWhileLoadingAction = UAsyncAction_LoadGameAsset::LoadGameAssetAsync(
+        NonGiContext,
+        TSoftObjectPtr<UObject>(FSoftObjectPath(TEXT("/Engine/EngineResources/AICON-Red_Low.AICON-Red_Low")))
+    );
+    DestroyWhileLoadingAction->OnSuccess.AddDynamic(NonGiContext, &UGameAssetTestReceiver::HandleAssetSuccess);
+    DestroyWhileLoadingAction->Activate();
+    DestroyWhileLoadingAction->SetReadyToDestroy();
+    TestEqual(TEXT("在途单资产节点 SetReadyToDestroy 后取消并不再广播 OnSuccess"), NonGiContext->SuccessCount, 0);
+
+    UGameAssetTestReceiver* DeadCtxReceiver = NewObject<UGameAssetTestReceiver>(Owner);
+    UAsyncAction_LoadGameAsset* DeadCtxAction = UAsyncAction_LoadGameAsset::LoadGameAssetAsync(
+        DeadCtxReceiver,
+        TSoftObjectPtr<UObject>(FSoftObjectPath(TEXT("/Engine/VREditor/BasicMeshes/SM_Cube_03.SM_Cube_03")))
+    );
+    DeadCtxAction->OnProgress.AddDynamic(DeadCtxReceiver, &UGameAssetTestReceiver::HandleAssetProgress);
+    DeadCtxAction->OnSuccess.AddDynamic(DeadCtxReceiver, &UGameAssetTestReceiver::HandleAssetSuccess);
+    DeadCtxAction->Activate();
+    DeadCtxReceiver->MarkAsGarbage();
+
     Owner->MarkAsGarbage();
     ResidentObject->MarkAsGarbage();
     return true;
@@ -271,6 +365,71 @@ bool FGameAssetBlueprintBatchActionTest::RunTest([[maybe_unused]] const FString&
     MissingBatchAction->OnFailure.AddDynamic(LatentState->Receiver.Get(), &UGameAssetTestReceiver::HandleAssetFailure);
     MissingBatchAction->Activate();
     ADD_LATENT_AUTOMATION_COMMAND(FWaitForBpMissingBatchFailureCommand(*this, LatentState));
+
+    UGameAssetTestReceiver* ColdBatchCancelReceiver = NewObject<UGameAssetTestReceiver>(Owner);
+    UAsyncAction_LoadGameAssetsBatch* ColdBatchCancelAction = UAsyncAction_LoadGameAssetsBatch::LoadGameAssetsBatchAsync(
+        ColdBatchCancelReceiver,
+        {TSoftObjectPtr<UObject>(FSoftObjectPath(TEXT("/Engine/EngineResources/Black_Low.Black_Low")))}
+    );
+    ColdBatchCancelAction->OnSuccess.AddDynamic(ColdBatchCancelReceiver, &UGameAssetTestReceiver::HandleBatchSuccess);
+    ColdBatchCancelAction->OnFailure.AddDynamic(ColdBatchCancelReceiver, &UGameAssetTestReceiver::HandleAssetFailure);
+    ColdBatchCancelAction->Activate();
+    ColdBatchCancelAction->Activate();
+    ColdBatchCancelAction->Cancel();
+    ColdBatchCancelAction->Cancel();
+    TestEqual(TEXT("在途批量节点幂等取消后不触发 OnSuccess"), ColdBatchCancelReceiver->BatchSuccessCount, 0);
+    TestEqual(TEXT("在途批量节点幂等取消后不触发 OnFailure"), ColdBatchCancelReceiver->FailureCount, 0);
+
+    UAsyncAction_LoadGameAssetsBatch* DestroyWhileBatchLoading = UAsyncAction_LoadGameAssetsBatch::LoadGameAssetsBatchAsync(
+        ColdBatchCancelReceiver,
+        {TSoftObjectPtr<UObject>(FSoftObjectPath(TEXT("/Engine/EngineResources/DefaultTexture_Low.DefaultTexture_Low")))}
+    );
+    DestroyWhileBatchLoading->OnSuccess.AddDynamic(ColdBatchCancelReceiver, &UGameAssetTestReceiver::HandleBatchSuccess);
+    DestroyWhileBatchLoading->Activate();
+    DestroyWhileBatchLoading->SetReadyToDestroy();
+    TestEqual(TEXT("在途批量节点 SetReadyToDestroy 后取消并不再广播 OnSuccess"), ColdBatchCancelReceiver->BatchSuccessCount, 0);
+
+    TSharedRef<FBpSingleLatentState> ColdLatentState = MakeShared<FBpSingleLatentState>();
+    ColdLatentState->AliveOwner = TStrongObjectPtr<UGameInstance>(NewObject<UGameInstance>());
+    ColdLatentState->SuccessReceiver = TStrongObjectPtr<UGameAssetTestReceiver>(NewObject<UGameAssetTestReceiver>(ColdLatentState->AliveOwner.Get()));
+    ColdLatentState->FailureReceiver = TStrongObjectPtr<UGameAssetTestReceiver>(NewObject<UGameAssetTestReceiver>(ColdLatentState->AliveOwner.Get()));
+    ColdLatentState->BatchSuccessReceiver = TStrongObjectPtr<UGameAssetTestReceiver>(NewObject<UGameAssetTestReceiver>(ColdLatentState->AliveOwner.Get()));
+
+    UAsyncAction_LoadGameAsset* ColdSingleAction = UAsyncAction_LoadGameAsset::LoadGameAssetAsync(
+        ColdLatentState->SuccessReceiver.Get(),
+        TSoftObjectPtr<UObject>(FSoftObjectPath(TEXT("/Engine/EngineMeshes/BackgroundCube.BackgroundCube"))),
+        EGameAssetPriority::Normal
+    );
+    ColdSingleAction->OnProgress.AddDynamic(ColdLatentState->SuccessReceiver.Get(), &UGameAssetTestReceiver::HandleAssetProgress);
+    ColdSingleAction->OnSuccess.AddDynamic(ColdLatentState->SuccessReceiver.Get(), &UGameAssetTestReceiver::HandleAssetSuccess);
+    ColdSingleAction->Activate();
+
+    UAsyncAction_LoadGameAsset* MissingSingleAction = UAsyncAction_LoadGameAsset::LoadGameAssetAsync(
+        ColdLatentState->AliveOwner.Get(),
+        TSoftObjectPtr<UObject>(FSoftObjectPath(TEXT("/Game/__UnitTest_BpSingleMissing.__UnitTest_BpSingleMissing")))
+    );
+    MissingSingleAction->OnSuccess.AddDynamic(ColdLatentState->FailureReceiver.Get(), &UGameAssetTestReceiver::HandleAssetSuccess);
+    MissingSingleAction->OnFailure.AddDynamic(ColdLatentState->FailureReceiver.Get(), &UGameAssetTestReceiver::HandleAssetFailure);
+    MissingSingleAction->Activate();
+
+    UAsyncAction_LoadGameAssetsBatch* ColdBatchAction = UAsyncAction_LoadGameAssetsBatch::LoadGameAssetsBatchAsync(
+        ColdLatentState->BatchSuccessReceiver.Get(),
+        {TSoftObjectPtr<UObject>(FSoftObjectPath(TEXT("/Engine/EngineResources/Bad.Bad")))}
+    );
+    ColdBatchAction->OnProgress.AddDynamic(ColdLatentState->BatchSuccessReceiver.Get(), &UGameAssetTestReceiver::HandleAssetProgress);
+    ColdBatchAction->OnSuccess.AddDynamic(ColdLatentState->BatchSuccessReceiver.Get(), &UGameAssetTestReceiver::HandleBatchSuccess);
+    ColdBatchAction->Activate();
+    ADD_LATENT_AUTOMATION_COMMAND(FWaitForBpColdDiskActionsCommand(*this, ColdLatentState));
+
+    UGameAssetTestReceiver* DeadBatchCtxReceiver = NewObject<UGameAssetTestReceiver>(Owner);
+    UAsyncAction_LoadGameAssetsBatch* DeadBatchCtxAction = UAsyncAction_LoadGameAssetsBatch::LoadGameAssetsBatchAsync(
+        DeadBatchCtxReceiver,
+        {TSoftObjectPtr<UObject>(FSoftObjectPath(TEXT("/Engine/VREditor/BasicMeshes/SM_Room_01.SM_Room_01")))}
+    );
+    DeadBatchCtxAction->OnProgress.AddDynamic(DeadBatchCtxReceiver, &UGameAssetTestReceiver::HandleAssetProgress);
+    DeadBatchCtxAction->OnSuccess.AddDynamic(DeadBatchCtxReceiver, &UGameAssetTestReceiver::HandleBatchSuccess);
+    DeadBatchCtxAction->Activate();
+    DeadBatchCtxReceiver->MarkAsGarbage();
 
     Owner->MarkAsGarbage();
     Resident1->MarkAsGarbage();

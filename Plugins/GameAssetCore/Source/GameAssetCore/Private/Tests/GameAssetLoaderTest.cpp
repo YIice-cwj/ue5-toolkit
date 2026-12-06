@@ -14,6 +14,7 @@
 
 #include "Engine/GameInstance.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/Texture2D.h"
 #include "GameFramework/Actor.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/AutomationTest.h"
@@ -24,11 +25,24 @@ namespace {
 struct FLoaderLatentTestState {
     TStrongObjectPtr<UGameInstance> AliveOwner;
     FGameAssetLoadHandle ActiveHandle;
+    FGameAssetLoadHandle MissingSingleHandle;
+    FGameAssetLoadHandle MismatchAssetHandle;
+    FGameAssetLoadHandle MismatchClassHandle;
+    FGameAssetLoadHandle ColdClassHandle;
     UStaticMesh* LoadedMesh = nullptr;
+    UStaticMesh* MismatchedMeshResult = reinterpret_cast<UStaticMesh*>(0x1);
+    TSubclassOf<AActor> MismatchedClassResult;
+    TSubclassOf<AActor> ColdClassResult;
     TArray<UStaticMesh*> LoadedMeshes;
     float LastProgress = 0.0f;
     float MaxProgressReported = -1.0f;
     bool bCallbackInvoked = false;
+    bool bMissingSingleCallbackInvoked = false;
+    UStaticMesh* MissingSingleLoaded = reinterpret_cast<UStaticMesh*>(0x1);
+    bool bMismatchAssetCallbackInvoked = false;
+    bool bMismatchClassCallbackInvoked = false;
+    bool bColdClassCallbackInvoked = false;
+    int32 ExpectedUniqueCount = 1;
     int32 PostCompleteFrames = 0;
     int32 FramesWaited = 0;
 };
@@ -42,17 +56,22 @@ DEFINE_LATENT_AUTOMATION_COMMAND_TWO_PARAMETER(
 );
 
 bool FWaitForGameAssetDiskLoadCommand::Update() {
-    if (SharedState->bCallbackInvoked) {
-        TestRunner.TestNotNull(TEXT("磁盘异步加载成功解析出 UStaticMesh 实例"), SharedState->LoadedMesh);
-        TestRunner.TestTrue(TEXT("加载完成后句柄 HasCompleted 为真"), SharedState->ActiveHandle.HasCompleted());
-        TestRunner.TestFalse(TEXT("加载完成后句柄 WasCanceled 为假"), SharedState->ActiveHandle.WasCanceled());
-        TestRunner.TestEqual(TEXT("加载完成后进度为 1.0"), SharedState->ActiveHandle.GetProgress(), 1.0f);
-        TestRunner.TestEqual(
-            TEXT("句柄强类型 GetLoadedAsset<UStaticMesh> 与回调结果一致"),
-            SharedState->ActiveHandle.GetLoadedAsset<UStaticMesh>(),
-            SharedState->LoadedMesh
-        );
+    if (SharedState->bCallbackInvoked &&
+        SharedState->bMissingSingleCallbackInvoked &&
+        SharedState->bMismatchAssetCallbackInvoked &&
+        SharedState->bMismatchClassCallbackInvoked &&
+        SharedState->bColdClassCallbackInvoked) {
+        TestRunner.TestNotNull(TEXT("磁盘异步加载成功解析出 s_cube_1cm UStaticMesh 实例"), SharedState->LoadedMesh);
+        TestRunner.TestNull(TEXT("不存在单资产异步回调返回 nullptr"), SharedState->MissingSingleLoaded);
+        TestRunner.TestNull(TEXT("冷磁盘资产类型不匹配异步 LoadAsync<UStaticMesh> 回调返回 nullptr"), SharedState->MismatchedMeshResult);
+        TestRunner.TestNull(TEXT("冷磁盘非类资产异步 LoadClassAsync<AActor> 回调返回 nullptr"), SharedState->MismatchedClassResult.Get());
+        TestRunner.TestNotNull(TEXT("冷引擎蓝图类 BP_Sky_Sphere 异步 LoadClassAsync<AActor> 加载成功"), SharedState->ColdClassResult.Get());
+
         SharedState->ActiveHandle.Reset();
+        SharedState->MissingSingleHandle.Reset();
+        SharedState->MismatchAssetHandle.Reset();
+        SharedState->MismatchClassHandle.Reset();
+        SharedState->ColdClassHandle.Reset();
         TestRunner.TestFalse(TEXT("Reset 释放后句柄变为无效"), SharedState->ActiveHandle.IsValid());
         SharedState->AliveOwner.Reset();
         return true;
@@ -61,6 +80,11 @@ bool FWaitForGameAssetDiskLoadCommand::Update() {
     ++SharedState->FramesWaited;
     if (SharedState->FramesWaited > 300) {
         TestRunner.AddError(TEXT("等待磁盘异步资产加载回调超时"));
+        SharedState->ActiveHandle.Reset();
+        SharedState->MissingSingleHandle.Reset();
+        SharedState->MismatchAssetHandle.Reset();
+        SharedState->MismatchClassHandle.Reset();
+        SharedState->ColdClassHandle.Reset();
         SharedState->AliveOwner.Reset();
         return true;
     }
@@ -107,14 +131,17 @@ bool FWaitForDiskBatchLoadCommand::Update() {
         TestRunner.TestEqual(TEXT("磁盘强类型批次输出 3 项"), SharedState->LoadedMeshes.Num(), 3);
         TestRunner.TestEqual(TEXT("成功磁盘批次上报进度 1.0"), SharedState->LastProgress, 1.0f);
         if (SharedState->LoadedMeshes.Num() == 3) {
-            TestRunner.TestNotNull(TEXT("槽位 0 Cone 网格加载有效"), SharedState->LoadedMeshes[0]);
+            TestRunner.TestNotNull(TEXT("槽位 0 SM_MatPreviewMesh_01 网格加载有效"), SharedState->LoadedMeshes[0]);
             TestRunner.TestNull(TEXT("槽位 1 空项保持 nullptr"), SharedState->LoadedMeshes[1]);
             TestRunner.TestEqual(TEXT("槽位 2 重复项与槽位 0 指向同一实例"), SharedState->LoadedMeshes[2], SharedState->LoadedMeshes[0]);
         }
         if (SharedState->ActiveHandle.HasCompleted()) {
             TArray<UStaticMesh*> HandleMeshes;
             SharedState->ActiveHandle.GetLoadedAssets<UStaticMesh>(HandleMeshes);
-            TestRunner.TestEqual(TEXT("底层句柄去重后实际仅流送 1 个唯一网格"), HandleMeshes.Num(), 1);
+            TestRunner.TestEqual(TEXT("底层句柄去重后实际唯一网格数符合预期"), HandleMeshes.Num(), SharedState->ExpectedUniqueCount);
+            TArray<UObject*> RawBatchObjects;
+            SharedState->ActiveHandle.GetLoadedAssets(RawBatchObjects);
+            TestRunner.TestEqual(TEXT("底层句柄 GetLoadedAssets 输出唯一对象数符合预期"), RawBatchObjects.Num(), SharedState->ExpectedUniqueCount);
         }
         SharedState->ActiveHandle.Reset();
         SharedState->AliveOwner.Reset();
@@ -262,13 +289,14 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
  */
 bool FGameAssetLoaderGuardsAndTypeCheckTest::RunTest([[maybe_unused]] const FString& Parameters) {
     UGameInstance* Owner = NewObject<UGameInstance>();
-    UGameInstance* ResidentTarget = NewObject<UGameInstance>();
+    UStaticMesh* ResidentMesh = NewObject<UStaticMesh>();
+    UGameInstance* MismatchTarget = NewObject<UGameInstance>();
 
     bool bNullAssetCalled = false;
-    const FGameAssetLoadHandle NullHandle = FGameAssetLoader::LoadAsync<UGameInstance>(
-        TSoftObjectPtr<UGameInstance>(),
+    const FGameAssetLoadHandle NullHandle = FGameAssetLoader::LoadAsync<UStaticMesh>(
+        TSoftObjectPtr<UStaticMesh>(),
         Owner,
-        [&bNullAssetCalled](UGameInstance*) {
+        [&bNullAssetCalled](UStaticMesh*) {
             bNullAssetCalled = true;
         }
     );
@@ -276,31 +304,31 @@ bool FGameAssetLoaderGuardsAndTypeCheckTest::RunTest([[maybe_unused]] const FStr
     TestFalse(TEXT("空软引用不触发回调"), bNullAssetCalled);
 
     bool bDeadOwnerCalled = false;
-    const TSoftObjectPtr<UGameInstance> ResidentSoftPtr(ResidentTarget);
-    const FGameAssetLoadHandle DeadOwnerHandle = FGameAssetLoader::LoadAsync<UGameInstance>(
+    const TSoftObjectPtr<UStaticMesh> ResidentSoftPtr(ResidentMesh);
+    const FGameAssetLoadHandle DeadOwnerHandle = FGameAssetLoader::LoadAsync<UStaticMesh>(
         ResidentSoftPtr,
         nullptr,
-        [&bDeadOwnerCalled](UGameInstance*) {
+        [&bDeadOwnerCalled](UStaticMesh*) {
             bDeadOwnerCalled = true;
         }
     );
     TestFalse(TEXT("空宿主返回无效句柄"), DeadOwnerHandle.IsValid());
     TestFalse(TEXT("空宿主绝不触发回调"), bDeadOwnerCalled);
 
-    UGameInstance* ResolvedInstance = nullptr;
-    const FGameAssetLoadHandle ResidentHandle = FGameAssetLoader::LoadAsync<UGameInstance>(
+    UStaticMesh* ResolvedMesh = nullptr;
+    const FGameAssetLoadHandle ResidentHandle = FGameAssetLoader::LoadAsync<UStaticMesh>(
         ResidentSoftPtr,
         Owner,
-        [&ResolvedInstance](UGameInstance* Loaded) {
-            ResolvedInstance = Loaded;
+        [&ResolvedMesh](UStaticMesh* Loaded) {
+            ResolvedMesh = Loaded;
         }
     );
     TestFalse(TEXT("已驻留资产同步短路无需保留句柄"), ResidentHandle.IsValid());
-    TestEqual(TEXT("已驻留资产同步传回精确实例"), ResolvedInstance, ResidentTarget);
+    TestEqual(TEXT("已驻留资产同步传回精确实例"), ResolvedMesh, ResidentMesh);
 
     bool bMismatchAssetCallbackInvoked = false;
     UStaticMesh* MismatchedMeshResult = reinterpret_cast<UStaticMesh*>(0x1);
-    const TSoftObjectPtr<UStaticMesh> WrongTypeAssetPtr{FSoftObjectPath(ResidentTarget)};
+    const TSoftObjectPtr<UStaticMesh> WrongTypeAssetPtr{FSoftObjectPath(MismatchTarget)};
     FGameAssetLoader::LoadAsync<UStaticMesh>(
         WrongTypeAssetPtr,
         Owner,
@@ -312,15 +340,15 @@ bool FGameAssetLoaderGuardsAndTypeCheckTest::RunTest([[maybe_unused]] const FStr
     TestTrue(TEXT("驻留类型不匹配资产仍触发结果回调通知"), bMismatchAssetCallbackInvoked);
     TestNull(TEXT("驻留类型不匹配资产必须向回调传入 nullptr"), MismatchedMeshResult);
 
-    TSubclassOf<UGameInstance> LoadedValidClass;
-    FGameAssetLoader::LoadClassAsync<UGameInstance>(
-        TSoftClassPtr<UGameInstance>(UGameInstance::StaticClass()),
+    TSubclassOf<AActor> LoadedValidClass;
+    FGameAssetLoader::LoadClassAsync<AActor>(
+        TSoftClassPtr<AActor>(AActor::StaticClass()),
         Owner,
-        [&LoadedValidClass](TSubclassOf<UGameInstance> Cls) {
+        [&LoadedValidClass](TSubclassOf<AActor> Cls) {
             LoadedValidClass = Cls;
         }
     );
-    TestEqual(TEXT("兼容基类的软类引用正确返回 UGameInstance::StaticClass()"), LoadedValidClass.Get(), UGameInstance::StaticClass());
+    TestEqual(TEXT("兼容基类的软类引用正确返回 AActor::StaticClass()"), LoadedValidClass.Get(), AActor::StaticClass());
 
     bool bWrongBaseClassCalled = false;
     UClass* WrongBaseClassPtr = UGameInstance::StaticClass();
@@ -349,7 +377,8 @@ bool FGameAssetLoaderGuardsAndTypeCheckTest::RunTest([[maybe_unused]] const FStr
     ADD_LATENT_AUTOMATION_COMMAND(FWaitForDyingOwnerGuardCommand(*this, DyingState));
 
     Owner->MarkAsGarbage();
-    ResidentTarget->MarkAsGarbage();
+    ResidentMesh->MarkAsGarbage();
+    MismatchTarget->MarkAsGarbage();
     return true;
 }
 
@@ -365,16 +394,16 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
  * @return 全部断言通过返回 true
  */
 bool FGameAssetLoaderSyncAndErrorCodesTest::RunTest([[maybe_unused]] const FString& Parameters) {
-    UGameInstance* ResidentTarget = NewObject<UGameInstance>();
+    UStaticMesh* ResidentMesh = NewObject<UStaticMesh>();
 
-    const TGameStatusResult<UGameInstance*> NullAssetRes = FGameAssetLoader::LoadSync<UGameInstance>(TSoftObjectPtr<UGameInstance>());
+    const TGameStatusResult<UStaticMesh*> NullAssetRes = FGameAssetLoader::LoadSync<UStaticMesh>(TSoftObjectPtr<UStaticMesh>());
     TestTrue(TEXT("空软引用同步加载失败"), NullAssetRes.IsFailure());
     TestEqual(TEXT("空软引用模块 ID 为 Asset"), NullAssetRes.GetError().ModuleId, Game::ModuleId::Asset);
     TestEqual(TEXT("空软引用错误码为 InvalidAssetPath (3001)"), NullAssetRes.GetError().ErrorCode, Game::AssetErrorCodes::InvalidAssetPath);
 
-    const TGameStatusResult<UGameInstance*> ResidentRes = FGameAssetLoader::LoadSync<UGameInstance>(TSoftObjectPtr<UGameInstance>(ResidentTarget));
+    const TGameStatusResult<UStaticMesh*> ResidentRes = FGameAssetLoader::LoadSync<UStaticMesh>(TSoftObjectPtr<UStaticMesh>(ResidentMesh));
     TestTrue(TEXT("已驻留资产同步加载成功"), ResidentRes.IsSuccess());
-    TestEqual(TEXT("已驻留资产返回正确实例"), ResidentRes.GetValue(), ResidentTarget);
+    TestEqual(TEXT("已驻留资产返回正确实例"), ResidentRes.GetValue(), ResidentMesh);
 
     const TGameStatusResult<UStaticMesh*> CubeRes = FGameAssetLoader::LoadSync<UStaticMesh>(
         TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Engine/BasicShapes/Cube.Cube")))
@@ -382,10 +411,16 @@ bool FGameAssetLoaderSyncAndErrorCodesTest::RunTest([[maybe_unused]] const FStri
     TestTrue(TEXT("引擎磁盘资产 Cube 同步加载成功"), CubeRes.IsSuccess());
     TestNotNull(TEXT("引擎磁盘资产 Cube 非空"), CubeRes.GetValue());
 
-    const TGameStatusResult<UMaterialInterface*> MismatchAssetRes = FGameAssetLoader::LoadSync<UMaterialInterface>(
-        TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Engine/BasicShapes/Cube.Cube")))
+    const TGameStatusResult<UStaticMesh*> ColdSyncRes = FGameAssetLoader::LoadSync<UStaticMesh>(
+        TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Engine/EngineMeshes/s_cube_1cm_flippednormals.s_cube_1cm_flippednormals")))
     );
-    TestTrue(TEXT("将 UStaticMesh 当作 UMaterialInterface 加载必须返回失败"), MismatchAssetRes.IsFailure());
+    TestTrue(TEXT("未驻留引擎磁盘资产 s_cube_1cm_flippednormals 同步阻塞加载成功"), ColdSyncRes.IsSuccess());
+    TestNotNull(TEXT("未驻留引擎磁盘资产同步加载返回非空 UStaticMesh"), ColdSyncRes.GetValue());
+
+    const TGameStatusResult<UStaticMesh*> MismatchAssetRes = FGameAssetLoader::LoadSync<UStaticMesh>(
+        TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Engine/EngineResources/Black.Black")))
+    );
+    TestTrue(TEXT("将 UTexture2D 当作 UStaticMesh 加载必须返回失败"), MismatchAssetRes.IsFailure());
     TestEqual(TEXT("资产类型不匹配返回 TypeMismatch (3003)"), MismatchAssetRes.GetError().ErrorCode, Game::AssetErrorCodes::TypeMismatch);
 
     const TGameStatusResult<UStaticMesh*> MissingAssetRes = FGameAssetLoader::LoadSync<UStaticMesh>(
@@ -394,15 +429,27 @@ bool FGameAssetLoaderSyncAndErrorCodesTest::RunTest([[maybe_unused]] const FStri
     TestTrue(TEXT("不存在的磁盘路径同步加载失败"), MissingAssetRes.IsFailure());
     TestEqual(TEXT("不存在路径返回 LoadFailed (3002)"), MissingAssetRes.GetError().ErrorCode, Game::AssetErrorCodes::LoadFailed);
 
-    const TGameStatusResult<TSubclassOf<UGameInstance>> NullClassRes =
-        FGameAssetLoader::LoadClassSync<UGameInstance>(TSoftClassPtr<UGameInstance>());
+    const TGameStatusResult<TSubclassOf<AActor>> MissingClassRes = FGameAssetLoader::LoadClassSync<AActor>(
+        TSoftClassPtr<AActor>(FSoftObjectPath(TEXT("/Game/__UnitTest_MissingClassSync.__UnitTest_MissingClassSync")))
+    );
+    TestTrue(TEXT("不存在的磁盘软类同步加载失败"), MissingClassRes.IsFailure());
+    TestEqual(TEXT("不存在软类返回 LoadFailed (3002)"), MissingClassRes.GetError().ErrorCode, Game::AssetErrorCodes::LoadFailed);
+
+    const TGameStatusResult<TSubclassOf<AActor>> ColdClassSyncRes = FGameAssetLoader::LoadClassSync<AActor>(
+        TSoftClassPtr<AActor>(FSoftObjectPath(TEXT("/Engine/WorldPartition/UnitTests/BP_ActorRefs.BP_ActorRefs_C")))
+    );
+    TestTrue(TEXT("冷磁盘引擎蓝图软类同步加载成功"), ColdClassSyncRes.IsSuccess());
+    TestNotNull(TEXT("冷磁盘蓝图软类非空"), ColdClassSyncRes.GetValue().Get());
+
+    const TGameStatusResult<TSubclassOf<AActor>> NullClassRes =
+        FGameAssetLoader::LoadClassSync<AActor>(TSoftClassPtr<AActor>());
     TestTrue(TEXT("空软类引用同步加载失败"), NullClassRes.IsFailure());
     TestEqual(TEXT("空软类引用错误码为 3001"), NullClassRes.GetError().ErrorCode, Game::AssetErrorCodes::InvalidAssetPath);
 
-    const TGameStatusResult<TSubclassOf<UGameInstance>> ValidClassRes =
-        FGameAssetLoader::LoadClassSync<UGameInstance>(TSoftClassPtr<UGameInstance>(UGameInstance::StaticClass()));
+    const TGameStatusResult<TSubclassOf<AActor>> ValidClassRes =
+        FGameAssetLoader::LoadClassSync<AActor>(TSoftClassPtr<AActor>(AActor::StaticClass()));
     TestTrue(TEXT("有效软类引用同步加载成功"), ValidClassRes.IsSuccess());
-    TestEqual(TEXT("有效软类引用返回 UGameInstance::StaticClass()"), ValidClassRes.GetValue().Get(), UGameInstance::StaticClass());
+    TestEqual(TEXT("有效软类引用返回 AActor::StaticClass()"), ValidClassRes.GetValue().Get(), AActor::StaticClass());
 
     const TGameStatusResult<TSubclassOf<AActor>> MismatchClassRes =
         FGameAssetLoader::LoadClassSync<AActor>(TSoftClassPtr<AActor>(FSoftObjectPath(UGameInstance::StaticClass())));
@@ -422,7 +469,7 @@ bool FGameAssetLoaderSyncAndErrorCodesTest::RunTest([[maybe_unused]] const FStri
     });
     TestEqual(TEXT("后台线程请求未驻留资产同步加载返回 InvalidThread (3005)"), WorkerErrorCodeFuture.Get(), Game::AssetErrorCodes::InvalidThread);
 
-    ResidentTarget->MarkAsGarbage();
+    ResidentMesh->MarkAsGarbage();
     return true;
 }
 
@@ -439,14 +486,14 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
  */
 bool FGameAssetLoaderBatchTest::RunTest([[maybe_unused]] const FString& Parameters) {
     UGameInstance* Owner = NewObject<UGameInstance>();
-    UGameInstance* Resident1 = NewObject<UGameInstance>();
-    UGameInstance* Resident2 = NewObject<UGameInstance>();
+    UStaticMesh* Resident1 = NewObject<UStaticMesh>();
+    UStaticMesh* Resident2 = NewObject<UStaticMesh>();
 
     FCancellationTokenSource PreCancelledSource;
     PreCancelledSource.Cancel();
     bool bPreCancelledCalled = false;
     const FGameAssetLoadHandle PreCancelledHandle = FGameAssetLoader::LoadBatchAsync(
-        {FSoftObjectPath(TEXT("/Engine/BasicShapes/Cone.Cone"))},
+        {FSoftObjectPath(TEXT("/Game/__UnitTest_PreCancelBatch.__UnitTest_PreCancelBatch"))},
         Owner,
         [&bPreCancelledCalled]() {
             bPreCancelledCalled = true;
@@ -457,19 +504,26 @@ bool FGameAssetLoaderBatchTest::RunTest([[maybe_unused]] const FString& Paramete
     TestFalse(TEXT("预取消令牌返回空句柄"), PreCancelledHandle.IsValid());
     TestFalse(TEXT("预取消令牌不触发回调"), bPreCancelledCalled);
 
+    const FGameAssetLoadHandle NullOwnerTypedBatchHandle = FGameAssetLoader::LoadBatchAsync<UStaticMesh>(
+        {TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Game/__UnitTest_NullOwnerTypedBatch.__UnitTest_NullOwnerTypedBatch")))},
+        nullptr,
+        [](const TArray<UStaticMesh*>&) {}
+    );
+    TestFalse(TEXT("强类型批量加载在空宿主下返回无效句柄"), NullOwnerTypedBatchHandle.IsValid());
+
     bool bTypedImmediateCalled = false;
     float TypedImmediateProgress = 0.0f;
-    TArray<UGameInstance*> DeliveredTypedBatch;
-    const TArray<TSoftObjectPtr<UGameInstance>> MixedResidentBatch = {
-        TSoftObjectPtr<UGameInstance>(Resident1),
-        TSoftObjectPtr<UGameInstance>(),
-        TSoftObjectPtr<UGameInstance>(Resident2),
-        TSoftObjectPtr<UGameInstance>(Resident1)
+    TArray<UStaticMesh*> DeliveredTypedBatch;
+    const TArray<TSoftObjectPtr<UStaticMesh>> MixedResidentBatch = {
+        TSoftObjectPtr<UStaticMesh>(Resident1),
+        TSoftObjectPtr<UStaticMesh>(),
+        TSoftObjectPtr<UStaticMesh>(Resident2),
+        TSoftObjectPtr<UStaticMesh>(Resident1)
     };
-    const FGameAssetLoadHandle TypedResidentHandle = FGameAssetLoader::LoadBatchAsync<UGameInstance>(
+    const FGameAssetLoadHandle TypedResidentHandle = FGameAssetLoader::LoadBatchAsync<UStaticMesh>(
         MixedResidentBatch,
         Owner,
-        [&bTypedImmediateCalled, &DeliveredTypedBatch](const TArray<UGameInstance*>& LoadedList) {
+        [&bTypedImmediateCalled, &DeliveredTypedBatch](const TArray<UStaticMesh*>& LoadedList) {
             bTypedImmediateCalled = true;
             DeliveredTypedBatch = LoadedList;
         },
@@ -507,11 +561,11 @@ bool FGameAssetLoaderBatchTest::RunTest([[maybe_unused]] const FString& Paramete
 
     TSharedRef<FLoaderLatentTestState> DiskBatchState = MakeShared<FLoaderLatentTestState>();
     DiskBatchState->AliveOwner = TStrongObjectPtr<UGameInstance>(NewObject<UGameInstance>());
-    const FSoftObjectPath ConePath(TEXT("/Engine/BasicShapes/Cone.Cone"));
+    const FSoftObjectPath PreviewMeshPath(TEXT("/Engine/EngineMeshes/SM_MatPreviewMesh_01.SM_MatPreviewMesh_01"));
     const TArray<TSoftObjectPtr<UStaticMesh>> DiskBatchInput = {
-        TSoftObjectPtr<UStaticMesh>(ConePath),
+        TSoftObjectPtr<UStaticMesh>(PreviewMeshPath),
         TSoftObjectPtr<UStaticMesh>(),
-        TSoftObjectPtr<UStaticMesh>(ConePath)
+        TSoftObjectPtr<UStaticMesh>(PreviewMeshPath)
     };
     DiskBatchState->ActiveHandle = FGameAssetLoader::LoadBatchAsync<UStaticMesh>(
         DiskBatchInput,
@@ -524,12 +578,13 @@ bool FGameAssetLoaderBatchTest::RunTest([[maybe_unused]] const FString& Paramete
             DiskBatchState->LastProgress = Progress;
         }
     );
+    TestTrue(TEXT("未驻留网格批次 SM_MatPreviewMesh_01 必须返回有效活跃句柄"), DiskBatchState->ActiveHandle.IsValid());
     ADD_LATENT_AUTOMATION_COMMAND(FWaitForDiskBatchLoadCommand(*this, DiskBatchState));
 
     TSharedRef<FLoaderLatentTestState> MissingBatchState = MakeShared<FLoaderLatentTestState>();
     MissingBatchState->AliveOwner = TStrongObjectPtr<UGameInstance>(NewObject<UGameInstance>());
     MissingBatchState->ActiveHandle = FGameAssetLoader::LoadBatchAsync(
-        {FSoftObjectPath(TEXT("/Game/__UnitTest_BatchMissingProgress.__UnitTest_BatchMissingProgress"))},
+        {FSoftObjectPath(), FSoftObjectPath(TEXT("/Game/__UnitTest_BatchMissingProgress.__UnitTest_BatchMissingProgress"))},
         MissingBatchState->AliveOwner.Get(),
         [MissingBatchState]() {
             MissingBatchState->bCallbackInvoked = true;
@@ -539,6 +594,34 @@ bool FGameAssetLoaderBatchTest::RunTest([[maybe_unused]] const FString& Paramete
         }
     );
     ADD_LATENT_AUTOMATION_COMMAND(FWaitForMissingBatchProgressCheckCommand(*this, MissingBatchState));
+
+    TSharedRef<FLoaderLatentTestState> UntypedColdBatchState = MakeShared<FLoaderLatentTestState>();
+    UntypedColdBatchState->AliveOwner = TStrongObjectPtr<UGameInstance>(NewObject<UGameInstance>());
+    UntypedColdBatchState->ExpectedUniqueCount = 2;
+    const FSoftObjectPath Cube01Path(TEXT("/Engine/VREditor/BasicMeshes/SM_Cube_01.SM_Cube_01"));
+    const FSoftObjectPath Cube02Path(TEXT("/Engine/VREditor/BasicMeshes/SM_Cube_02.SM_Cube_02"));
+    const TArray<FSoftObjectPath> RawMixedPaths = {
+        FSoftObjectPath(),
+        Cube01Path,
+        Cube02Path,
+        Cube01Path
+    };
+    UntypedColdBatchState->ActiveHandle = FGameAssetLoader::LoadBatchAsync(
+        RawMixedPaths,
+        UntypedColdBatchState->AliveOwner.Get(),
+        [UntypedColdBatchState, Cube01Path, Cube02Path]() {
+            UntypedColdBatchState->bCallbackInvoked = true;
+            UntypedColdBatchState->LoadedMeshes.Add(Cast<UStaticMesh>(Cube01Path.ResolveObject()));
+            UntypedColdBatchState->LoadedMeshes.Add(nullptr);
+            UntypedColdBatchState->LoadedMeshes.Add(Cast<UStaticMesh>(Cube01Path.ResolveObject()));
+            (void)Cube02Path.ResolveObject();
+        },
+        [UntypedColdBatchState](float Progress) {
+            UntypedColdBatchState->LastProgress = Progress;
+        }
+    );
+    TestTrue(TEXT("含空路径的非泛型多冷资产批次建立有效句柄"), UntypedColdBatchState->ActiveHandle.IsValid());
+    ADD_LATENT_AUTOMATION_COMMAND(FWaitForDiskBatchLoadCommand(*this, UntypedColdBatchState));
 
     Owner->MarkAsGarbage();
     Resident1->MarkAsGarbage();
@@ -561,9 +644,9 @@ bool FGameAssetLoaderDiskLatentTest::RunTest([[maybe_unused]] const FString& Par
     TSharedRef<FLoaderLatentTestState> State = MakeShared<FLoaderLatentTestState>();
     State->AliveOwner = TStrongObjectPtr<UGameInstance>(NewObject<UGameInstance>());
 
-    const TSoftObjectPtr<UStaticMesh> SphereSoft(FSoftObjectPath(TEXT("/Engine/BasicShapes/Sphere.Sphere")));
+    const TSoftObjectPtr<UStaticMesh> ColdMeshSoft(FSoftObjectPath(TEXT("/Engine/EngineMeshes/s_cube_1cm.s_cube_1cm")));
     State->ActiveHandle = FGameAssetLoader::LoadAsync<UStaticMesh>(
-        SphereSoft,
+        ColdMeshSoft,
         State->AliveOwner.Get(),
         [State](UStaticMesh* Loaded) {
             State->LoadedMesh = Loaded;
@@ -572,14 +655,61 @@ bool FGameAssetLoaderDiskLatentTest::RunTest([[maybe_unused]] const FString& Par
         FCancellationToken::None(),
         EGameAssetPriority::High
     );
-
-    if (State->bCallbackInvoked) {
-        TestNotNull(TEXT("资产若已缓存于内存亦正确返回 UStaticMesh"), State->LoadedMesh);
-        State->AliveOwner.Reset();
-        return true;
-    }
-
+    TestFalse(TEXT("未驻留冷资产不会在发起帧同步完成回调"), State->bCallbackInvoked);
     TestTrue(TEXT("未驻留资产返回有效异步加载句柄"), State->ActiveHandle.IsValid());
+    TestTrue(TEXT("加载中的句柄 GetProgress 在 [0, 1] 区间"), State->ActiveHandle.GetProgress() >= 0.0f && State->ActiveHandle.GetProgress() <= 1.0f);
+    State->ActiveHandle.ForEachLoadedAsset([](UObject*) {});
+    TArray<UObject*> IncompleteAssets;
+    State->ActiveHandle.GetLoadedAssets(IncompleteAssets);
+    TestEqual(TEXT("未完成句柄 GetLoadedAssets 返回空数组"), IncompleteAssets.Num(), 0);
+    FGameAssetLoadHandle CopiedActive(State->ActiveHandle);
+    FGameAssetLoadHandle CopyAssignedActive;
+    CopyAssignedActive = State->ActiveHandle;
+    TestTrue(TEXT("拷贝构造与拷贝赋值共享同一活跃句柄"), CopiedActive.IsValid() && CopyAssignedActive.IsValid());
+    CopiedActive.Reset();
+    CopyAssignedActive.Reset();
+
+    TestFalse(
+        TEXT("空软类异步加载返回无效句柄"),
+        FGameAssetLoader::LoadClassAsync<AActor>(TSoftClassPtr<AActor>(), State->AliveOwner.Get(), [](TSubclassOf<AActor>) {}).IsValid()
+    );
+
+    State->ColdClassHandle = FGameAssetLoader::LoadClassAsync<AActor>(
+        TSoftClassPtr<AActor>(FSoftObjectPath(TEXT("/Engine/EngineSky/BP_Sky_Sphere.BP_Sky_Sphere_C"))),
+        State->AliveOwner.Get(),
+        [State](TSubclassOf<AActor> LoadedClass) {
+            State->ColdClassResult = LoadedClass;
+            State->bColdClassCallbackInvoked = true;
+        }
+    );
+
+    State->MissingSingleHandle = FGameAssetLoader::LoadAsync<UStaticMesh>(
+        TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Game/__UnitTest_SingleMissingAsync.__UnitTest_SingleMissingAsync"))),
+        State->AliveOwner.Get(),
+        [State](UStaticMesh* Loaded) {
+            State->MissingSingleLoaded = Loaded;
+            State->bMissingSingleCallbackInvoked = true;
+        }
+    );
+
+    State->MismatchAssetHandle = FGameAssetLoader::LoadAsync<UStaticMesh>(
+        TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Engine/EngineResources/GradientTexture0.GradientTexture0"))),
+        State->AliveOwner.Get(),
+        [State](UStaticMesh* Loaded) {
+            State->MismatchedMeshResult = Loaded;
+            State->bMismatchAssetCallbackInvoked = true;
+        }
+    );
+
+    State->MismatchClassHandle = FGameAssetLoader::LoadClassAsync<AActor>(
+        TSoftClassPtr<AActor>(FSoftObjectPath(TEXT("/Engine/EngineResources/DefaultTextureCube.DefaultTextureCube"))),
+        State->AliveOwner.Get(),
+        [State](TSubclassOf<AActor> LoadedClass) {
+            State->MismatchedClassResult = LoadedClass;
+            State->bMismatchClassCallbackInvoked = true;
+        }
+    );
+
     ADD_LATENT_AUTOMATION_COMMAND(FWaitForGameAssetDiskLoadCommand(*this, State));
     return true;
 }

@@ -9,6 +9,7 @@
 #include "Async/Async.h"
 #include "Async/FGameThreadTaskRunner.h"
 #include "Async/ParallelFor.h"
+#include "Async/TaskGraphInterfaces.h"
 #include "Core/AssetErrorCodes.h"
 
 #if WITH_AUTOMATION_TESTS
@@ -114,9 +115,27 @@ bool FGameAssetPinnerLifecycleAndErrorsTest::RunTest([[maybe_unused]] const FStr
     FGameAssetPinner::GetAllPinnedPaths(ValidPathsAfterGarbage);
     TestFalse(TEXT("外部标记垃圾对象不再视为有效常驻"), FGameAssetPinner::IsAssetPinned(GarbagePath));
     TestEqual(TEXT("GetTotalPinnedCount 与 GetAllPinnedPaths 口径严格一致（0 项）"), FGameAssetPinner::GetTotalPinnedCount(), ValidPathsAfterGarbage.Num());
+    TestTrue(TEXT("重新 Pin 已被外部标垃圾的旧条目时自动清理失效项并返回失败"), FGameAssetPinner::PinAsset(GarbagePath).IsFailure());
 
+    const FSoftObjectPath ColdTexturePath(TEXT("/Engine/EngineResources/Gray.Gray"));
+    TestTrue(TEXT("锁定冷磁盘纹理用于 ClearAll 与 Shutdown 流式句柄释放验证"), FGameAssetPinner::PinAsset(ColdTexturePath).IsSuccess());
     FGameAssetPinner::ClearAllPinnedAssets();
     TestEqual(TEXT("ClearAllPinnedAssets 后常驻总数为 0"), FGameAssetPinner::GetTotalPinnedCount(), 0);
+
+    const FSoftObjectPath OffThreadClearColdPath(TEXT("/Engine/VREditor/BasicMeshes/SM_Ball_01.SM_Ball_01"));
+    TestTrue(TEXT("锁定冷磁盘网格以验证非主线程 ClearAllPinnedAssets 回投 GameThread 释放句柄"), FGameAssetPinner::PinAsset(OffThreadClearColdPath).IsSuccess());
+    TFuture<void> OffThreadClearFuture = Async(EAsyncExecution::ThreadPool, []() {
+        FGameAssetPinner::ClearAllPinnedAssets();
+    });
+    OffThreadClearFuture.Wait();
+    FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+    TestEqual(TEXT("非主线程 ClearAllPinnedAssets 后常驻总数为 0"), FGameAssetPinner::GetTotalPinnedCount(), 0);
+
+    const FSoftObjectPath ShutdownColdPath(TEXT("/Engine/EngineResources/AICON-Red.AICON-Red"));
+    TestTrue(TEXT("重启前锁定独立冷磁盘纹理"), FGameAssetPinner::PinAsset(ShutdownColdPath).IsSuccess());
+    FGameAssetPinner::Shutdown();
+    TestEqual(TEXT("Shutdown 清空全部常驻资产及 GC 引用器"), FGameAssetPinner::GetTotalPinnedCount(), 0);
+    FGameAssetPinner::Startup();
 
     ResidentTarget->MarkAsGarbage();
     return true;
@@ -216,6 +235,11 @@ bool FGameAssetPinnerConcurrencyAndScopedTest::RunTest([[maybe_unused]] const FS
         TestFalse(TEXT("默认构造守卫未锁定"), EmptyGuard.IsPinned());
         TestFalse(TEXT("默认构造守卫布尔转换为假"), static_cast<bool>(EmptyGuard));
         TestNull(TEXT("默认构造守卫 Get 返回 nullptr"), EmptyGuard.Get());
+
+        const FSoftObjectPath EmptySoftPath;
+        FScopedPinnedAsset InvalidPathGuard(EmptySoftPath);
+        TestFalse(TEXT("空软路径构造守卫未锁定"), InvalidPathGuard.IsPinned());
+        TestNull(TEXT("空软路径构造守卫 Get 返回 nullptr"), InvalidPathGuard.Get());
 
         FScopedPinnedAsset FailedGuard(FSoftObjectPath(TEXT("/Game/__UnitTest_ScopedFailed.__UnitTest_ScopedFailed")));
         TestFalse(TEXT("加载失败路径构造的守卫 IsPinned 为假"), FailedGuard.IsPinned());

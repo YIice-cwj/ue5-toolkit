@@ -118,8 +118,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
  */
 bool FGameAssetShortCircuitPerfTest::RunTest([[maybe_unused]] const FString& Parameters) {
     UGameInstance* DummyOwner = NewObject<UGameInstance>();
-    UGameInstance* ResidentTarget = NewObject<UGameInstance>();
-    const TSoftObjectPtr<UGameInstance> ResidentSoftPtr(ResidentTarget);
+    UStaticMesh* ResidentTarget = NewObject<UStaticMesh>();
+    const TSoftObjectPtr<UStaticMesh> ResidentSoftPtr(ResidentTarget);
 
     volatile uintptr_t Sink = 0;
 
@@ -129,10 +129,10 @@ bool FGameAssetShortCircuitPerfTest::RunTest([[maybe_unused]] const FString& Par
         ShortCircuitIterations,
         [&ResidentSoftPtr, DummyOwner, &Sink](const int32 Iterations) {
             for (int32 Index = 0; Index < Iterations; ++Index) {
-                FGameAssetLoader::LoadAsync<UGameInstance>(
+                FGameAssetLoader::LoadAsync<UStaticMesh>(
                     ResidentSoftPtr,
                     DummyOwner,
-                    [&Sink](UGameInstance* Loaded) {
+                    [&Sink](UStaticMesh* Loaded) {
                         Sink = Sink + reinterpret_cast<uintptr_t>(Loaded);
                     }
                 );
@@ -173,8 +173,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
  */
 bool FGameAssetCoroResidentFastPathPerfTest::RunTest([[maybe_unused]] const FString& Parameters) {
     UGameInstance* DummyOwner = NewObject<UGameInstance>();
-    UGameInstance* ResidentTarget = NewObject<UGameInstance>();
-    const TSoftObjectPtr<UGameInstance> ResidentSoftPtr(ResidentTarget);
+    UStaticMesh* ResidentTarget = NewObject<UStaticMesh>();
+    const TSoftObjectPtr<UStaticMesh> ResidentSoftPtr(ResidentTarget);
 
     volatile uintptr_t Sink = 0;
 
@@ -184,7 +184,7 @@ bool FGameAssetCoroResidentFastPathPerfTest::RunTest([[maybe_unused]] const FStr
         CoroFastPathIterations,
         [&ResidentSoftPtr, DummyOwner, &Sink](const int32 Iterations) {
             for (int32 Index = 0; Index < Iterations; ++Index) {
-                TGameCoroTask<UGameInstance*> Task = FGameAssetLoader::LoadAsyncCoro<UGameInstance>(ResidentSoftPtr, DummyOwner);
+                TGameCoroTask<UStaticMesh*> Task = FGameAssetLoader::LoadAsyncCoro<UStaticMesh>(ResidentSoftPtr, DummyOwner);
                 Sink = Sink + reinterpret_cast<uintptr_t>(Task.GetResult().GetValue());
             }
         }

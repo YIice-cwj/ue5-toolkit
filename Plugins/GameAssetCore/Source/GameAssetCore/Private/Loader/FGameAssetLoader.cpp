@@ -194,14 +194,6 @@ FGameAssetLoader::FStreamableAssetAwaiter::FStreamableAssetAwaiter(FStreamableAs
 
 FGameAssetLoader::FStreamableAssetAwaiter::~FStreamableAssetAwaiter() = default;
 
-bool FGameAssetLoader::FStreamableAssetAwaiter::await_ready() {
-    if (!TargetPath.IsValid()) {
-        return true;
-    }
-    PreResolvedObject = ResolveResidentObject(TargetPath);
-    return PreResolvedObject != nullptr;
-}
-
 void FGameAssetLoader::FStreamableAssetAwaiter::SuspendWithGuard(
     TSharedRef<FGameCoroSuspensionGuard, ESPMode::ThreadSafe> InGuard
 ) {
@@ -231,17 +223,10 @@ void FGameAssetLoader::FStreamableAssetAwaiter::SuspendWithGuard(
 }
 
 UObject* FGameAssetLoader::FStreamableAssetAwaiter::await_resume() {
-    if (PreResolvedObject != nullptr) {
-        return PreResolvedObject;
-    }
-
     UObject* Loaded = nullptr;
-    TSharedPtr<FStreamableHandle> CompletedHandle;
-    if (SharedState.IsValid()) {
-        CompletedHandle = SharedState->TakeHandle();
-        if (CompletedHandle.IsValid() && CompletedHandle->HasLoadCompleted()) {
-            Loaded = ::GetValid(CompletedHandle->GetLoadedAsset());
-        }
+    TSharedPtr<FStreamableHandle> CompletedHandle = SharedState->TakeHandle();
+    if (CompletedHandle.IsValid() && CompletedHandle->HasLoadCompleted()) {
+        Loaded = ::GetValid(CompletedHandle->GetLoadedAsset());
     }
     if (Loaded == nullptr) {
         Loaded = ResolveResidentObject(TargetPath);
@@ -301,9 +286,6 @@ void FGameAssetLoader::FStreamableBatchAwaiter::SuspendWithGuard(
 }
 
 FGameAssetLoadHandle FGameAssetLoader::FStreamableBatchAwaiter::await_resume() {
-    if (!SharedState.IsValid()) {
-        return FGameAssetLoadHandle();
-    }
     TSharedPtr<FStreamableHandle> CompletedHandle = SharedState->TakeHandle();
     if (CompletedHandle.IsValid() && CompletedHandle->HasError()) {
         GAME_LOG(Warning, TEXT("【资产加载】协程批量流式加载过程中存在底层流送错误。"));
@@ -330,10 +312,6 @@ FGameAssetLoadHandle FGameAssetLoader::LoadRawAsync(
     const FCancellationToken& CancellationToken,
     EGameAssetPriority Priority
 ) {
-    if (!Owner.IsValid() || !OnLoaded || !TargetPath.IsValid() || CancellationToken.IsCancellationRequested()) {
-        return FGameAssetLoadHandle();
-    }
-
     if (UObject* Resident = ResolveResidentObject(TargetPath)) {
         if (OnProgress) {
             OnProgress(1.0f);
@@ -461,14 +439,6 @@ FGameAssetLoadHandle FGameAssetLoader::LoadRawBatchAsync(
 }
 
 TGameStatusResult<UObject*> FGameAssetLoader::LoadRawSync(const FSoftObjectPath& TargetPath) {
-    if (!TargetPath.IsValid()) {
-        return TGameStatusResult<UObject*>::Failure(
-            Game::ModuleId::Asset,
-            Game::AssetErrorCodes::InvalidAssetPath,
-            TEXT("TargetPath is null or invalid.")
-        );
-    }
-
     if (UObject* Resident = ResolveResidentObject(TargetPath)) {
         return TGameStatusResult<UObject*>::Success(Resident);
     }
@@ -509,9 +479,6 @@ TGameStatusResult<UObject*> FGameAssetLoader::LoadRawSync(const FSoftObjectPath&
 }
 
 UObject* FGameAssetLoader::ResolveResidentObject(const FSoftObjectPath& TargetPath) {
-    if (!TargetPath.IsValid()) {
-        return nullptr;
-    }
     return ::GetValid(TargetPath.ResolveObject());
 }
 
