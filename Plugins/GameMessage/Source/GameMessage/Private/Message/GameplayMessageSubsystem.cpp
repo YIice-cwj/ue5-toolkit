@@ -233,16 +233,6 @@ TGameStatusResult<void> UGameplayMessageSubsystem::BroadcastMessageInternal(
             TEXT("消息结构体类型为空")
         );
     }
-    if (Payload == nullptr) {
-        if constexpr (Game::Config::bEnableLog) {
-            UE_LOG(LogGameMessage, Warning, TEXT("【消息子系统】广播消息失败：载荷指针为空。"));
-        }
-        return TGameStatusResult<void>::Failure(
-            Game::ModuleId::Message,
-            Game::MessageErrorCodes::InvalidPayload,
-            TEXT("载荷数据指针为空")
-        );
-    }
     if (!Impl.IsValid()) {
         return TGameStatusResult<void>::Success();
     }

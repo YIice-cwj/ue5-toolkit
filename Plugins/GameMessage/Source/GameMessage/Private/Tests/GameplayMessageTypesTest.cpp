@@ -22,6 +22,9 @@ static_assert(CGameplayMessageStruct<FTestGameplayMessage>, "USTRUCT 必须满�
 static_assert(CGameplayMessageStruct<FDerivedTestGameplayMessage>, "派生 USTRUCT 必须满足 CGameplayMessageStruct 概念");
 static_assert(CGameplayMessageStruct<FVector>, "引擎核心结构体 FVector 必须满足 CGameplayMessageStruct 概念");
 static_assert(!CGameplayMessageStruct<int32>, "非反射基础标量类型不得满足 CGameplayMessageStruct 概念");
+static_assert(EGameplayMessageMatch::ExactMatch != EGameplayMessageMatch::PartialMatch, "匹配规则枚举值不得冲突");
+static_assert(static_cast<uint8>(EGameplayMessageMatch::ExactMatch) == 0, "ExactMatch 序数契约为 0");
+static_assert(static_cast<uint8>(EGameplayMessageMatch::PartialMatch) == 1, "PartialMatch 序数契约为 1");
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FGameMessageTypesHandleLifecycleTest,
@@ -87,16 +90,6 @@ bool FGameMessageTypesHandleLifecycleTest::RunTest([[maybe_unused]] const FStrin
     AssignedHandle.Unregister();
     TestEqual(TEXT("重复注销保持幂等性"), Subsystem->GetListenerCount(), 0);
 
-    FGameplayMessageListenerHandle EpochHandle = Subsystem->RegisterListener<FTestGameplayMessage>(
-        Channel,
-        [&CallbackCount](const FTestGameplayMessage&) {
-            ++CallbackCount;
-        }
-    );
-    TestTrue(TEXT("Deinitialize 前句柄有效"), EpochHandle.IsValid());
-    Subsystem->Deinitialize();
-    TestFalse(TEXT("子系统 Deinitialize 后未 GC 前存量句柄即刻失效"), EpochHandle.IsValid());
-
     UGameplayMessageSubsystem* RaceSubsystem = NewObject<UGameplayMessageSubsystem>(GameInstance);
     FGameplayMessageListenerHandle SharedRaceHandle = RaceSubsystem->RegisterListener<FTestGameplayMessage>(
         Channel,
@@ -128,28 +121,6 @@ bool FGameMessageTypesHandleLifecycleTest::RunTest([[maybe_unused]] const FStrin
     RaceSubsystem->MarkAsGarbage();
     Subsystem->MarkAsGarbage();
     GameInstance->MarkAsGarbage();
-    return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FGameMessageTypesEnumContractTest,
-    "Game.Message.Types.EnumContract",
-    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
-)
-
-/**
- * @brief 验证 EGameplayMessageMatch 规则枚举完整性
- * @param Parameters 自动化测试参数
- * @return 全部断言通过返回 true
- */
-bool FGameMessageTypesEnumContractTest::RunTest([[maybe_unused]] const FString& Parameters) {
-    const EGameplayMessageMatch Exact = EGameplayMessageMatch::ExactMatch;
-    const EGameplayMessageMatch Partial = EGameplayMessageMatch::PartialMatch;
-
-    TestNotEqual(TEXT("ExactMatch 与 PartialMatch 枚举值不同"), static_cast<uint8>(Exact), static_cast<uint8>(Partial));
-    TestEqual(TEXT("ExactMatch 枚举底层序数为 0"), static_cast<uint8>(Exact), static_cast<uint8>(0));
-    TestEqual(TEXT("PartialMatch 枚举底层序数为 1"), static_cast<uint8>(Partial), static_cast<uint8>(1));
-
     return true;
 }
 

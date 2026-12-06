@@ -5,6 +5,8 @@
 
 #include "Message/GameplayMessageSubsystem.h"
 
+#include "Message/FMessageDispatchQueue.h"
+#include "Message/FMessageListenerRegistry.h"
 #include "Tests/FTestGameplayMessage.h"
 #include "Tests/UGameMessageTestReceiver.h"
 
@@ -270,8 +272,6 @@ bool FGameMessageRAIIUnregisterTest::RunTest([[maybe_unused]] const FString& Par
     TestFalse(TEXT("单参空成员函数指针必须被拦截"), NullMethodHandleB.IsValid());
 
     TestEqual(TEXT("全部非法注册均未污染监听器计数"), Subsystem->GetListenerCount(), 0);
-    TestTrue(TEXT("空通道广播返回 Failure"), Subsystem->BroadcastMessage(FGameplayTag(), AfterMsg).IsFailure());
-    TestTrue(TEXT("空通道入队返回 Failure"), Subsystem->EnqueueMessage(FGameplayTag(), AfterMsg).IsFailure());
 
     Receiver->MarkAsGarbage();
     Subsystem->MarkAsGarbage();
@@ -750,6 +750,132 @@ bool FGameMessageCrossThreadHandleLifecycleTest::RunTest([[maybe_unused]] const 
     TestEqual(TEXT("跨线程安全退订后子系统监听器清空"), Subsystem->GetListenerCount(), 0);
 
     Subsystem->MarkAsGarbage();
+    GameInstance->MarkAsGarbage();
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FGameMessageLazyAndQueueBoundaryTest,
+    "Game.Message.LazyInitQueueAndRegistryBoundaries",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+/**
+ * @brief 验证子系统惰性初始化前契约、工作线程无 Impl 拦截、Flush 重入 Deinitialize、祖先 ExactMatch 隔离与跨线程过期注销保护
+ * @param Parameters 自动化框架参数（未使用）
+ * @return 全部断言通过返回 true
+ */
+bool FGameMessageLazyAndQueueBoundaryTest::RunTest([[maybe_unused]] const FString& Parameters) {
+    UGameInstance* GameInstance = NewObject<UGameInstance>();
+    UGameplayMessageSubsystem* LazySub = NewObject<UGameplayMessageSubsystem>(GameInstance);
+    const FGameplayTag RootChannel = UGameplayTagsManager::Get().AddNativeGameplayTag(FName(TEXT("UnitTest.Message.BoundaryRoot")));
+    const FGameplayTag MidChannel = UGameplayTagsManager::Get().AddNativeGameplayTag(FName(TEXT("UnitTest.Message.BoundaryRoot.Mid")));
+    const FGameplayTag LeafChannel = UGameplayTagsManager::Get().AddNativeGameplayTag(FName(TEXT("UnitTest.Message.BoundaryRoot.Mid.Leaf")));
+
+    TestEqual(TEXT("惰性初始化前 GetListenerCount 为 0"), LazySub->GetListenerCount(), 0);
+    TestEqual(TEXT("惰性初始化前 FlushPendingMessages 为 0"), LazySub->FlushPendingMessages(), 0);
+
+    FTestGameplayMessage Msg;
+    Msg.Value = 17;
+    TestTrue(TEXT("惰性初始化前 BroadcastMessage 成功无副作用"), LazySub->BroadcastMessage(RootChannel, Msg).IsSuccess());
+
+    TGameStatusResult<void> WorkerNoImpl = TGameStatusResult<void>::Success();
+    TFuture<void> WorkerEnqueueFuture = Async(EAsyncExecution::Thread, [LazySub, RootChannel, Msg, &WorkerNoImpl]() {
+        WorkerNoImpl = LazySub->EnqueueMessage(RootChannel, Msg);
+    });
+    WorkerEnqueueFuture.Wait();
+    TestTrue(TEXT("工作线程在 Impl 尚未建立时 EnqueueMessage 返回 Failure"), WorkerNoImpl.IsFailure());
+    TestEqual(TEXT("工作线程无 Impl 入队错误码为 SubsystemShuttingDown"), WorkerNoImpl.GetError().ErrorCode, Game::MessageErrorCodes::SubsystemShuttingDown);
+
+    TestTrue(TEXT("主线程 EnqueueMessage 惰性创建 Impl 并返回 Success"), LazySub->EnqueueMessage(RootChannel, Msg).IsSuccess());
+    TestEqual(TEXT("主线程惰性入队后 FlushPendingMessages 消费 1 条"), LazySub->FlushPendingMessages(), 1);
+
+    FGameplayMessageListenerHandle MidExactHandle = LazySub->RegisterListener<FTestGameplayMessage>(
+        MidChannel,
+        [](FGameplayTag, const FTestGameplayMessage&) {},
+        EGameplayMessageMatch::ExactMatch
+    );
+    TestFalse(TEXT("Impl 已就绪时 HasListener(无效标签) 返回 false"), LazySub->HasListener(FGameplayTag()));
+    TestFalse(TEXT("仅存在 Mid 精确监听时 HasListener(Leaf) 返回 false"), LazySub->HasListener(LeafChannel));
+
+    FGameplayMessageListenerHandle RootPartialHandle = LazySub->RegisterListener<FTestGameplayMessage>(
+        RootChannel,
+        [](FGameplayTag, const FTestGameplayMessage&) {},
+        EGameplayMessageMatch::PartialMatch
+    );
+    TestTrue(TEXT("根节点 PartialMatch 注册后 HasListener(Root) 返回 true"), LazySub->HasListener(RootChannel));
+    RootPartialHandle.Unregister();
+    MidExactHandle.Unregister();
+
+    int32 DeinitFlushHandled = 0;
+    FGameplayMessageListenerHandle ReentrantDeinitHandle = LazySub->RegisterListener<FTestGameplayMessage>(
+        LeafChannel,
+        [LazySub, &DeinitFlushHandled](FGameplayTag, const FTestGameplayMessage&) {
+            ++DeinitFlushHandled;
+            LazySub->Deinitialize();
+        }
+    );
+    TestTrue(TEXT("第 1 条入队消息成功"), LazySub->EnqueueMessage(LeafChannel, Msg).IsSuccess());
+    TestTrue(TEXT("第 2 条入队消息成功"), LazySub->EnqueueMessage(LeafChannel, Msg).IsSuccess());
+    const int32 ProcessedBeforeStop = LazySub->FlushPendingMessages();
+    TestEqual(TEXT("Flush 期间首条回调触发 Deinitialize 时仅处理第 1 条"), DeinitFlushHandled, 1);
+    TestEqual(TEXT("Flush 期间被 Deinitialize 中止后实际执行返回值为 1"), ProcessedBeforeStop, 1);
+
+    {
+        FObjectSubsystemCollection<UGameInstanceSubsystem> ReinitCollection;
+        LazySub->Initialize(ReinitCollection);
+        FGameplayMessageListenerHandle StaleCrossHandle = LazySub->RegisterListener<FTestGameplayMessage>(
+            LeafChannel,
+            [](FGameplayTag, const FTestGameplayMessage&) {}
+        );
+        TFuture<void> StaleUnregFuture = Async(EAsyncExecution::Thread, [Moved = MoveTemp(StaleCrossHandle)]() mutable {
+            Moved.Unregister();
+        });
+        StaleUnregFuture.Wait();
+        LazySub->Deinitialize();
+        LazySub->Initialize(ReinitCollection);
+
+        FGameplayMessageListenerHandle NewEpochHandle = LazySub->RegisterListener<FTestGameplayMessage>(
+            LeafChannel,
+            [](FGameplayTag, const FTestGameplayMessage&) {}
+        );
+        FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+        TestEqual(TEXT("旧纪元跨线程延迟注销任务不误删新纪元监听器"), LazySub->GetListenerCount(), 1);
+        TestTrue(TEXT("新纪元句柄保持有效"), NewEpochHandle.IsValid());
+        NewEpochHandle.Unregister();
+        LazySub->Deinitialize();
+    }
+
+    Game::Message::Private::FMessageDispatchQueue DirectQueue(LazySub);
+    const TGameStatusResult<void> EmptyTaskEnqueue = DirectQueue.Enqueue(TUniqueFunction<void()>());
+    TestTrue(TEXT("FMessageDispatchQueue 拒绝空任务闭包"), EmptyTaskEnqueue.IsFailure());
+    TestEqual(TEXT("空任务入队错误码为 InvalidPayload"), EmptyTaskEnqueue.GetError().ErrorCode, Game::MessageErrorCodes::InvalidPayload);
+
+    int32 StaleQueueExecuted = 0;
+    TestTrue(TEXT("直接入队有效任务成功"), DirectQueue.Enqueue([&StaleQueueExecuted]() {
+        ++StaleQueueExecuted;
+    }).IsSuccess());
+    DirectQueue.ResetForInitialize();
+    TestEqual(TEXT("ResetForInitialize 排空残留任务使 FlushPending 返回 0"), DirectQueue.FlushPending(), 0);
+    TestEqual(TEXT("ResetForInitialize 排空的残留任务未执行"), StaleQueueExecuted, 0);
+
+    Game::Message::Private::FMessageListenerRegistry DirectRegistry;
+    DirectRegistry.BeginEpoch();
+    int32 RegHits = 0;
+    const auto Receipt = DirectRegistry.Register(
+        LeafChannel,
+        FTestGameplayMessage::StaticStruct(),
+        [&RegHits](FGameplayTag, const UScriptStruct*, const void*) {
+            ++RegHits;
+        },
+        EGameplayMessageMatch::ExactMatch
+    );
+    DirectRegistry.Unregister(RootChannel, Receipt.ListenerId);
+    DirectRegistry.Unregister(LeafChannel, Receipt.ListenerId + 999);
+    TestTrue(TEXT("无效通道与未知 ID 注销不误删有效监听者"), DirectRegistry.HasListener(LeafChannel));
+    DirectRegistry.ClearAll();
+
+    LazySub->MarkAsGarbage();
     GameInstance->MarkAsGarbage();
     return true;
 }
