@@ -11,6 +11,7 @@
 #include "Codec/NetPacketCodec.h"
 #include "IWebSocket.h"
 #include "Transport/WebSocketNetTransport.h"
+#include "Types/NetErrorCodes.h"
 
 namespace {
 
@@ -366,6 +367,45 @@ bool FGameNetWebSocketTransportTest::RunTest([[maybe_unused]] const FString& Par
     TestEqual(TEXT("旧通道滞后溢出被物理隔离，新连接保持 Connected"), Transport.GetState(), ENetConnectionState::Connected);
     TestEqual(TEXT("新连接仍正常接收并派发新数据包"), Packets.Num(), PacketsBeforeFresh + 1);
 
+    StaleSocket->TriggerSavedStaleBinaryFragment(Frame2, true);
+    const int32 PacketsBeforeSingleStale = Packets.Num();
+    LatestFakeSocket->TriggerBinaryFragment(TConstArrayView<uint8>(Frame2).Left(4), true);
+    LatestFakeSocket->TriggerBinaryFragment(TConstArrayView<uint8>(Frame2).RightChop(4), true);
+    Transport.Tick(0.016f);
+    TestEqual(TEXT("单条旧代际碎片与跨包头拆包后仍准确解出 1 条新帧"), Packets.Num(), PacketsBeforeSingleStale + 1);
+
+    const int32 BodySplitOffset = static_cast<int32>(FNetPacketHeader::WIRE_HEADER_BYTES) + 2;
+    const int32 PacketsBeforeBodySplit = Packets.Num();
+    LatestFakeSocket->TriggerBinaryFragment(TConstArrayView<uint8>(Frame1).Left(BodySplitOffset), true);
+    LatestFakeSocket->TriggerBinaryFragment(TConstArrayView<uint8>(Frame1).RightChop(BodySplitOffset), true);
+    Transport.Tick(0.016f);
+    TestEqual(TEXT("跨包体截断后写入环形缓冲并拼装成功"), Packets.Num(), PacketsBeforeBodySplit + 1);
+    if (Packets.Num() >= PacketsBeforeBodySplit + 1) {
+        TestEqual(TEXT("跨包体半包拼装还原完整 6 字节负载"), Packets[PacketsBeforeBodySplit].Payload.Num(), 6);
+    }
+
+    LatestFakeSocket->TriggerBinaryFragment(TConstArrayView<uint8>(PoisonBytes, 4), true);
+    LatestFakeSocket->TriggerBinaryFragment(
+        TConstArrayView<uint8>(PoisonBytes + 4, FNetPacketHeader::WIRE_HEADER_BYTES - 4),
+        true
+    );
+    Transport.Tick(0.016f);
+    TestEqual(TEXT("经环形缓冲拼装出的畸形魔数帧触发 DrainDecodedFrames 熔断断开"), Transport.GetState(), ENetConnectionState::Disconnected);
+
+    TestTrue(TEXT("重连验证非空环形缓冲追加超限溢出熔断"), Transport.Connect(TEXT("wss://gate.example.com/ws")).IsSuccess());
+    LatestFakeSocket->TriggerConnected();
+    Transport.Tick(0.016f);
+    LatestFakeSocket->TriggerBinaryFragment(TConstArrayView<uint8>(Frame1).Left(4), true);
+    TArray<uint8> MaxAllowedMsg;
+    MaxAllowedMsg.SetNumZeroed(4096);
+    LatestFakeSocket->TriggerBinaryFragment(MaxAllowedMsg, true);
+    Transport.Tick(0.016f);
+    TestEqual(TEXT("环形缓冲非空时追加总长超过 4096B 上限触发安全熔断"), Transport.GetState(), ENetConnectionState::Disconnected);
+
+    TestTrue(TEXT("重连恢复正常状态以便后续重入与断开测试"), Transport.Connect(TEXT("wss://gate.example.com/ws")).IsSuccess());
+    LatestFakeSocket->TriggerConnected();
+    Transport.Tick(0.016f);
+
     bool bReconnectedDuringStickyDispatch = false;
     int32 CrossGenerationLeakCount = 0;
     const FDelegateHandle StickyGuardHandle = Transport.OnPacketReceived().AddLambda(
@@ -392,6 +432,54 @@ bool FGameNetWebSocketTransportTest::RunTest([[maybe_unused]] const FString& Par
     TestTrue(TEXT("粘包首帧回调内触发重入断连与重建成功"), bReconnectedDuringStickyDispatch);
     TestEqual(TEXT("重入切代际后旧粘包次帧 8002 绝不跨代际泄漏"), CrossGenerationLeakCount, 0);
     TestEqual(TEXT("重建的新代际连接保持 Connected"), Transport.GetState(), ENetConnectionState::Connected);
+
+    const TGameStatusResult<void> DuplicateConnectRes = Transport.Connect(TEXT("wss://gate.example.com/dup"));
+    TestTrue(TEXT("已连接状态下重复 Connect 返回失败"), DuplicateConnectRes.IsFailure());
+
+    FNetPacketHeader BadHeader;
+    BadHeader.Magic = 0x1234;
+    const TGameStatusResult<void> BadHeaderSendRes = Transport.Send(BadHeader, TConstArrayView<uint8>{});
+    TestTrue(TEXT("发送非法魔数报文头被拒绝"), BadHeaderSendRes.IsFailure());
+    if (BadHeaderSendRes.IsFailure()) {
+        TestEqual(TEXT("非法报文头错误码精确"), BadHeaderSendRes.GetError().ErrorCode, Game::NetErrorCodes::InvalidPacketHeader);
+    }
+
+    int32 QueuedPacketHits = 0;
+    const FDelegateHandle DisconnectMidTickHandle = Transport.OnPacketReceived().AddLambda(
+        [&Transport, &QueuedPacketHits](const FNetPacketHeader&, TConstArrayView<uint8>) {
+            ++QueuedPacketHits;
+            Transport.Disconnect(1000, TEXT("DisconnectMidTick"));
+        }
+    );
+    LatestFakeSocket->TriggerBinaryFragment(Frame2, true);
+    LatestFakeSocket->TriggerBinaryFragment(Frame2, true);
+    Transport.Tick(0.016f);
+    Transport.OnPacketReceived().Remove(DisconnectMidTickHandle);
+    TestEqual(TEXT("同帧首事件断开后同通道后续旧代际事件被跳过"), QueuedPacketHits, 1);
+
+    Transport.Disconnect(1000, TEXT("IdempotentDisconnect"));
+    TestEqual(TEXT("重复断开幂等保持 Disconnected"), Transport.GetState(), ENetConnectionState::Disconnected);
+
+    FNetPacketHeader ValidHeader;
+    ValidHeader.MessageId = 9001u;
+    const TGameStatusResult<void> DisconnectedSendRes = Transport.Send(ValidHeader, TConstArrayView<uint8>{});
+    TestTrue(TEXT("断线态 Send 返回失败"), DisconnectedSendRes.IsFailure());
+    if (DisconnectedSendRes.IsFailure()) {
+        TestEqual(TEXT("断线态 Send 错误码为 NotConnected"), DisconnectedSendRes.GetError().ErrorCode, Game::NetErrorCodes::NotConnected);
+    }
+
+    FWebSocketNetTransport NullFactoryTransport(
+        4096u,
+        [](const FString&, const FString&, const TMap<FString, FString>&) -> TSharedPtr<IWebSocket> {
+            return nullptr;
+        }
+    );
+    TestTrue(TEXT("空 Endpoint 连接失败"), NullFactoryTransport.Connect(TEXT("")).IsFailure());
+    TestTrue(TEXT("非 ws/wss 协议连接失败"), NullFactoryTransport.Connect(TEXT("http://invalid.example.com")).IsFailure());
+    TestTrue(TEXT("底层工厂返回空 Socket 时连接失败"), NullFactoryTransport.Connect(TEXT("wss://gate.example.com/ws")).IsFailure());
+
+    FWebSocketNetTransport DefaultConstructedTransport;
+    TestEqual(TEXT("默认构造传输层初始状态为 Disconnected"), DefaultConstructedTransport.GetState(), ENetConnectionState::Disconnected);
 
     return true;
 }

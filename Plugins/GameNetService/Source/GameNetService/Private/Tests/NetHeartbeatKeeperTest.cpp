@@ -74,6 +74,14 @@ bool FGameNetHeartbeatKeeperTest::RunTest([[maybe_unused]] const FString& Parame
     TestFalse(TEXT("心跳配置更新为禁用"), Keeper.GetConfig().bEnabled);
     TestEqual(TEXT("禁用状态下长时步进始终返回 None"), Keeper.Tick(100.0f), ENetHeartbeatAction::None);
 
+    FNetHeartbeatConfig ClampedCfg;
+    ClampedCfg.bEnabled = true;
+    ClampedCfg.IntervalSeconds = 0.0f;
+    ClampedCfg.TimeoutSeconds = 0.0f;
+    Keeper.SetConfig(ClampedCfg);
+    TestEqual(TEXT("运行时钳制至安全最小间隔 0.1s 前步进 0.05s 返回 None"), Keeper.Tick(0.05f), ENetHeartbeatAction::None);
+    TestEqual(TEXT("Timeout 被钳制至 SafeInterval (0.1s) 后累计超 0.1s 触发 TimeoutDisconnect"), Keeper.Tick(0.10f), ENetHeartbeatAction::TimeoutDisconnect);
+
     return true;
 }
 

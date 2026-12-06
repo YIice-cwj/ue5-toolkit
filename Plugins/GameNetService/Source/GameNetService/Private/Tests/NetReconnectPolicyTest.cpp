@@ -114,6 +114,25 @@ bool FGameNetReconnectPolicyTest::RunTest([[maybe_unused]] const FString& Parame
     TestFalse(TEXT("关闭自动重连开关时直接返回空值"), Policy.ScheduleNextAttempt().IsSet());
     TestTrue(TEXT("关闭自动重连时标记为已耗尽"), Policy.IsExhausted());
 
+    FNetReconnectConfig InvalidBoundsCfg;
+    InvalidBoundsCfg.bEnableAutoReconnect = true;
+    InvalidBoundsCfg.BaseDelaySeconds = -2.0f;
+    InvalidBoundsCfg.MaxDelaySeconds = 0.0f;
+    InvalidBoundsCfg.MaxRetryAttempts = -3;
+    InvalidBoundsCfg.JitterRatio = 2.5f;
+    Policy.SetConfig(InvalidBoundsCfg);
+    TestFalse(TEXT("负 MaxRetryAttempts 运行时钳制为 0 后立即触发熔断返回空"), Policy.ScheduleNextAttempt().IsSet());
+    TestTrue(TEXT("熔断后 IsExhausted 为 true"), Policy.IsExhausted());
+
+    FNetReconnectConfig BoundedRetriesCfg = InvalidBoundsCfg;
+    BoundedRetriesCfg.MaxRetryAttempts = 2;
+    Policy.SetConfig(BoundedRetriesCfg);
+    const TOptional<float> ClampedDelay = Policy.ScheduleNextAttempt();
+    TestTrue(
+        TEXT("非法 BaseDelay/MaxDelay/Jitter 运行时安全钳制至 >= MIN_DELAY_FLOOR_SECONDS"),
+        ClampedDelay.IsSet() && *ClampedDelay >= FNetReconnectPolicy::MIN_DELAY_FLOOR_SECONDS
+    );
+
     return true;
 }
 

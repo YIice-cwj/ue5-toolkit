@@ -8,18 +8,23 @@
 
 #if WITH_AUTOMATION_TESTS
 
+#include "Async/Async.h"
 #include "Async/FCancellationTokenSource.h"
 #include "Async/FGameCoroAwaiters.h"
+#include "Async/FGameThreadTaskRunner.h"
 #include "Async/TGameCoroTask.h"
+#include "Components/SceneComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Message/GameNetworkMessageTypes.h"
 #include "Message/GameplayMessageSubsystem.h"
 #include "Remote/GameRemoteLogTypes.h"
+#include "Serializer/JsonNetSerializer.h"
 #include "Serializer/MemoryArchiveNetSerializer.h"
 #include "System/GameNetServiceSubsystem.h"
 #include "Tests/GameNetCoreTestTypes.h"
 #include "Transport/MockNetTransport.h"
+#include "Transport/WebSocketNetTransport.h"
 #include "Types/NetErrorCodes.h"
 
 namespace {
@@ -129,6 +134,7 @@ bool FGameNetServiceSubsystemEndToEndTest::RunTest([[maybe_unused]] const FStrin
     TestNull(TEXT("空上下文指针安全返回 nullptr"), UGameNetServiceSubsystem::GetPtr(nullptr));
 
     const TSharedRef<FMockNetTransport> MockTransport = MakeShared<FMockNetTransport>();
+    NetService.SetTransport(MockTransport);
     NetService.SetTransport(MockTransport);
     TestEqual(
         TEXT("GetTransport 返回已注入的传输实例"),
@@ -449,8 +455,30 @@ bool FGameNetServiceSubsystemEndToEndTest::RunTest([[maybe_unused]] const FStrin
     TestEqual(TEXT("重连次数耗尽后最终回落 Disconnected 状态"), NetService.GetConnectionState(), ENetConnectionState::Disconnected);
     TestEqual(TEXT("总线收到最终 Disconnected 广播"), BusStateChanges.Last().ConnectionState, ENetConnectionState::Disconnected);
 
+    MockTransport->SetAcceptConnections(false);
+    TestFalse(TEXT("底层传输拒连时 Connect 返回 false"), NetService.Connect(TEXT("mock://rejected_direct")));
     MockTransport->SetAcceptConnections(true);
+
     TestTrue(TEXT("耗尽后允许手动重新 Connect"), NetService.Connect(TEXT("mock://recovered")));
+
+    FCancellationTokenSource WorkerReqCancelSource;
+    ENetRequestResult WorkerCancelStatus = ENetRequestResult::Success;
+    const TGameStatusResult<uint32> WorkerReqRes = NetService.SendRawRequest(
+        5098u,
+        5099u,
+        {},
+        5.0f,
+        [&WorkerCancelStatus](ENetRequestResult Result, const FNetPacketHeader&, TConstArrayView<uint8>) {
+            WorkerCancelStatus = Result;
+        },
+        WorkerReqCancelSource.GetToken()
+    );
+    TestTrue(TEXT("建立待工作线程取消请求成功"), WorkerReqRes.IsSuccess());
+    Async(EAsyncExecution::ThreadPool, [&WorkerReqCancelSource]() {
+        WorkerReqCancelSource.Cancel();
+    }).Wait();
+    FGameThreadTaskRunner::FlushInFlightTasks();
+    TestEqual(TEXT("工作线程触发令牌取消后在 GameThread 安全取消挂起请求"), WorkerCancelStatus, ENetRequestResult::Cancelled);
 
     MockTransport->RegisterMockHandler(
         5094,
@@ -830,6 +858,343 @@ bool FGameNetServiceConnectTimeoutTest::RunTest([[maybe_unused]] const FString& 
 
     NetService.Tick(1.6f);
     TestEqual(TEXT("重连握手再次超时且配额耗尽后落回 Disconnected"), NetService.GetConnectionState(), ENetConnectionState::Disconnected);
+
+    GameInstance->Shutdown();
+    return true;
+}
+
+namespace {
+
+/**
+ * @brief 可配置失败注入的网络序列化器桩（覆盖序列化失败与反序列化失败路径）
+ */
+class FFaultyNetSerializer final : public INetSerializer {
+public:
+    bool bFailSerialize = false;
+    bool bFailDeserialize = false;
+    FMemoryArchiveNetSerializer Delegate;
+
+    /**
+     * @brief 序列化结构体或注入失败
+     * @param StructData 结构体内存首地址
+     * @param StructType 反射元数据
+     * @param OutBytes 输出字节缓冲
+     * @return 成功或注入失败态
+     */
+    [[nodiscard]] TGameStatusResult<void> SerializeToBuffer(
+        const void* StructData,
+        const UStruct* StructType,
+        TArray<uint8>& OutBytes
+    ) const override {
+        if (bFailSerialize) {
+            OutBytes.Reset();
+            return TGameStatusResult<void>::Failure(
+                Game::ModuleId::Net,
+                Game::NetErrorCodes::SerializationFailed,
+                TEXT("InjectedSerializeFailure")
+            );
+        }
+        return Delegate.SerializeToBuffer(StructData, StructType, OutBytes);
+    }
+
+    /**
+     * @brief 反序列化结构体或注入失败
+     * @param InBytes 输入字节切片
+     * @param StructType 反射元数据
+     * @param OutStructData 目标结构体内存首地址
+     * @return 成功或注入失败态
+     */
+    [[nodiscard]] TGameStatusResult<void> Deserialize(
+        TConstArrayView<uint8> InBytes,
+        const UStruct* StructType,
+        void* OutStructData
+    ) const override {
+        if (bFailDeserialize) {
+            return TGameStatusResult<void>::Failure(
+                Game::ModuleId::Net,
+                Game::NetErrorCodes::SerializationFailed,
+                TEXT("InjectedDeserializeFailure")
+            );
+        }
+        return Delegate.Deserialize(InBytes, StructType, OutStructData);
+    }
+};
+
+/**
+ * @brief 验证空派发闭包的 TNetRequestStructAwaiter 触发协程熔断的测试协程
+ * @param OutPostAwaitReached 输出挂起点后是否执行
+ * @return 异步协程任务句柄
+ */
+TGameCoroTask<void> RunNullDispatchAwaiterCoro(bool& OutPostAwaitReached) {
+    TNetRequestStructAwaiter<FGameNetTestPurchaseReq, FGameNetTestPurchaseRsp> EmptyAwaiter(nullptr);
+    (void)co_await MoveTemp(EmptyAwaiter);
+    OutPostAwaitReached = true;
+    co_return;
+}
+
+/**
+ * @brief 模拟“处于 Connected 状态但 Send 失败”的传输桩件，验证 SendRawRequest 下行失败路径
+ */
+class FFaultySendConnectedTransport final : public INetTransport {
+public:
+    ENetConnectionState State{ENetConnectionState::Connected};
+    FOnNetConnectionStateChanged StateChangedEvent;
+    FOnNetPacketReceived PacketReceivedEvent;
+    FOnNetTransportError TransportErrorEvent;
+
+    TGameStatusResult<void> Connect(const FString&) override {
+        State = ENetConnectionState::Connected;
+        return TGameStatusResult<void>::Success();
+    }
+
+    void Disconnect(int32, const FString&) override {
+        State = ENetConnectionState::Disconnected;
+    }
+
+    TGameStatusResult<void> Send(const FNetPacketHeader&, TConstArrayView<uint8>) override {
+        return TGameStatusResult<void>::Failure(
+            Game::ModuleId::Net,
+            Game::NetErrorCodes::InvalidPacketHeader,
+            TEXT("InjectedConnectedSendFailure")
+        );
+    }
+
+    [[nodiscard]] ENetConnectionState GetState() const noexcept override {
+        return State;
+    }
+
+    void Tick(float) override {
+    }
+
+    FOnNetConnectionStateChanged& OnStateChanged() override {
+        return StateChangedEvent;
+    }
+
+    FOnNetPacketReceived& OnPacketReceived() override {
+        return PacketReceivedEvent;
+    }
+
+    FOnNetTransportError& OnTransportError() override {
+        return TransportErrorEvent;
+    }
+};
+
+}  // namespace
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FGameNetServiceBoundaryAndSerializerFaultTest,
+    "Game.Net.Service.BoundaryAndSerializerFaults",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+/**
+ * @brief 验证 GetPtr 多上下文分支、空传输/空序列化器、序列化故障注入、取消令牌及空派发协程等待器边界
+ * @param Parameters 自动化测试参数
+ * @return 全部断言通过返回 true
+ */
+bool FGameNetServiceBoundaryAndSerializerFaultTest::RunTest([[maybe_unused]] const FString& Parameters) {
+    TestNull(TEXT("GetPtr(nullptr) 返回 nullptr"), UGameNetServiceSubsystem::GetPtr(nullptr));
+
+    USceneComponent* OrphanComp = NewObject<USceneComponent>(GetTransientPackage());
+    TestNull(TEXT("无 World 的孤立对象 GetPtr 返回 nullptr"), UGameNetServiceSubsystem::GetPtr(OrphanComp));
+
+    UGameInstance* GameInstance = NewObject<UGameInstance>(GEngine);
+    GameInstance->InitializeStandalone(FName(TEXT("GameNetServiceBoundaryTestWorld")));
+    UGameNetServiceSubsystem& NetService = UGameNetServiceSubsystem::Get(GameInstance);
+
+    UGameplayMessageSubsystem* SiblingMsgSub = GameInstance->GetSubsystem<UGameplayMessageSubsystem>();
+    TestEqual(TEXT("经同级 GameInstanceSubsystem 获取 NetService 精确匹配"), UGameNetServiceSubsystem::GetPtr(SiblingMsgSub), &NetService);
+    TestEqual(TEXT("经 UWorld 上下文获取 NetService 精确匹配"), UGameNetServiceSubsystem::GetPtr(GameInstance->GetWorld()), &NetService);
+
+    NetService.SetConnectTimeoutSeconds(-5.0f);
+    TestEqual(TEXT("负数握手超时阈值被钳制为 0"), NetService.GetConnectTimeoutSeconds(), 0.0f);
+    NetService.SetConnectTimeoutSeconds(3.5f);
+    TestTrue(TEXT("正数握手超时阈值查询一致"), FMath::IsNearlyEqual(NetService.GetConnectTimeoutSeconds(), 3.5f));
+
+    FNetReconnectConfig EntropyCfg;
+    EntropyCfg.bEnableAutoReconnect = false;
+    NetService.SetReconnectConfig(EntropyCfg);
+
+    NetService.SetTransport(nullptr);
+    TestFalse(TEXT("空传输驱动时 Connect 返回 false"), NetService.Connect(TEXT("mock://loopback")));
+    TestTrue(TEXT("空传输驱动时 SendRaw 返回失败"), NetService.SendRaw(100u, TConstArrayView<uint8>{}).IsFailure());
+    TestTrue(
+        TEXT("空传输驱动时 SendRawRequest 返回失败"),
+        NetService.SendRawRequest(100u, 101u, TConstArrayView<uint8>{}, 1.0f, nullptr).IsFailure()
+    );
+
+    const TSharedRef<FMockNetTransport> MockTransport = MakeShared<FMockNetTransport>();
+    NetService.SetTransport(MockTransport);
+    TestFalse(TEXT("空 Endpoint Connect 返回 false"), NetService.Connect(TEXT("")));
+    TestTrue(TEXT("未连接时 SendRaw 返回失败"), NetService.SendRaw(100u, TConstArrayView<uint8>{}).IsFailure());
+    TestTrue(TEXT("连接至 Mock 传输层成功"), NetService.Connect(TEXT("mock://boundary")));
+    TestFalse(TEXT("已连接态重复 Connect 被拒绝"), NetService.Connect(TEXT("mock://boundary")));
+
+    FGameNetTestPurchaseReq Req;
+    Req.ShopItemId = 42;
+    Req.BuyCount = 2;
+    Req.CouponToken = TEXT("FAULT");
+
+    NetService.SetSerializer(nullptr);
+    TestNotNull(TEXT("传入 nullptr 时 SetSerializer 拒绝置空并保留原序列化器"), NetService.GetSerializer().Get());
+    TestEqual(
+        TEXT("空回调 RegisterStructHandler 返回 0"),
+        NetService.RegisterStructHandler<FGameNetTestPurchaseRsp>(5002u, nullptr),
+        0LL
+    );
+
+    ENetRequestResult CoroResult = ENetRequestResult::Success;
+    int32 CoroGold = 0;
+
+    const TSharedRef<FFaultyNetSerializer> FaultySerializer = MakeShared<FFaultyNetSerializer>();
+    NetService.SetSerializer(FaultySerializer);
+
+    FaultySerializer->bFailSerialize = true;
+    TestTrue(TEXT("序列化失败时 SendStruct 返回失败"), NetService.SendStruct(5001u, Req).IsFailure());
+    TestTrue(
+        TEXT("序列化失败时 SendStructRequest 返回失败"),
+        NetService.SendStructRequest<FGameNetTestPurchaseReq, FGameNetTestPurchaseRsp>(
+            5001u,
+            5002u,
+            Req,
+            1.0f,
+            [](ENetRequestResult, const FGameNetTestPurchaseRsp*) {}
+        ).IsFailure()
+    );
+    CoroResult = ENetRequestResult::Success;
+    (void)RunCoroPurchaseRpc(NetService, 42, 1, 1.0f, FCancellationToken{}, CoroResult, CoroGold);
+    TestEqual(TEXT("序列化失败时 RequestStructAsync 返回 SendFailed"), CoroResult, ENetRequestResult::SendFailed);
+
+    FaultySerializer->bFailSerialize = false;
+    FCancellationTokenSource PreCancelSrc;
+    PreCancelSrc.Cancel();
+    ENetRequestResult SyncReqResult = ENetRequestResult::Success;
+    const TGameStatusResult<uint32> CancelledSyncReq = NetService.SendStructRequest<FGameNetTestPurchaseReq, FGameNetTestPurchaseRsp>(
+        5001u,
+        5002u,
+        Req,
+        1.0f,
+        [&SyncReqResult](ENetRequestResult Res, const FGameNetTestPurchaseRsp*) {
+            SyncReqResult = Res;
+        },
+        PreCancelSrc.GetToken()
+    );
+    TestTrue(TEXT("预取消令牌 SendStructRequest 返回失败"), CancelledSyncReq.IsFailure());
+    CoroResult = ENetRequestResult::Success;
+    (void)RunCoroPurchaseRpc(NetService, 42, 1, 1.0f, PreCancelSrc.GetToken(), CoroResult, CoroGold);
+    TestEqual(TEXT("预取消令牌 RequestStructAsync 返回 Cancelled"), CoroResult, ENetRequestResult::Cancelled);
+
+    FaultySerializer->bFailDeserialize = true;
+    int32 BadStructPushCount = 0;
+    const int64 StructHandlerId = NetService.RegisterStructHandler<FGameNetTestPurchaseRsp>(
+        5099u,
+        [&BadStructPushCount](const FNetPacketHeader&, const FGameNetTestPurchaseRsp&) {
+            ++BadStructPushCount;
+        }
+    );
+    TestTrue(TEXT("注册结构体推送处理器成功"), StructHandlerId > 0LL);
+
+    FNetPacketHeader PushHeader;
+    PushHeader.MessageId = 5099u;
+    PushHeader.SequenceId = 0u;
+    TArray<uint8> DummyBytes{ 1, 2, 3, 4 };
+    MockTransport->SimulateServerPush(5099u, DummyBytes, 0u);
+    NetService.Tick(0.016f);
+    TestEqual(TEXT("推送反序列化失败时结构体回调不触发"), BadStructPushCount, 0);
+    TestTrue(TEXT("注销结构体推送处理器成功"), NetService.UnregisterHandler(5099u, StructHandlerId));
+
+    ENetRequestResult SyncDeserResult = ENetRequestResult::Success;
+    const TGameStatusResult<uint32> DeserReqId = NetService.SendStructRequest<FGameNetTestPurchaseReq, FGameNetTestPurchaseRsp>(
+        5001u,
+        5002u,
+        Req,
+        5.0f,
+        [&SyncDeserResult](ENetRequestResult Res, const FGameNetTestPurchaseRsp*) {
+            SyncDeserResult = Res;
+        }
+    );
+    if (TestTrue(TEXT("发起 SendStructRequest 成功以验证反序列化失败回包"), DeserReqId.IsSuccess())) {
+        MockTransport->SimulateServerPush(5002u, DummyBytes, DeserReqId.GetValue());
+        NetService.Tick(0.016f);
+        TestEqual(TEXT("SendStructRequest 收到坏载荷返回 DeserializeFailed"), SyncDeserResult, ENetRequestResult::DeserializeFailed);
+    }
+
+    uint32 CapturedCoroReqSeq = 0u;
+    MockTransport->RegisterMockHandler(
+        5001u,
+        5002u,
+        [&CapturedCoroReqSeq](const FNetPacketHeader& Hdr, TConstArrayView<uint8>) -> TOptional<TArray<uint8>> {
+            CapturedCoroReqSeq = Hdr.SequenceId;
+            return NullOpt;
+        }
+    );
+    CoroResult = ENetRequestResult::Success;
+    (void)RunCoroPurchaseRpc(NetService, 42, 1, 5.0f, FCancellationToken{}, CoroResult, CoroGold);
+    if (TestTrue(TEXT("协程请求已捕获底层请求序列号"), CapturedCoroReqSeq > 0u)) {
+        MockTransport->SimulateServerPush(5002u, DummyBytes, CapturedCoroReqSeq);
+        NetService.Tick(0.016f);
+        TestEqual(TEXT("RequestStructAsync 收到坏载荷返回 DeserializeFailed"), CoroResult, ENetRequestResult::DeserializeFailed);
+    }
+    MockTransport->UnregisterMockHandler(5001u);
+
+    bool bPostAwaitReached = false;
+    (void)RunNullDispatchAwaiterCoro(bPostAwaitReached);
+    TestFalse(TEXT("空 DispatchFn 的 TNetRequestStructAwaiter 立即熔断销毁协程帧"), bPostAwaitReached);
+
+    const TGameStatusResult<uint32> NullCbRes = NetService.SendStructRequest<FGameNetTestPurchaseReq, FGameNetTestPurchaseRsp>(
+        5001u,
+        5002u,
+        Req,
+        1.0f,
+        nullptr
+    );
+    TestTrue(TEXT("空回调 SendStructRequest 返回失败"), NullCbRes.IsFailure());
+
+    const TSharedRef<FWebSocketNetTransport> HandshakeTimeoutWs = MakeShared<FWebSocketNetTransport>(
+        1024u,
+        [](const FString&, const FString&, const TMap<FString, FString>&) -> TSharedPtr<IWebSocket> {
+            return nullptr;
+        }
+    );
+    NetService.Disconnect(1000, TEXT("SwitchToWs"));
+    NetService.SetTransport(HandshakeTimeoutWs);
+    NetService.SetConnectTimeoutSeconds(0.05f);
+    TestFalse(TEXT("空 Socket 工厂在 WebSocket 下拒绝连接"), NetService.Connect(TEXT("wss://timeout.example.com/ws")));
+    NetService.SetTransport(nullptr);
+    TestTrue(
+        TEXT("无传输驱动时 SendRaw 返回 NotConnected"),
+        NetService.SendRaw(5001u, TConstArrayView<uint8>{}).IsFailure()
+    );
+
+    ENetRequestResult RawPreCancelResult = ENetRequestResult::Success;
+    const TGameStatusResult<uint32> RawPreCancelRes = NetService.SendRawRequest(
+        5001u,
+        5002u,
+        TConstArrayView<uint8>{},
+        1.0f,
+        [&RawPreCancelResult](ENetRequestResult Result, const FNetPacketHeader&, TConstArrayView<uint8>) {
+            RawPreCancelResult = Result;
+        },
+        PreCancelSrc.GetToken()
+    );
+    TestTrue(TEXT("预取消令牌直调 SendRawRequest 返回 RequestCancelled"), RawPreCancelRes.IsFailure());
+    TestEqual(TEXT("预取消直调 SendRawRequest 触发 Cancelled 回调"), RawPreCancelResult, ENetRequestResult::Cancelled);
+
+    const TSharedRef<FFaultySendConnectedTransport> FaultSendTransport = MakeShared<FFaultySendConnectedTransport>();
+    NetService.SetTransport(FaultSendTransport);
+    ENetRequestResult RawSendFailResult = ENetRequestResult::Success;
+    const TGameStatusResult<uint32> RawSendFailRes = NetService.SendRawRequest(
+        5001u,
+        5002u,
+        TConstArrayView<uint8>{},
+        1.0f,
+        [&RawSendFailResult](ENetRequestResult Result, const FNetPacketHeader&, TConstArrayView<uint8>) {
+            RawSendFailResult = Result;
+        }
+    );
+    TestTrue(TEXT("已连接但底层 Send 失败时 SendRawRequest 返回 Failure"), RawSendFailRes.IsFailure());
+    TestEqual(TEXT("已连接发送失败精确回调 SendFailed"), RawSendFailResult, ENetRequestResult::SendFailed);
+    NetService.SetTransport(nullptr);
 
     GameInstance->Shutdown();
     return true;
