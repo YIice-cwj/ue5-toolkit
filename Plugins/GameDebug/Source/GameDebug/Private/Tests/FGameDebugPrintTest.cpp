@@ -26,6 +26,11 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
  */
 bool FGameDebugPrintChannelTest::RunTest([[maybe_unused]] const FString& Parameters) {
     TestEqual(TEXT("NAME_None 通道 Key 为 InvalidKey"), FGameDebugPrint::GetChannelKey(NAME_None), FGameDebugPrint::InvalidKey);
+    TestEqual(
+        TEXT("NAME_None WatchHub 分类 Key 为 InvalidScreenKey"),
+        Game::Debug::Private::MakeWatchHubCategoryKey(NAME_None),
+        Game::Debug::Private::InvalidScreenKey
+    );
 
     const FName ChannelCombat(TEXT("Combat"));
     const FName ChannelInventory(TEXT("Inventory"));

@@ -12,6 +12,7 @@
 #if WITH_AUTOMATION_TESTS
 
 #include "Containers/Ticker.h"
+#include "Engine/GameInstance.h"
 #include "GameFramework/WorldSettings.h"
 #include "Misc/AutomationTest.h"
 
@@ -180,6 +181,53 @@ bool FGameDebugTimeControllerTest::RunTest([[maybe_unused]] const FString& Param
     }
 
     TestTrue(TEXT("测试收尾重置世界时钟为 1.0x"), FGameDebugTimeController::ResetTime(World));
+
+    TestFalse(TEXT("无世界上下文 Pause 返回 false"), FGameDebugTimeController::Pause(WorldlessObj));
+    TestFalse(TEXT("无世界上下文 Resume 返回 false"), FGameDebugTimeController::Resume(WorldlessObj));
+    TestFalse(TEXT("无世界上下文 IsPaused 返回 false"), FGameDebugTimeController::IsPaused(WorldlessObj));
+    TestFalse(TEXT("无世界上下文 ResetTime 返回 false"), FGameDebugTimeController::ResetTime(WorldlessObj));
+    TestFalse(TEXT("无世界上下文 StepFrame 返回 false"), FGameDebugTimeController::StepFrame(WorldlessObj, 1));
+    TestEqual(TEXT("无世界拦截未污染当前世界倍率"), FGameDebugTimeController::GetTimeDilation(World), 1.0f);
+
+    UGameInstance* GarbageObj = NewObject<UGameInstance>(GetTransientPackage());
+    GarbageObj->MarkAsGarbage();
+    TestFalse(TEXT("已标记销毁对象 SetTimeDilation 返回 false"), FGameDebugTimeController::SetTimeDilation(GarbageObj, 2.0f));
+
+    if constexpr (Game::Config::bEnableGM) {
+        FGameCheatRegistry& CheatRegistry = FGameCheatRegistry::Get();
+        Game::Debug::Test::FScopedDebugLogCapture EmptyArgLog(TEXT("收到非法"));
+        TestTrue(TEXT("GM.TimeStep 空串引号参数安全拦截"), CheatRegistry.ExecuteCheat(TEXT("GM.TimeStep \"\"")));
+        TestTrue(TEXT("GM.TimeStep 带前导空格非严格整数安全拦截"), CheatRegistry.ExecuteCheat(TEXT("GM.TimeStep \" 2\"")));
+        TestEqual(TEXT("两类空/空白整数参数均触发警告"), EmptyArgLog.GetTotalCount(), 2);
+        TestEqual(TEXT("非法参数后主世界倍率保持 1.0x"), FGameDebugTimeController::GetTimeDilation(World), 1.0f);
+    }
+
+    {
+        UGameInstance* TempGI = NewObject<UGameInstance>(GEngine);
+        TempGI->InitializeStandalone();
+        UWorld* TempWorld = TempGI->GetWorld();
+        TestNotNull(TEXT("独立临时世界初始化成功"), TempWorld);
+        if (TempWorld != nullptr) {
+            TestTrue(TEXT("临时世界设置 StepFrame 2 帧成功"), FGameDebugTimeController::StepFrame(TempWorld, 2));
+        }
+        TempGI->Shutdown();
+        CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+        FTSTicker::GetCoreTicker().Tick(0.016f);
+    }
+
+    {
+        UGameInstance* StaleGI = NewObject<UGameInstance>(GEngine);
+        StaleGI->InitializeStandalone();
+        UWorld* StaleWorld = StaleGI->GetWorld();
+        TestNotNull(TEXT("第二个独立临时世界初始化成功"), StaleWorld);
+        if (StaleWorld != nullptr) {
+            TestTrue(TEXT("第二个临时世界写入时间倍率状态成功"), FGameDebugTimeController::SetTimeDilation(StaleWorld, 0.5f));
+        }
+        StaleGI->Shutdown();
+        CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+        TestTrue(TEXT("刷新主世界倍率时顺带清理失效临时世界状态条目"), FGameDebugTimeController::SetTimeDilation(World, 1.0f));
+    }
+
     return true;
 }
 

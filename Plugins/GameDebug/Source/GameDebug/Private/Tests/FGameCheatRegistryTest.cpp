@@ -282,6 +282,26 @@ bool FGameCheatRegistryConcurrencyTest::RunTest([[maybe_unused]] const FString& 
 
     TestTrue(TEXT("注销共享并发压测指令成功"), CheatRegistry.UnregisterCheat(SharedCmd));
     TestEqual(TEXT("并发测试结束后指令总数回归基线"), CheatRegistry.GetCheatCount(), BaseCount);
+
+    {
+        FGameCheatRegistry LocalRegistry;
+        const FName LocalCmdA(TEXT("UnitTest.GM.LocalClearA"));
+        const FName LocalCmdB(TEXT("UnitTest.GM.LocalClearB"));
+        int32 InvokeCount = 0;
+        TestTrue(TEXT("局部注册表注册指令 A 成功"), LocalRegistry.RegisterCheat(LocalCmdA, TEXT("Local A"), [&InvokeCount](const TArray<FString>&) {
+            ++InvokeCount;
+        }));
+        TestTrue(TEXT("局部注册表注册指令 B 成功"), LocalRegistry.RegisterCheat(LocalCmdB, TEXT("Local B"), [](const TArray<FString>&) {}));
+        TestEqual(TEXT("局部注册表数量为 2"), LocalRegistry.GetCheatCount(), 2);
+        TestNotNull(TEXT("局部指令 A 已挂载控制台"), IConsoleManager::Get().FindConsoleObject(*LocalCmdA.ToString()));
+
+        LocalRegistry.ClearAll();
+        TestEqual(TEXT("ClearAll 后局部注册表归零"), LocalRegistry.GetCheatCount(), 0);
+        TestFalse(TEXT("ClearAll 后指令 A 注销"), LocalRegistry.HasCheat(LocalCmdA));
+        TestNull(TEXT("ClearAll 后控制台对象 A 已卸载"), IConsoleManager::Get().FindConsoleObject(*LocalCmdA.ToString()));
+        TestNull(TEXT("ClearAll 后控制台对象 B 已卸载"), IConsoleManager::Get().FindConsoleObject(*LocalCmdB.ToString()));
+    }
+
     return true;
 }
 

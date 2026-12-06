@@ -97,7 +97,8 @@ bool FGameDebugTrailRecorderTest::RunTest([[maybe_unused]] const FString& Parame
     Game::Debug::Test::FlushWorldDebugLines(World);
     Recorder.DrawTrail(World, FColor::Red, FColor::Blue, -2.0f, 0.0f, 50.5);
     Recorder.DrawTrail(World, FColor::Red, FColor::Blue, 2.0f, -1.0f, 50.5);
-    TestEqual(TEXT("非法负 Thickness/Duration 在循环前快速拦截，写入线段数为 0"), Game::Debug::Test::GetTotalBatchedLineCount(World), 0);
+    Recorder.DrawTrail(World, FColor::Red, FColor::Blue, 2.0f, 0.0f, std::numeric_limits<double>::quiet_NaN());
+    TestEqual(TEXT("非法负 Thickness/Duration 与 NaN CurrentTime 在循环前快速拦截，写入线段数为 0"), Game::Debug::Test::GetTotalBatchedLineCount(World), 0);
 
     Recorder.Clear();
     TestEqual(TEXT("显式 Clear 后采样点归零"), Recorder.GetSampleCount(), 0);

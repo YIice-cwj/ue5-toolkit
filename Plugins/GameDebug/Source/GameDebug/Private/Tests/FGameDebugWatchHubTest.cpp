@@ -222,6 +222,43 @@ bool FGameDebugWatchHubConcurrencyTest::RunTest([[maybe_unused]] const FString& 
     Hub.GetCategories(RemainingCategories);
     TestEqual(TEXT("并发全部注销后空分类全部自动回收"), RemainingCategories.Num(), 0);
     Hub.ClearAll();
+
+    {
+        FGameDebugWatchHub LocalHub;
+        const FName CatPlayer(TEXT("Player"));
+        const FName CatTasks(TEXT("Tasks"));
+        const FName NameSpeed(TEXT("Speed"));
+        const FName NameCount(TEXT("Count"));
+        const FName UnknownCat(TEXT("NoSuchCategory"));
+
+        TestFalse(TEXT("Unwatch 传入 NAME_None 分类返回 false"), LocalHub.Unwatch(NAME_None, NameSpeed));
+        TestFalse(TEXT("Unwatch 传入 NAME_None 观察项返回 false"), LocalHub.Unwatch(CatPlayer, NAME_None));
+        TestFalse(TEXT("Unwatch 不存在分类返回 false"), LocalHub.Unwatch(UnknownCat, NameSpeed));
+        LocalHub.SetCategoryEnabled(NAME_None, false);
+        TestFalse(TEXT("IsCategoryEnabled(NAME_None) 返回 false"), LocalHub.IsCategoryEnabled(NAME_None));
+        TestEqual(TEXT("GetWatchItemCount(NAME_None) 返回 0"), LocalHub.GetWatchItemCount(NAME_None), 0);
+
+        TestTrue(TEXT("局部 WatchHub 添加 Player 观察项"), LocalHub.Watch(CatPlayer, NameSpeed, []() {
+            return FString(TEXT("100"));
+        }));
+        TestTrue(TEXT("局部 WatchHub 添加 Tasks 观察项"), LocalHub.Watch(CatTasks, NameCount, []() {
+            return FString(TEXT("7"));
+        }));
+        LocalHub.SetCategoryEnabled(CatTasks, false);
+
+        Game::Debug::Test::FScopedPrintCapture PrintCapture;
+        LocalHub.TickDisplay(0.016f);
+        Game::Debug::Test::FCapturedPrintRecord Captured;
+        TestTrue(TEXT("启用分类 Player 正常渲染输出"), PrintCapture.FindLastByKey(Game::Debug::Private::MakeWatchHubCategoryKey(CatPlayer), Captured));
+        TestFalse(TEXT("禁用分类 Tasks 在 TickDisplay 中被跳过"), PrintCapture.FindLastByKey(Game::Debug::Private::MakeWatchHubCategoryKey(CatTasks), Captured));
+    }
+
+    if constexpr (Game::Config::bEnableGM) {
+        Game::Debug::Test::FScopedDebugLogCapture InvalidCatLog(TEXT("无效分类"));
+        TestTrue(TEXT("GM.Watch None off 指令命中无效分类告警"), FGameCheatRegistry::Get().ExecuteCheat(TEXT("GM.Watch None off")));
+        TestEqual(TEXT("GM.Watch None off 输出 1 条无效分类告警"), InvalidCatLog.GetTotalCount(), 1);
+    }
+
     return true;
 }
 
