@@ -26,6 +26,7 @@ namespace Game::ModuleId {
     inline constexpr int32 Data      = 10;
     inline constexpr int32 Gameplay  = 11;
     inline constexpr int32 Debug     = 12;
+    inline constexpr int32 Input     = 13;
 }  // namespace Game::ModuleId
 
 /**
