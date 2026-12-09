@@ -237,7 +237,7 @@ public:
      * @param SequenceId 序列号（默认 0）
      * @return 写入发送通道成功返回 Success，未连接或驱动失败返回带 Game::ModuleId::Net 的 Failure
      */
-    TGameStatusResult<void> SendRaw(uint32 MessageId, TConstArrayView<uint8> Payload, uint32 SequenceId = 0);
+    TGameResult<void> SendRaw(uint32 MessageId, TConstArrayView<uint8> Payload, uint32 SequenceId = 0);
 
     /**
      * @brief 发送带超时、序列号自动关联与可选协同取消令牌的异步原始 Request-Response 请求
@@ -249,7 +249,7 @@ public:
      * @param CancellationToken 可选协同取消令牌（触发取消时自动移除挂起项并回调 Cancelled）
      * @return 分配的非零请求 SequenceId；发送失败或已取消时立即回调对应状态并返回 Failure
      */
-    TGameStatusResult<uint32> SendRawRequest(
+    TGameResult<uint32> SendRawRequest(
         uint32 RequestMessageId,
         uint32 ExpectedResponseMessageId,
         TConstArrayView<uint8> Payload,
@@ -295,7 +295,7 @@ public:
      * @return 序列化且发送成功返回 Success，失败返回对应 Failure
      */
     template <typename TStruct>
-    TGameStatusResult<void> SendStruct(uint32 MessageId, const TStruct& StructPayload);
+    TGameResult<void> SendStruct(uint32 MessageId, const TStruct& StructPayload);
 
     /**
      * @brief 泛型便捷订阅：自动使用当前活跃序列化器反解下行负载并触发强类型回调
@@ -323,7 +323,7 @@ public:
      * @return 成功返回分配的 SequenceId，失败返回 Failure
      */
     template <typename TReqStruct, typename TRspStruct>
-    TGameStatusResult<uint32> SendStructRequest(
+    TGameResult<uint32> SendStructRequest(
         uint32 RequestMessageId,
         uint32 ExpectedResponseMessageId,
         const TReqStruct& RequestPayload,
@@ -443,9 +443,9 @@ private:
 };
 
 template <typename TStruct>
-TGameStatusResult<void> UGameNetServiceSubsystem::SendStruct(uint32 MessageId, const TStruct& StructPayload) {
+TGameResult<void> UGameNetServiceSubsystem::SendStruct(uint32 MessageId, const TStruct& StructPayload) {
     if (!ActiveSerializer.IsValid()) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::InvalidSerializer,
             TEXT("Serializer is invalid")
@@ -454,9 +454,9 @@ TGameStatusResult<void> UGameNetServiceSubsystem::SendStruct(uint32 MessageId, c
 
     FScopedSendBuffer BufferGuard(*this);
     TArray<uint8>& PayloadBuffer = BufferGuard.GetBuffer();
-    const TGameStatusResult<void> EncodeStatus = ActiveSerializer->SerializeStructTo(StructPayload, PayloadBuffer);
+    const TGameResult<void> EncodeStatus = ActiveSerializer->SerializeStructTo(StructPayload, PayloadBuffer);
     if (EncodeStatus.IsFailure()) {
-        return TGameStatusResult<void>::Failure(EncodeStatus.GetError());
+        return TGameResult<void>::Failure(EncodeStatus.GetError());
     }
 
     return SendRaw(MessageId, PayloadBuffer, 0);
@@ -480,7 +480,7 @@ int64 UGameNetServiceSubsystem::RegisterStructHandler(
                 return;
             }
             TStruct Decoded;
-            const TGameStatusResult<void> DecodeResult = Self->ActiveSerializer->DeserializeStructTo(Payload, Decoded);
+            const TGameResult<void> DecodeResult = Self->ActiveSerializer->DeserializeStructTo(Payload, Decoded);
             if (DecodeResult.IsSuccess()) {
                 Callback(Header, Decoded);
             }
@@ -489,7 +489,7 @@ int64 UGameNetServiceSubsystem::RegisterStructHandler(
 }
 
 template <typename TReqStruct, typename TRspStruct>
-TGameStatusResult<uint32> UGameNetServiceSubsystem::SendStructRequest(
+TGameResult<uint32> UGameNetServiceSubsystem::SendStructRequest(
     uint32 RequestMessageId,
     uint32 ExpectedResponseMessageId,
     const TReqStruct& RequestPayload,
@@ -498,7 +498,7 @@ TGameStatusResult<uint32> UGameNetServiceSubsystem::SendStructRequest(
     FCancellationToken CancellationToken
 ) {
     if (!Callback) {
-        return TGameStatusResult<uint32>::Failure(
+        return TGameResult<uint32>::Failure(
             Game::ModuleId::Net,
             Game::CommonErrorCodes::InvalidParameter,
             TEXT("Invalid callback")
@@ -506,7 +506,7 @@ TGameStatusResult<uint32> UGameNetServiceSubsystem::SendStructRequest(
     }
     if (CancellationToken.IsCancellationRequested()) {
         Callback(ENetRequestResult::Cancelled, nullptr);
-        return TGameStatusResult<uint32>::Failure(
+        return TGameResult<uint32>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::RequestCancelled,
             TEXT("Request cancelled before dispatch")
@@ -514,7 +514,7 @@ TGameStatusResult<uint32> UGameNetServiceSubsystem::SendStructRequest(
     }
     if (!ActiveSerializer.IsValid()) {
         Callback(ENetRequestResult::SendFailed, nullptr);
-        return TGameStatusResult<uint32>::Failure(
+        return TGameResult<uint32>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::InvalidSerializer,
             TEXT("Serializer is invalid")
@@ -523,10 +523,10 @@ TGameStatusResult<uint32> UGameNetServiceSubsystem::SendStructRequest(
 
     FScopedSendBuffer BufferGuard(*this);
     TArray<uint8>& PayloadBuffer = BufferGuard.GetBuffer();
-    const TGameStatusResult<void> EncodeStatus = ActiveSerializer->SerializeStructTo(RequestPayload, PayloadBuffer);
+    const TGameResult<void> EncodeStatus = ActiveSerializer->SerializeStructTo(RequestPayload, PayloadBuffer);
     if (EncodeStatus.IsFailure()) {
         Callback(ENetRequestResult::SendFailed, nullptr);
-        return TGameStatusResult<uint32>::Failure(EncodeStatus.GetError());
+        return TGameResult<uint32>::Failure(EncodeStatus.GetError());
     }
 
     TWeakObjectPtr<UGameNetServiceSubsystem> WeakThis(this);
@@ -550,7 +550,7 @@ TGameStatusResult<uint32> UGameNetServiceSubsystem::SendStructRequest(
                 return;
             }
             TRspStruct DecodedRsp;
-            const TGameStatusResult<void> DecodeResult = Self->ActiveSerializer->DeserializeStructTo(RspPayload, DecodedRsp);
+            const TGameResult<void> DecodeResult = Self->ActiveSerializer->DeserializeStructTo(RspPayload, DecodedRsp);
             if (DecodeResult.IsFailure()) {
                 Callback(ENetRequestResult::DeserializeFailed, nullptr);
                 return;

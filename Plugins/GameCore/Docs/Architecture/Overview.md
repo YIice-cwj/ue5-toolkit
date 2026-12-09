@@ -49,7 +49,7 @@ flowchart TD
 | **07. State** | `TGameStateMachine`, `TPriorityArbitrator` | 编译期强类型有限状态机、动态权值多源仲裁器 | [State.md](../API/State.md) |
 | **08. Math** | `FGameMath`, `FGameQuantization` | 平滑曲线、临界阻尼弹簧与 64 位高精度向量压缩量化 | [Math.md](../API/Math.md) |
 | **09. Listener** | `FListenerHub`, `FValueObserver<T>`, `FNotificationDispatcher` | 64 位类型指纹 COW 快照事件总线、响应式属性观察、单 Drainer 防重入派发器 | [ListenerHub.md](../API/ListenerHub.md) |
-| **10. Cache** | `FVersionedCache`, `FCachePolicy`, `FLruIndexPool` | Eager / Lazy / LRU（Clock 二次机会热度位）三策略自适应与代次守卫防脏写 | [Cache.md](../API/Cache.md) |
+| **10. Cache** | `TVersionedCache`, `FCachePolicy`, `FLruIndexPool` | Eager / Lazy / LRU（Clock 二次机会热度位）三策略自适应与代次守卫防脏写 | [Cache.md](../API/Cache.md) |
 | **11. Async** | `FGameThreadTaskRunner`, `UTimeSlicedTaskSubsystem`, `UThrottledTickerSubsystem`, `TGameCoroTask` | 工作线程安全投递、帧预算切片、分相交错节流、C++20 生产级无栈协程 | [Async.md](../API/Async.md) |
 | **12. Profiling & Service** | `FScopedCpuTimer`, `FGameServiceLocator`, `FGameCoreModule` | 零开销 RAII 微秒采样、滑动平均统计、纯 C++ 依赖注入定位、模块关停协同排空 | [ProfilingAndService.md](../API/ProfilingAndService.md) |
 
@@ -102,6 +102,6 @@ graph TD
 
 ### 4.2 节点池化与无每 Key 堆分配 (LRU Cache)
 传统 LRU 实现通常依赖 `std::list` 与 `std::unordered_map`，在缓存插入和更新时频繁进行小内存堆分配与指针解引用，极易导致内存碎片并引发 Cache Miss。
-`FVersionedCache` 的 LRU 实现采用 **连续节点池数组（`TArray<FLruIndexPool::FLruNode>`）+ `int32` 索引双向链表**：
+`TVersionedCache` 的 LRU 实现采用 **连续节点池数组（`TArray<FLruIndexPool::FLruNode>`）+ `int32` 索引双向链表**：
 - 节点分配在预分配的连续内存块中，具备极佳的 CPU 缓存局部性；
 - 索引链操作代替裸指针，消灭指针悬垂和释放后使用（UAF）漏洞。

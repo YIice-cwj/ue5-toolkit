@@ -48,12 +48,56 @@ namespace Game::CommonErrorCodes {
  */
 UENUM(BlueprintType)
 enum class EGameErrorSeverity : uint8 {
-    Success  UMETA(DisplayName = "Success"),
-    Info     UMETA(DisplayName = "Info"),
-    Warning  UMETA(DisplayName = "Warning"),
-    Error    UMETA(DisplayName = "Error"),
-    Critical UMETA(DisplayName = "Critical")
+    Success  UMETA(DisplayName = "成功"),
+    Info     UMETA(DisplayName = "信息"),
+    Warning  UMETA(DisplayName = "警告"),
+    Error    UMETA(DisplayName = "错误"),
+    Critical UMETA(DisplayName = "严重")
 };
+
+namespace Game::Private {
+
+/**
+ * @brief 获取系统模块 ID 对应的中文展示名称
+ * @param InModuleId 系统模块 ID
+ * @return 模块中文名称字面量
+ */
+[[nodiscard]] inline constexpr const TCHAR* GetModuleDisplayName(int32 InModuleId) noexcept {
+    switch (InModuleId) {
+        case Game::ModuleId::Core:     return TEXT("核心");
+        case Game::ModuleId::Net:      return TEXT("网络");
+        case Game::ModuleId::Asset:    return TEXT("资源");
+        case Game::ModuleId::Feedback: return TEXT("反馈");
+        case Game::ModuleId::Pool:     return TEXT("对象池");
+        case Game::ModuleId::Spatial:  return TEXT("空间");
+        case Game::ModuleId::Message:  return TEXT("消息");
+        case Game::ModuleId::Flow:     return TEXT("流程");
+        case Game::ModuleId::Logging:  return TEXT("日志");
+        case Game::ModuleId::Data:     return TEXT("数据");
+        case Game::ModuleId::Gameplay: return TEXT("玩法");
+        case Game::ModuleId::Debug:    return TEXT("调试");
+        case Game::ModuleId::Input:    return TEXT("输入");
+        default:                       return TEXT("未知");
+    }
+}
+
+/**
+ * @brief 获取错误严重级别对应的中文展示名称
+ * @param InSeverity 严重级别枚举
+ * @return 级别中文名称字面量
+ */
+[[nodiscard]] inline constexpr const TCHAR* GetSeverityDisplayName(EGameErrorSeverity InSeverity) noexcept {
+    switch (InSeverity) {
+        case EGameErrorSeverity::Success:  return TEXT("成功");
+        case EGameErrorSeverity::Info:     return TEXT("信息");
+        case EGameErrorSeverity::Warning:  return TEXT("警告");
+        case EGameErrorSeverity::Error:    return TEXT("错误");
+        case EGameErrorSeverity::Critical: return TEXT("严重");
+        default:                           return TEXT("未知");
+    }
+}
+
+}  // namespace Game::Private
 
 /**
  * @brief 全局解耦错误契约结构体
@@ -175,46 +219,60 @@ struct GAMECORE_API FGameError {
 
     /**
      * @brief 追加调用链上下文说明并返回更新后的错误对象（支持链式错误传播追加上下文）
-     * @param InContext 当前层级上下文说明
+     * @param InContext 当前层级上下文说明视图
      * @return 附加了上下文说明的错误实例
      */
-    [[nodiscard]] FGameError WithContext(const FString& InContext) const & {
+    [[nodiscard]] FGameError WithContext(FStringView InContext) const & {
         FGameError Updated = *this;
         if (!InContext.IsEmpty()) {
-            Updated.Message = Updated.Message.IsEmpty()
-                ? InContext
-                : FString::Printf(TEXT("%s [%s]"), *Updated.Message, *InContext);
+            AppendContextInPlace(Updated.Message, InContext);
         }
         return Updated;
     }
 
     /**
-     * @brief 移动追加调用链上下文说明（右值版本，零深拷贝复用字符串缓冲区）
-     * @param InContext 当前层级上下文说明
+     * @brief 移动追加调用链上下文说明（右值版本，原地追加复用字符串缓冲区）
+     * @param InContext 当前层级上下文说明视图
      * @return 附加了上下文说明的原错误实例右值
      */
-    [[nodiscard]] FGameError WithContext(const FString& InContext) && {
+    [[nodiscard]] FGameError WithContext(FStringView InContext) && {
         if (!InContext.IsEmpty()) {
-            Message = Message.IsEmpty()
-                ? InContext
-                : FString::Printf(TEXT("%s [%s]"), *Message, *InContext);
+            AppendContextInPlace(Message, InContext);
         }
         return MoveTemp(*this);
     }
 
     /**
-     * @brief 格式化为可打印诊断字符串
-     * @return 格式化文本
+     * @brief 格式化为可打印中文诊断字符串
+     * @return 中文格式化诊断文本
      */
     [[nodiscard]] FString ToString() const {
         return FString::Printf(
-            TEXT("[Module:%d Code:%d Severity:%d] %s"),
+            TEXT("[模块:%s(%d) 错误码:%d 级别:%s] %s"),
+            Game::Private::GetModuleDisplayName(ModuleId),
             ModuleId,
             ErrorCode,
-            static_cast<int32>(Severity),
+            Game::Private::GetSeverityDisplayName(Severity),
             *Message
         );
     }
 
     bool operator==(const FGameError& Other) const = default;
+
+private:
+    /**
+     * @brief 原地向目标文本缓冲区追加上下文说明（避免中间格式化字符串分配）
+     * @param InOutMessage 目标消息缓冲区
+     * @param InContext 上下文文本视图
+     */
+    static void AppendContextInPlace(FString& InOutMessage, FStringView InContext) {
+        if (InOutMessage.IsEmpty()) {
+            InOutMessage.Append(InContext);
+            return;
+        }
+        InOutMessage.Reserve(InOutMessage.Len() + 3 + InContext.Len());
+        InOutMessage.Append(TEXT(" ["));
+        InOutMessage.Append(InContext);
+        InOutMessage.AppendChar(TEXT(']'));
+    }
 };

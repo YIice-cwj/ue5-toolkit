@@ -1,7 +1,7 @@
 # UStaticDataSubsystem API 参考
 
 > **一句话**：按域生成的静态数据唯一持有者，提供冷启动加载、后台热重载、不可变快照读取与版本订阅。
-> **头文件**：`Generated/Data/StaticData/UStaticDataSubsystem.h` · **线程**：加载/重载入口在 GameThread 发起，后台预热完成后回 GameThread 原子发布与广播；`GetSnapshot()` / `GetDataVersion()` 可跨线程只读 · **失败语义**：`TGameStatusResult<void>` + `Game::ModuleId::Data` / `Game::DataErrorCodes`（`ReloadInProgress (10012)`、`StagingLoadFailed (10013)`、`ExportDisabledInNonEditor (10014)`）
+> **头文件**：`Generated/Data/StaticData/UStaticDataSubsystem.h` · **线程**：加载/重载入口在 GameThread 发起，后台预热完成后回 GameThread 原子发布与广播；`GetSnapshot()` / `GetDataVersion()` 可跨线程只读 · **失败语义**：`TGameResult<void>` + `Game::ModuleId::Data` / `Game::DataErrorCodes`（`ReloadInProgress (10012)`、`StagingLoadFailed (10013)`、`ExportDisabledInNonEditor (10014)`）
 
 ## 30 秒速览
 
@@ -57,12 +57,12 @@ public:
     void Initialize(FSubsystemCollectionBase& Collection) override;
     void Deinitialize() override;
 
-    [[nodiscard]] TGameStatusResult<void> LoadAllStaticData(bool bAsync = false);
+    [[nodiscard]] TGameResult<void> LoadAllStaticData(bool bAsync = false);
 
     UFUNCTION(BlueprintPure, Category = "Game|StaticData")
     [[nodiscard]] bool IsAllDataLoaded() const;
 
-    [[nodiscard]] TGameStatusResult<void> ReloadAllStaticData();
+    [[nodiscard]] TGameResult<void> ReloadAllStaticData();
 
     [[nodiscard]] uint32 GetDataVersion() const noexcept;
     [[nodiscard]] TSharedPtr<const FStaticDataSnapshot> GetSnapshot() const;
@@ -75,7 +75,7 @@ public:
     [[nodiscard]] static UStaticDataSubsystem& Get(const UObject* InWorldContextObject);
 
     static void ReloadAllWorldStaticData();
-    [[nodiscard]] static TGameStatusResult<void> ExportStaticDataBin();
+    [[nodiscard]] static TGameResult<void> ExportStaticDataBin();
 
     FStaticDataReloadedDelegate OnStaticDataReloaded;
 };
@@ -84,15 +84,15 @@ public:
 ## 加载与热重载
 
 ```cpp
-[[nodiscard]] TGameStatusResult<void> LoadAllStaticData(bool bAsync = false);
-[[nodiscard]] TGameStatusResult<void> ReloadAllStaticData();
+[[nodiscard]] TGameResult<void> LoadAllStaticData(bool bAsync = false);
+[[nodiscard]] TGameResult<void> ReloadAllStaticData();
 [[nodiscard]] bool IsAllDataLoaded() const;
 ```
 
 | 接口 | 参数 | 返回 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `LoadAllStaticData` | `bAsync`（默认 `false`） | `TGameStatusResult<void>` | `false` 时同步完成后再返回，保证首个游戏逻辑栈读到完整数据；`true` 走后台预热 |
-| `ReloadAllStaticData` | 无 | `TGameStatusResult<void>` | 恒后台异步预热；返回 `Success` 仅表示进入提交流程 |
+| `LoadAllStaticData` | `bAsync`（默认 `false`） | `TGameResult<void>` | `false` 时同步完成后再返回，保证首个游戏逻辑栈读到完整数据；`true` 走后台预热 |
+| `ReloadAllStaticData` | 无 | `TGameResult<void>` | 恒后台异步预热；返回 `Success` 仅表示进入提交流程 |
 | `IsAllDataLoaded` | 无 | `bool` | 首次全量加载成功后为 `true`；重载失败不回退 |
 
 - **通道选择**：首次加载优先 `.bin`；`-GameStaticDataChannel=json` 可强制 JSON 通道（CI 双通道对拍）。
@@ -134,7 +134,7 @@ const TSharedRef<FObserverSubscription> VersionGuard =
 ```cpp
 [[nodiscard]] FStaticDataContentDigest BuildLoadedContentDigest() const;
 static void ReloadAllWorldStaticData();
-[[nodiscard]] static TGameStatusResult<void> ExportStaticDataBin();
+[[nodiscard]] static TGameResult<void> ExportStaticDataBin();
 ```
 
 - `BuildLoadedContentDigest()`：汇总在线快照的表数、行数与顺序无关摘要，用于 `.bin` / JSON 双通道对拍；未完成首次加载返回零值结构。

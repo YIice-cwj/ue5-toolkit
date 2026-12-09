@@ -305,12 +305,12 @@ bool FGameMessageHasListenerAndStatusResultTest::RunTest([[maybe_unused]] const 
     TestTrue(TEXT("注册后 HasListener 为 true"), Subsystem->HasListener(Channel));
 
     FTestGameplayMessage Msg;
-    const TGameStatusResult<void> InvalidTagBroadcast = Subsystem->BroadcastMessage(FGameplayTag(), Msg);
+    const TGameResult<void> InvalidTagBroadcast = Subsystem->BroadcastMessage(FGameplayTag(), Msg);
     TestTrue(TEXT("无效标签广播失败"), InvalidTagBroadcast.IsFailure());
     TestEqual(TEXT("无效标签广播 ModuleId 为 Game::ModuleId::Message"), InvalidTagBroadcast.GetError().ModuleId, Game::ModuleId::Message);
     TestEqual(TEXT("无效标签广播错误码一致"), InvalidTagBroadcast.GetError().ErrorCode, Game::MessageErrorCodes::InvalidChannel);
 
-    const TGameStatusResult<void> InvalidTagEnqueue = Subsystem->EnqueueMessage(FGameplayTag(), Msg);
+    const TGameResult<void> InvalidTagEnqueue = Subsystem->EnqueueMessage(FGameplayTag(), Msg);
     TestTrue(TEXT("无效标签入队失败"), InvalidTagEnqueue.IsFailure());
     TestEqual(TEXT("无效标签入队 ModuleId 为 Game::ModuleId::Message"), InvalidTagEnqueue.GetError().ModuleId, Game::ModuleId::Message);
     TestEqual(TEXT("无效标签入队错误码一致"), InvalidTagEnqueue.GetError().ErrorCode, Game::MessageErrorCodes::InvalidChannel);
@@ -319,7 +319,7 @@ bool FGameMessageHasListenerAndStatusResultTest::RunTest([[maybe_unused]] const 
     TestFalse(TEXT("注销后 HasListener 恢复为 false"), Subsystem->HasListener(Channel));
 
     Subsystem->Deinitialize();
-    const TGameStatusResult<void> ShuttingDownEnqueue = Subsystem->EnqueueMessage(Channel, Msg);
+    const TGameResult<void> ShuttingDownEnqueue = Subsystem->EnqueueMessage(Channel, Msg);
     TestTrue(TEXT("关闭态入队失败"), ShuttingDownEnqueue.IsFailure());
     TestEqual(TEXT("关闭态入队 ModuleId 为 Game::ModuleId::Message"), ShuttingDownEnqueue.GetError().ModuleId, Game::ModuleId::Message);
     TestEqual(TEXT("关闭态入队错误码一致"), ShuttingDownEnqueue.GetError().ErrorCode, Game::MessageErrorCodes::SubsystemShuttingDown);
@@ -779,7 +779,7 @@ bool FGameMessageLazyAndQueueBoundaryTest::RunTest([[maybe_unused]] const FStrin
     Msg.Value = 17;
     TestTrue(TEXT("惰性初始化前 BroadcastMessage 成功无副作用"), LazySub->BroadcastMessage(RootChannel, Msg).IsSuccess());
 
-    TGameStatusResult<void> WorkerNoImpl = TGameStatusResult<void>::Success();
+    TGameResult<void> WorkerNoImpl = TGameResult<void>::Success();
     TFuture<void> WorkerEnqueueFuture = Async(EAsyncExecution::Thread, [LazySub, RootChannel, Msg, &WorkerNoImpl]() {
         WorkerNoImpl = LazySub->EnqueueMessage(RootChannel, Msg);
     });
@@ -847,7 +847,7 @@ bool FGameMessageLazyAndQueueBoundaryTest::RunTest([[maybe_unused]] const FStrin
     }
 
     Game::Message::Private::FMessageDispatchQueue DirectQueue(LazySub);
-    const TGameStatusResult<void> EmptyTaskEnqueue = DirectQueue.Enqueue(TUniqueFunction<void()>());
+    const TGameResult<void> EmptyTaskEnqueue = DirectQueue.Enqueue(TUniqueFunction<void()>());
     TestTrue(TEXT("FMessageDispatchQueue 拒绝空任务闭包"), EmptyTaskEnqueue.IsFailure());
     TestEqual(TEXT("空任务入队错误码为 InvalidPayload"), EmptyTaskEnqueue.GetError().ErrorCode, Game::MessageErrorCodes::InvalidPayload);
 

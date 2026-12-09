@@ -24,6 +24,9 @@ FLinearArena& FScopedFrameScratchpad::GetThreadLocalArena() {
  */
 void FScopedFrameScratchpad::ResetThreadLocalArena() {
     GTlsFrameArena.Reset();
+    if (GTlsFrameArena.GetTotalCapacityBytes() > GDefaultFrameArenaChunkSize * 2) {
+        GTlsFrameArena.Shrink();
+    }
 }
 
 /**

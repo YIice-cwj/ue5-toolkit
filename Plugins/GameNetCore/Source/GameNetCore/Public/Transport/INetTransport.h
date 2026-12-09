@@ -26,7 +26,7 @@ public:
      * @param Endpoint 目标地址（例如 "wss://gate.example.com/ws" 或 "mock://local"）
      * @return 成功发起连接流程返回成功态，端点非法或状态不允许时返回对应错误
      */
-    virtual TGameStatusResult<void> Connect(const FString& Endpoint) = 0;
+    virtual TGameResult<void> Connect(const FString& Endpoint) = 0;
 
     /**
      * @brief 主动关闭当前传输连接并清理会话状态
@@ -41,7 +41,7 @@ public:
      * @param Payload 待发送的负载字节视图
      * @return 成功写入底层发送通道返回成功态，未连接或报文头不合法时返回对应错误
      */
-    virtual TGameStatusResult<void> Send(const FNetPacketHeader& Header, TConstArrayView<uint8> Payload) = 0;
+    virtual TGameResult<void> Send(const FNetPacketHeader& Header, TConstArrayView<uint8> Payload) = 0;
 
     /**
      * @brief 查询当前传输驱动状态机枚举值

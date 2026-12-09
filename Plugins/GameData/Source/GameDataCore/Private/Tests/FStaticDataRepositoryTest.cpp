@@ -173,7 +173,7 @@ bool FRepositoryRoundTripTest::RunTest([[maybe_unused]] const FString& Parameter
     TestTrue(TEXT("脱机导出成功"), Source.ExportToFile(FilePath).IsSuccess());
 
     FStaticDataRepository Loaded;
-    const TGameStatusResult<int32> ImportRes = Loaded.ImportFromFile(FilePath);
+    const TGameResult<int32> ImportRes = Loaded.ImportFromFile(FilePath);
     TestTrue(TEXT("再装载成功"), ImportRes.IsSuccess());
     if (ImportRes.IsSuccess()) {
         TestEqual(TEXT("再装载返回表数与源一致"), ImportRes.GetValue(), Source.TableCount());

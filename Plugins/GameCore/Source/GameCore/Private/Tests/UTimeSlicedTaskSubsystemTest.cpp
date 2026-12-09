@@ -10,7 +10,6 @@
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
-#include "HAL/PlatformTime.h"
 #include "Misc/AutomationTest.h"
 
 namespace {
@@ -25,12 +24,6 @@ UWorld* FindTestWorldForTimeSlice() {
         }
     }
     return nullptr;
-}
-
-void BurnCpuSeconds(double DurationSeconds) {
-    const double EndTime = FPlatformTime::Seconds() + DurationSeconds;
-    while (FPlatformTime::Seconds() < EndTime) {
-    }
 }
 
 } // namespace
@@ -68,8 +61,8 @@ bool FTimeSlicedSubsystemBudgetAndBatchTest::RunTest([[maybe_unused]] const FStr
 
     Subsystem.SetFrameBudgetMilliseconds(0.001);
     TestTrue(
-        TEXT("极小帧预算自动钳制到 MIN_FRAME_BUDGET_MS"),
-        FMath::IsNearlyEqual(Subsystem.GetFrameBudgetMilliseconds(), FTimeSliceScheduler::MIN_FRAME_BUDGET_MS, 1e-4)
+        TEXT("极小帧预算自动钳制到 MinFrameBudgetMs"),
+        FMath::IsNearlyEqual(Subsystem.GetFrameBudgetMilliseconds(), FTimeSliceScheduler::MinFrameBudgetMs, 1e-4)
     );
 
     UGameInstance* Owner = NewObject<UGameInstance>();
@@ -83,14 +76,19 @@ bool FTimeSlicedSubsystemBudgetAndBatchTest::RunTest([[maybe_unused]] const FStr
     TestFalse(TEXT("零长度批次同步收敛不保留活跃句柄"), ZeroHandle.IsActive());
     TestTrue(TEXT("零长度批次立即触发 OnComplete"), bZeroBatchCompleted);
 
+    double VirtualClock = 0.0;
+    Subsystem.GetScheduler().SetClockSource([&VirtualClock]() {
+        return VirtualClock;
+    });
+
     TArray<int32> ProcessedIndices;
     bool bBatchFinished = false;
     FTimeSlicedTaskHandle BatchHandle = Subsystem.EnqueueBatch(
         Owner,
         4,
-        [&ProcessedIndices](int32 ItemIndex) {
+        [&ProcessedIndices, &VirtualClock](int32 ItemIndex) {
             ProcessedIndices.Add(ItemIndex);
-            BurnCpuSeconds(0.0002);
+            VirtualClock += 0.0002;
         },
         [&bBatchFinished]() {
             bBatchFinished = true;
@@ -118,7 +116,8 @@ bool FTimeSlicedSubsystemBudgetAndBatchTest::RunTest([[maybe_unused]] const FStr
         TestEqual(TEXT("顺序索引 3"), ProcessedIndices[3], 3);
     }
 
-    Subsystem.SetFrameBudgetMilliseconds(FTimeSliceScheduler::DEFAULT_FRAME_BUDGET_MS);
+    Subsystem.GetScheduler().SetClockSource(nullptr);
+    Subsystem.SetFrameBudgetMilliseconds(FTimeSliceScheduler::DefaultFrameBudgetMs);
     Owner->MarkAsGarbage();
     return true;
 }
@@ -191,7 +190,11 @@ bool FTimeSlicedSubsystemWeakOwnerAndCancelTest::RunTest([[maybe_unused]] const 
     {
         TestNull(TEXT("无世界对象 GetPtr 返回 nullptr"), UTimeSlicedTaskSubsystem::GetPtr(GetTransientPackage()));
         const TStatId StatId = Subsystem.GetStatId();
-        TestTrue(TEXT("GetStatId 可安全调用"), StatId.IsValidStat() || !StatId.IsValidStat());
+#if STATS
+        TestTrue(TEXT("STATS 模式下 GetStatId 返回有效 StatId"), StatId.IsValidStat());
+#else
+        TestFalse(TEXT("非 STATS 模式下 GetStatId 返回轻量空 StatId"), StatId.IsValidStat());
+#endif
 
         TestFalse(TEXT("空回调 EnqueueBatch 返回非活跃句柄"), Subsystem.EnqueueBatch(nullptr, 3, nullptr, nullptr).IsActive());
         UGameInstance* DeadBatchOwner = NewObject<UGameInstance>(GetTransientPackage());

@@ -231,7 +231,7 @@ private:
     void DispatchUploadRequest(
         const FString& SlotName,
         float TimeoutSeconds,
-        TGameStatusResult<TArray<uint8>> ReadResult,
+        TGameResult<TArray<uint8>> ReadResult,
         FOnCloudUploadCompleted Callback,
         FCancellationToken EffectiveToken,
         TSharedPtr<FCancellationTokenSource> LinkedSource
@@ -279,7 +279,7 @@ private:
         uint64 DownloadSequence,
         uint64 ObservedSlotWatermark,
         bool bAutoApplyToSubsystem,
-        const TGameStatusResult<void>& WriteResult,
+        const TGameResult<void>& WriteResult,
         FString StagedFilePath,
         bool bSkippedStale,
         FGameCloudSaveDownloadRsp FinalRsp,

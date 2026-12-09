@@ -47,7 +47,7 @@ public:
         bool operator==(const FSpringVectorState&) const = default;
     };
 
-    static constexpr float MIN_SMOOTH_TIME = 0.0001f;
+    static constexpr float MinSmoothTime = 0.0001f;
 
     [[nodiscard]] static FSpringFloatState CriticalSpringDampFloat(
         FSpringFloatState CurrentState,
@@ -114,7 +114,7 @@ public:
 
 ### 1.1 临界阻尼弹簧
 
-参数约定：`SmoothTime` 为近似收敛平滑时长（秒，内部下限 `MIN_SMOOTH_TIME = 0.0001f`）；`DeltaSeconds <= 0` 时原样返回当前状态。
+参数约定：`SmoothTime` 为近似收敛平滑时长（秒，内部下限 `MinSmoothTime = 0.0001f`）；`DeltaSeconds <= 0` 时原样返回当前状态。
 
 | 函数 | 返回 | 说明 |
 | :--- | :--- | :--- |

@@ -207,7 +207,7 @@ void UGameplayMessageSubsystem::UnregisterListenerInternal(FGameplayTag Channel,
  * @param Payload 载荷内存裸指针
  * @return 广播派发成功返回 Success，参数校验失败返回带 Game::ModuleId::Message 的 Failure
  */
-TGameStatusResult<void> UGameplayMessageSubsystem::BroadcastMessageInternal(
+TGameResult<void> UGameplayMessageSubsystem::BroadcastMessageInternal(
     FGameplayTag Channel,
     const UScriptStruct* StructType,
     const void* Payload
@@ -217,7 +217,7 @@ TGameStatusResult<void> UGameplayMessageSubsystem::BroadcastMessageInternal(
         if constexpr (Game::Config::bEnableLog) {
             UE_LOG(LogGameMessage, Warning, TEXT("【消息子系统】广播消息失败：通道标签无效。"));
         }
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Message,
             Game::MessageErrorCodes::InvalidChannel,
             TEXT("消息通道标签无效")
@@ -227,14 +227,14 @@ TGameStatusResult<void> UGameplayMessageSubsystem::BroadcastMessageInternal(
         if constexpr (Game::Config::bEnableLog) {
             UE_LOG(LogGameMessage, Warning, TEXT("【消息子系统】广播消息失败：结构体类型为空。"));
         }
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Message,
             Game::MessageErrorCodes::InvalidStructType,
             TEXT("消息结构体类型为空")
         );
     }
     if (!Impl.IsValid()) {
-        return TGameStatusResult<void>::Success();
+        return TGameResult<void>::Success();
     }
 
     Game::Message::Private::FMessageListenerRegistry::FCallbackSnapshot CallbacksToInvoke;
@@ -256,7 +256,7 @@ TGameStatusResult<void> UGameplayMessageSubsystem::BroadcastMessageInternal(
             CallbackBox->Callback(Channel, StructType, Payload);
         }
     }
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /**
@@ -264,12 +264,12 @@ TGameStatusResult<void> UGameplayMessageSubsystem::BroadcastMessageInternal(
  * @param BroadcastTask 待在游戏线程执行的广播任务
  * @return 入队成功返回 Success，未初始化或关闭态返回 Failure
  */
-TGameStatusResult<void> UGameplayMessageSubsystem::EnqueuePendingBroadcast(TUniqueFunction<void()> BroadcastTask) {
+TGameResult<void> UGameplayMessageSubsystem::EnqueuePendingBroadcast(TUniqueFunction<void()> BroadcastTask) {
     if (!Impl.IsValid()) {
         if (IsInGameThread()) {
             return EnsureImpl().DispatchQueue.Enqueue(MoveTemp(BroadcastTask));
         }
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Message,
             Game::MessageErrorCodes::SubsystemShuttingDown,
             TEXT("子系统尚未初始化")

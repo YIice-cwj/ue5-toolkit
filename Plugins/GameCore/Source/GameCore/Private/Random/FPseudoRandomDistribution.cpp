@@ -25,6 +25,7 @@ void FPseudoRandomDistribution::SetNominalProbability(float InNominalProbability
         : 0.0f;
     PreciseIncrementConstant = CalculatePreciseConstantForProbability(static_cast<double>(NominalProbability));
     IncrementConstant = static_cast<float>(PreciseIncrementConstant);
+    CachedNominalProbability = NominalProbability;
 }
 
 /**
@@ -32,32 +33,26 @@ void FPseudoRandomDistribution::SetNominalProbability(float InNominalProbability
  * @return 下一次判定概率 [0.0f, 1.0f]
  */
 float FPseudoRandomDistribution::GetNextRollProbability() const noexcept {
-    if (NominalProbability <= 0.0f) {
+    if (!FMath::IsFinite(NominalProbability) || NominalProbability <= 0.0f) {
         return 0.0f;
     }
     if (NominalProbability >= 1.0f) {
         return 1.0f;
     }
-    const int32 ClampedStreak = FMath::Clamp(FailureStreak, 0, MAX_FAILURE_STREAK);
+    const int32 ClampedStreak = FMath::Clamp(FailureStreak, 0, MaxFailureStreak);
     const int64 NextAttempt = static_cast<int64>(ClampedStreak) + 1LL;
-    double EffectiveConstant = (PreciseIncrementConstant > 0.0)
-        ? PreciseIncrementConstant
-        : static_cast<double>(IncrementConstant);
-    if (EffectiveConstant <= 0.0 && NominalProbability > 0.0f) {
-        EffectiveConstant = CalculatePreciseConstantForProbability(static_cast<double>(NominalProbability));
-        PreciseIncrementConstant = EffectiveConstant;
-    }
+    const double EffectiveConstant = EnsureConstantUpToDate();
     const double RawChance = EffectiveConstant * static_cast<double>(NextAttempt);
     return static_cast<float>(FMath::Clamp(RawChance, 0.0, 1.0));
 }
 
 /**
- * @brief 使用给定随机流执行一次平滑掷骰判定
+ * @brief 使用给定随机流执行一次平滑掷骰判定（内部全双精度计算并采用 RollChanceDouble 判定）
  * @param Stream 隔离随机数流
  * @return 命中返回 true（内部重置连续失败计数），未命中返回 false（递增连续失败计数）
  */
 bool FPseudoRandomDistribution::Roll(FGameRandomStream& Stream) noexcept {
-    if (NominalProbability <= 0.0f) {
+    if (!FMath::IsFinite(NominalProbability) || NominalProbability <= 0.0f) {
         return false;
     }
     if (NominalProbability >= 1.0f) {
@@ -65,16 +60,34 @@ bool FPseudoRandomDistribution::Roll(FGameRandomStream& Stream) noexcept {
         return true;
     }
 
-    const float CurrentChance = GetNextRollProbability();
-    if (Stream.RollChance(CurrentChance)) {
+    const double EffectiveConstant = EnsureConstantUpToDate();
+    IncrementConstant = static_cast<float>(EffectiveConstant);
+    const int32 ClampedStreak = FMath::Clamp(FailureStreak, 0, MaxFailureStreak);
+    const double CurrentChance = FMath::Clamp(EffectiveConstant * static_cast<double>(static_cast<int64>(ClampedStreak) + 1LL), 0.0, 1.0);
+    if (Stream.RollChanceDouble(CurrentChance)) {
         FailureStreak = 0;
         return true;
     }
 
-    if (FailureStreak < MAX_FAILURE_STREAK) {
+    if (FailureStreak < MaxFailureStreak) {
         ++FailureStreak;
     }
     return false;
+}
+
+/**
+ * @brief 当外部序列化或编辑器修改 NominalProbability 时自动刷新内部双精度常数缓存
+ * @return 最新的有效双精度步长常数 C
+ */
+double FPseudoRandomDistribution::EnsureConstantUpToDate() const noexcept {
+    const float SafeNominal = FMath::IsFinite(NominalProbability)
+        ? FMath::Clamp(NominalProbability, 0.0f, 1.0f)
+        : 0.0f;
+    if (CachedNominalProbability != SafeNominal || (SafeNominal > 0.0f && PreciseIncrementConstant <= 0.0)) {
+        PreciseIncrementConstant = CalculatePreciseConstantForProbability(static_cast<double>(SafeNominal));
+        CachedNominalProbability = SafeNominal;
+    }
+    return PreciseIncrementConstant;
 }
 
 /**
@@ -132,7 +145,7 @@ double FPseudoRandomDistribution::EvaluateEffectiveProbability(double ConstantC)
     if (ConstantC >= 1.0) {
         return 1.0;
     }
-    if (ConstantC <= 1e-8) {
+    if (ConstantC <= 1e-6) {
         const double HalfPiOverC = (UE_DOUBLE_PI * 0.5) / ConstantC;
         const double HalfPiTimesC = (UE_DOUBLE_PI * 0.5) * ConstantC;
         const double ExpectedTrials =

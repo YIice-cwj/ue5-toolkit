@@ -10,6 +10,8 @@
 
 #include "Misc/AutomationTest.h"
 
+#include <limits>
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FStateChecksumBuilderDeterminismTest,
     "Game.Core.Determinism.StateChecksumBuilder.DeterminismAndAvalanche",
@@ -154,6 +156,37 @@ bool FStateChecksumBuilderDeterminismTest::RunTest([[maybe_unused]] const FStrin
     BuilderBlockB.AddBytes(MultiBlockPayload + 1, 17);
     TestEqual(TEXT("非对齐多块字节流哈希 100% 确定性一致"), BuilderBlockA.Finalize(), BuilderBlockB.Finalize());
 
+    FStateChecksumBuilder Utf8A;
+    Utf8A.AddString(TEXT("测试校验状态_UTF8"));
+    FStateChecksumBuilder Utf8B;
+    Utf8B.AddString(TEXT("测试校验状态_UTF8"));
+    FStateChecksumBuilder Utf8C;
+    Utf8C.AddString(TEXT("测试校验状态_UTF9"));
+    TestEqual(TEXT("非 ASCII 中文字符串 UTF-8 AddString 确定性一致"), Utf8A.Finalize(), Utf8B.Finalize());
+    TestNotEqual(TEXT("末尾字符差异触发 UTF-8 哈希雪崩区分"), Utf8A.Finalize(), Utf8C.Finalize());
+
+    FStateChecksumBuilder NameUpper;
+    NameUpper.AddName(FName(TEXT("TESTCHECKSUMKEY")));
+    FStateChecksumBuilder NameLower;
+    NameLower.AddName(FName(TEXT("testchecksumkey")));
+    TestEqual(TEXT("AddName 大小写归一化后输出完全一致校验码"), NameUpper.Finalize(), NameLower.Finalize());
+
+    FStateChecksumBuilder SentinelNan;
+    SentinelNan.AddFloatQuantized(std::numeric_limits<float>::quiet_NaN());
+    FStateChecksumBuilder SentinelPosInf;
+    SentinelPosInf.AddFloatQuantized(std::numeric_limits<float>::infinity());
+    FStateChecksumBuilder SentinelNegInf;
+    SentinelNegInf.AddFloatQuantized(-std::numeric_limits<float>::infinity());
+    FStateChecksumBuilder SentinelOverflow;
+    SentinelOverflow.AddFloatQuantized(1e38f, 1e-6f);
+    const TSet<uint64> DistinctSentinels = {
+        SentinelNan.Finalize(),
+        SentinelPosInf.Finalize(),
+        SentinelNegInf.Finalize(),
+        SentinelOverflow.Finalize()
+    };
+    TestEqual(TEXT("NaN / +Inf / -Inf / 溢出四类浮点哨兵值产出 4 个互异校验码"), DistinctSentinels.Num(), 4);
+
     return true;
 }
 
@@ -198,6 +231,7 @@ bool FDesyncDetectorDetectionTest::RunTest([[maybe_unused]] const FString& Param
         }
     ));
 
+    AddExpectedErrorPlain(TEXT("检测到帧状态校验分叉"), EAutomationExpectedErrorFlags::Contains, 1);
     TestFalse(TEXT("校验码不同步校验返回 false"), Detector.VerifyRemoteChecksum(10ULL, 0x112233445566ULL, Report));
     TestTrue(TEXT("报告标记已分叉"), Report.bDiverged);
     TestEqual(TEXT("分叉回调已触发"), DesyncCallbackCount, 1);
@@ -212,6 +246,16 @@ bool FDesyncDetectorDetectionTest::RunTest([[maybe_unused]] const FString& Param
 
     Detector.Reset();
     TestFalse(TEXT("Reset 后所有槽位失效"), Detector.GetLocalChecksum(10ULL + FDesyncDetector::HistoryCapacity, QueriedChecksum));
+
+    Detector.RecordLocalChecksum(9ULL, 0xAA09ULL);
+    Detector.RecordLocalChecksum(10ULL, 0xAA10ULL);
+    Detector.RecordLocalChecksum(11ULL, 0xAA11ULL);
+    Detector.RecordLocalChecksum(12ULL, 0xAA12ULL);
+    Detector.InvalidateAfterFrame(10ULL);
+    TestTrue(TEXT("InvalidateAfterFrame(10) 保留帧 9"), Detector.HasFrame(9ULL));
+    TestTrue(TEXT("InvalidateAfterFrame(10) 保留边界帧 10"), Detector.HasFrame(10ULL));
+    TestFalse(TEXT("InvalidateAfterFrame(10) 失效未来预测帧 11"), Detector.HasFrame(11ULL));
+    TestFalse(TEXT("InvalidateAfterFrame(10) 失效未来预测帧 12"), Detector.HasFrame(12ULL));
 
     return true;
 }

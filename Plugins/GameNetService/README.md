@@ -28,7 +28,7 @@ NetService.Connect(TEXT("wss://gateway.mygame.com/ws"));
 
 NetService.SetRemoteLogForwardingEnabled(true);
 
-const TGameStatusResult<uint32> SendResult = NetService.SendStructRequest<FShopBuyReq, FShopBuyRsp>(
+const TGameResult<uint32> SendResult = NetService.SendStructRequest<FShopBuyReq, FShopBuyRsp>(
     5001,
     5002,
     BuyReq,
@@ -63,7 +63,7 @@ const TGameStatusResult<uint32> SendResult = NetService.SendStructRequest<FShopB
 - 默认使用运行时熵种子生成双向随机抖动，避免同步重连雪崩；测试可注入确定性种子复现。
 - `FNetHeartbeatConfig` 默认：间隔 15 s、静默超时 45 s，Ping / Pong 使用预留 ID `1` / `2`。
 - 应用层连接握手超时 `SetConnectTimeoutSeconds` 默认 10 s（`<= 0` 关闭），防止 TCP/TLS 半开静默卡死在 `Connecting`，超时后主动断开并接入指数退避重连周期。
-- `FMovingAverageSampler<8>` 维护滑动平均 RTT，超时失步触发断线结算。
+- `TMovingAverageSampler<8>` 维护滑动平均 RTT，超时失步触发断线结算。
 
 ### 请求追踪与消息分发
 

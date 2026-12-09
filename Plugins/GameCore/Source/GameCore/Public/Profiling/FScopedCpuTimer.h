@@ -6,11 +6,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Config/GameCompileSwitches.h"
 #include "HAL/PlatformTime.h"
-
-#ifndef GAME_ENABLE_CPU_PROFILER
-    #define GAME_ENABLE_CPU_PROFILER (UE_BUILD_SHIPPING == 0)
-#endif
 
 /**
  * @brief 纯 RAII 高精度 CPU 作用域计时器
@@ -44,14 +41,17 @@ public:
 
     FScopedCpuTimer(const FScopedCpuTimer&) = delete;
     FScopedCpuTimer& operator=(const FScopedCpuTimer&) = delete;
+    FScopedCpuTimer(FScopedCpuTimer&&) = delete;
+    FScopedCpuTimer& operator=(FScopedCpuTimer&&) = delete;
 
     /**
-     * @brief 获取当前流逝秒数
+     * @brief 获取当前流逝秒数（带无符号时钟回退保护）
      * @return 流逝秒数
      */
     [[nodiscard]] double GetElapsedSeconds() const noexcept {
         const uint64 CurrentCycles = FPlatformTime::Cycles64();
-        return (CurrentCycles - StartCycles) * FPlatformTime::GetSecondsPerCycle64();
+        const uint64 DeltaCycles = (CurrentCycles >= StartCycles) ? (CurrentCycles - StartCycles) : 0ULL;
+        return static_cast<double>(DeltaCycles) * FPlatformTime::GetSecondsPerCycle64();
     }
 
     /**
@@ -98,7 +98,7 @@ private:
     FScopedCpuTimer TimerName(OnCompleteLambda)
 #else
 /**
- * @brief 作用域 CPU 耗时微秒采样宏（禁用时完全擦除，零开销）
+ * @brief 作用域 CPU 耗时微秒采样宏（禁用时展开为安全空语句，零开销且兼容无花括号条件分支）
  */
-#define GAME_SCOPED_CPU_TIMER(TimerName, OnCompleteLambda)
+#define GAME_SCOPED_CPU_TIMER(TimerName, OnCompleteLambda) ((void)0)
 #endif

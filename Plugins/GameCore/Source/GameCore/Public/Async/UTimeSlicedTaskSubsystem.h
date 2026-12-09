@@ -53,7 +53,7 @@ public:
      * @brief 设置单帧允许消耗的最大时间切片预算（毫秒，下限钳制 0.05ms）
      * @param BudgetMilliseconds 单帧毫秒预算
      */
-    void SetFrameBudgetMilliseconds(double BudgetMilliseconds) noexcept;
+    void SetFrameBudgetMilliseconds(double BudgetMilliseconds);
 
     /**
      * @brief 获取当前单帧最大时间切片预算（毫秒）
@@ -69,14 +69,14 @@ public:
      * @param StepWork 单步执行闭包（返回 true 继续保留下一轮，返回 false 宣告完成）
      * @return 任务控制句柄
      */
-    FTimeSlicedTaskHandle EnqueueTask(TWeakObjectPtr<UObject> Owner, FStepTaskCallback StepWork);
+    [[nodiscard]] FTimeSlicedTaskHandle EnqueueTask(TWeakObjectPtr<UObject> Owner, FStepTaskCallback StepWork);
 
     /**
      * @brief 注册无特定宿主绑定的全局世界级增量步进任务
      * @param StepWork 单步执行闭包（返回 true 继续保留，返回 false 完成）
      * @return 任务控制句柄
      */
-    FTimeSlicedTaskHandle EnqueueTask(FStepTaskCallback StepWork);
+    [[nodiscard]] FTimeSlicedTaskHandle EnqueueTask(FStepTaskCallback StepWork);
 
     /**
      * @brief 注册绑定宿主弱引用的定长批量迭代任务（按帧预算逐项推进，全部完成后触发收尾回调）
@@ -86,7 +86,7 @@ public:
      * @param OnComplete 全部项完成后的可选收尾回调
      * @return 任务控制句柄
      */
-    FTimeSlicedTaskHandle EnqueueBatch(
+    [[nodiscard]] FTimeSlicedTaskHandle EnqueueBatch(
         TWeakObjectPtr<UObject> Owner,
         int32 TotalCount,
         FBatchIterationCallback PerItemWork,
@@ -110,14 +110,14 @@ public:
      * @param WorldContextObject 世界上下文对象
      * @return 子系统引用
      */
-    static UTimeSlicedTaskSubsystem& Get(const UObject* WorldContextObject);
+    [[nodiscard]] static UTimeSlicedTaskSubsystem& Get(const UObject* WorldContextObject);
 
     /**
      * @brief 安全获取时间切片子系统指针（上下文无效返回 nullptr）
      * @param WorldContextObject 世界上下文对象
      * @return 子系统指针
      */
-    static UTimeSlicedTaskSubsystem* GetPtr(const UObject* WorldContextObject);
+    [[nodiscard]] static UTimeSlicedTaskSubsystem* GetPtr(const UObject* WorldContextObject);
 
     /**
      * @brief 获取底层帧预算时间切片调度内核可变引用

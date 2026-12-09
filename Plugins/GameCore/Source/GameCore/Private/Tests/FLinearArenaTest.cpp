@@ -235,6 +235,39 @@ bool FLinearArenaMultiChunkAndConcurrencyTest::RunTest([[maybe_unused]] const FS
     uint8* OversizedAlloc = static_cast<uint8*>(Arena.Allocate(3000, 8));
     TestNotNull(TEXT("超出次块容量时回收旧后继块并扩容"), OversizedAlloc);
 
+    Arena.Reset();
+    Arena.Shrink();
+    const size_t ShrunkCapacity = Arena.GetTotalCapacityBytes();
+    TestEqual(TEXT("Shrink 后释放峰值扩展块并回归首块容量"), ShrunkCapacity, static_cast<size_t>(1024));
+
+    FLinearArena MoveTarget = MoveTemp(Arena);
+    TestTrue(TEXT("移动后目标 Arena 接管块容量 >= 1024"), MoveTarget.GetTotalCapacityBytes() >= 1024);
+    TestEqual(TEXT("被移动源 Arena 已清空活跃块容量"), Arena.GetTotalCapacityBytes(), static_cast<size_t>(0));
+    uint8* ReusedMovedFrom = static_cast<uint8*>(Arena.Allocate(64, 8));
+    TestNotNull(TEXT("被移动源 Arena 保留合理 ChunkSize 仍可重新按需分配"), ReusedMovedFrom);
+
+    TestNull(TEXT("超大对齐参数 (> 2^30) 安全拒绝并返回 nullptr"), MoveTarget.Allocate(16, static_cast<size_t>(1) << 31));
+
+    {
+        FLinearArena SubsumptionArena(1024);
+        int32 MarkerDestroyCount = 0;
+        {
+            FLinearArena::FScopeMarker OuterMarker = SubsumptionArena.CreateScopeMarker();
+            SubsumptionArena.New<FDestructorProbe>(&MarkerDestroyCount, 1);
+            {
+                FLinearArena::FScopeMarker InnerMarker = SubsumptionArena.CreateScopeMarker();
+                SubsumptionArena.New<FDestructorProbe>(&MarkerDestroyCount, 2);
+                TestEqual(TEXT("两层标记建立后活跃计数为 2"), SubsumptionArena.GetActiveScopeCount(), 2);
+                OuterMarker = MoveTemp(InnerMarker);
+                TestEqual(TEXT("外层标记被内层覆盖移动时立即回退整段外层域，两层对象已全部析构"), MarkerDestroyCount, 2);
+                TestEqual(TEXT("外层回退吞并内层后活跃标记计数回归 0"), SubsumptionArena.GetActiveScopeCount(), 0);
+            }
+            TestEqual(TEXT("内层已被吞并失效，离开内层块不重复析构"), MarkerDestroyCount, 2);
+        }
+        TestEqual(TEXT("外层已被置空，离开外层块不重复析构"), MarkerDestroyCount, 2);
+        TestEqual(TEXT("作用域结束后活跃标记计数回归 0"), SubsumptionArena.GetActiveScopeCount(), 0);
+    }
+
     constexpr int32 WorkerCount = 8;
     std::atomic<int32> ConcurrentSuccessCount{0};
 

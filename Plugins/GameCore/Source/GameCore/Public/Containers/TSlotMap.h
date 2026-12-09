@@ -8,6 +8,7 @@
 #include "CoreMinimal.h"
 
 #include <atomic>
+#include <type_traits>
 
 #include "Types/TGameHandle.h"
 
@@ -25,9 +26,9 @@ public:
 
 private:
     struct FSlotEntry {
-        uint32 DenseIndex = HandleType::INVALID_INDEX;
+        uint32 DenseIndex = HandleType::InvalidIndex;
         uint32 Generation = 1u;
-        uint32 NextFreeSlot = HandleType::INVALID_INDEX;
+        uint32 NextFreeSlot = HandleType::InvalidIndex;
         bool bOccupied = false;
     };
 
@@ -43,7 +44,7 @@ public:
         , DenseValues(Other.DenseValues)
         , DenseToSlot(Other.DenseToSlot)
         , FreeHead(Other.FreeHead)
-        , IteratingDepth(0) {
+    {
     }
 
     /**
@@ -55,8 +56,8 @@ public:
         , DenseValues(MoveTemp(Other.DenseValues))
         , DenseToSlot(MoveTemp(Other.DenseToSlot))
         , FreeHead(Other.FreeHead)
-        , IteratingDepth(0) {
-        Other.FreeHead = HandleType::INVALID_INDEX;
+    {
+        Other.FreeHead = HandleType::InvalidIndex;
     }
 
     /**
@@ -66,7 +67,7 @@ public:
      */
     TSlotMap& operator=(const TSlotMap& Other) {
         if (this != &Other) {
-            checkf(IteratingDepth.load(std::memory_order_relaxed) == 0, TEXT("TSlotMap copy assignment prohibited during ForEach iteration"));
+            AssertNotIterating(TEXT("禁止在 ForEach 遍历期间拷贝赋值 TSlotMap"));
             Slots = Other.Slots;
             DenseValues = Other.DenseValues;
             DenseToSlot = Other.DenseToSlot;
@@ -82,12 +83,12 @@ public:
      */
     TSlotMap& operator=(TSlotMap&& Other) noexcept {
         if (this != &Other) {
-            checkf(IteratingDepth.load(std::memory_order_relaxed) == 0, TEXT("TSlotMap move assignment prohibited during ForEach iteration"));
+            AssertNotIterating(TEXT("禁止在 ForEach 遍历期间移动赋值 TSlotMap"));
             Slots = MoveTemp(Other.Slots);
             DenseValues = MoveTemp(Other.DenseValues);
             DenseToSlot = MoveTemp(Other.DenseToSlot);
             FreeHead = Other.FreeHead;
-            Other.FreeHead = HandleType::INVALID_INDEX;
+            Other.FreeHead = HandleType::InvalidIndex;
         }
         return *this;
     }
@@ -151,7 +152,7 @@ public:
      */
     [[nodiscard]] ValueType& operator[](HandleType Handle) {
         ValueType* Found = Find(Handle);
-        checkf(Found != nullptr, TEXT("TSlotMap::operator[] Attempted to access with invalid or expired handle"));
+        checkf(Found != nullptr, TEXT("【Containers】TSlotMap::operator[] 尝试使用无效或已过期句柄访问元素"));
         return *Found;
     }
 
@@ -162,7 +163,7 @@ public:
      */
     [[nodiscard]] const ValueType& operator[](HandleType Handle) const {
         const ValueType* Found = Find(Handle);
-        checkf(Found != nullptr, TEXT("TSlotMap::operator[] const Attempted to access with invalid or expired handle"));
+        checkf(Found != nullptr, TEXT("【Containers】TSlotMap::operator[] const 尝试使用无效或已过期句柄访问元素"));
         return *Found;
     }
 
@@ -265,11 +266,49 @@ public:
     void ForEach(TFunc&& Func) const;
 
 private:
+    /**
+     * @brief 校验当前并未处于 ForEach 遍历重入上下文中（Shipping 构建零开销）
+     * @param ContextReason 中文错误描述
+     */
+    void AssertNotIterating([[maybe_unused]] const TCHAR* ContextReason) const noexcept {
+#if DO_CHECK
+        checkf(IteratingDepth.load(std::memory_order_relaxed) == 0, TEXT("【Containers】%s"), ContextReason);
+#endif
+    }
+
+    /**
+     * @brief ForEach 迭代重入保护 RAII 守卫（仅在启用断言检查时计数）
+     */
+    struct FScopedIterationGuard {
+#if DO_CHECK
+        explicit FScopedIterationGuard(std::atomic<int32>& InDepth) noexcept
+            : Depth(InDepth) {
+            Depth.fetch_add(1, std::memory_order_relaxed);
+        }
+
+        ~FScopedIterationGuard() noexcept {
+            Depth.fetch_sub(1, std::memory_order_relaxed);
+        }
+
+        FScopedIterationGuard(const FScopedIterationGuard&) = delete;
+        FScopedIterationGuard& operator=(const FScopedIterationGuard&) = delete;
+
+        std::atomic<int32>& Depth;
+#else
+        explicit FScopedIterationGuard(std::atomic<int32>&) noexcept {}
+#endif
+    };
+
+private:
     TArray<FSlotEntry> Slots;
     TArray<ValueType> DenseValues;
     TArray<uint32> DenseToSlot;
-    uint32 FreeHead = HandleType::INVALID_INDEX;
+    uint32 FreeHead = HandleType::InvalidIndex;
+#if DO_CHECK
     mutable std::atomic<int32> IteratingDepth{0};
+#else
+    mutable std::atomic<int32> UnusedIteratingSentinel{0};
+#endif
 };
 
 template <typename TValue, typename TTag>
@@ -290,9 +329,9 @@ typename TSlotMap<TValue, TTag>::HandleType TSlotMap<TValue, TTag>::Insert(Value
 template <typename TValue, typename TTag>
 template <typename... TArgs>
 typename TSlotMap<TValue, TTag>::HandleType TSlotMap<TValue, TTag>::Emplace(TArgs&&... Args) {
-    checkf(IteratingDepth.load(std::memory_order_relaxed) == 0, TEXT("TSlotMap structural modification is prohibited during ForEach iteration"));
-    uint32 SlotIdx = HandleType::INVALID_INDEX;
-    if (FreeHead != HandleType::INVALID_INDEX) {
+    AssertNotIterating(TEXT("禁止在 ForEach 遍历期间对 TSlotMap 执行结构性插入"));
+    uint32 SlotIdx = HandleType::InvalidIndex;
+    if (FreeHead != HandleType::InvalidIndex) {
         SlotIdx = FreeHead;
         FreeHead = Slots[SlotIdx].NextFreeSlot;
     } else {
@@ -304,7 +343,7 @@ typename TSlotMap<TValue, TTag>::HandleType TSlotMap<TValue, TTag>::Emplace(TArg
 
     FSlotEntry& Slot = Slots[SlotIdx];
     Slot.DenseIndex = DenseIdx;
-    Slot.NextFreeSlot = HandleType::INVALID_INDEX;
+    Slot.NextFreeSlot = HandleType::InvalidIndex;
     Slot.bOccupied = true;
 
     return HandleType(SlotIdx, Slot.Generation);
@@ -312,7 +351,7 @@ typename TSlotMap<TValue, TTag>::HandleType TSlotMap<TValue, TTag>::Emplace(TArg
 
 template <typename TValue, typename TTag>
 bool TSlotMap<TValue, TTag>::Remove(HandleType Handle) {
-    checkf(IteratingDepth.load(std::memory_order_relaxed) == 0, TEXT("TSlotMap structural modification is prohibited during ForEach iteration"));
+    AssertNotIterating(TEXT("禁止在 ForEach 遍历期间对 TSlotMap 执行结构性移除"));
     if (!IsValidHandle(Handle)) {
         return false;
     }
@@ -332,7 +371,7 @@ bool TSlotMap<TValue, TTag>::Remove(HandleType Handle) {
     DenseValues.Pop(EAllowShrinking::No);
     DenseToSlot.Pop(EAllowShrinking::No);
 
-    TargetSlot.DenseIndex = HandleType::INVALID_INDEX;
+    TargetSlot.DenseIndex = HandleType::InvalidIndex;
     TargetSlot.bOccupied = false;
     if (TargetSlot.Generation < MAX_uint32) {
         ++TargetSlot.Generation;
@@ -340,7 +379,7 @@ bool TSlotMap<TValue, TTag>::Remove(HandleType Handle) {
         FreeHead = TargetSlotIdx;
     } else {
         TargetSlot.Generation = 0u;
-        TargetSlot.NextFreeSlot = HandleType::INVALID_INDEX;
+        TargetSlot.NextFreeSlot = HandleType::InvalidIndex;
     }
     return true;
 }
@@ -376,16 +415,16 @@ const typename TSlotMap<TValue, TTag>::ValueType* TSlotMap<TValue, TTag>::Find(H
 
 template <typename TValue, typename TTag>
 void TSlotMap<TValue, TTag>::Reset() {
-    checkf(IteratingDepth.load(std::memory_order_relaxed) == 0, TEXT("TSlotMap structural modification is prohibited during ForEach iteration"));
+    AssertNotIterating(TEXT("禁止在 ForEach 遍历期间重置 TSlotMap"));
     DenseValues.Reset();
     DenseToSlot.Reset();
-    FreeHead = HandleType::INVALID_INDEX;
+    FreeHead = HandleType::InvalidIndex;
 
     for (int32 Index = Slots.Num() - 1; Index >= 0; --Index) {
         FSlotEntry& Slot = Slots[Index];
         if (Slot.bOccupied) {
             Slot.bOccupied = false;
-            Slot.DenseIndex = HandleType::INVALID_INDEX;
+            Slot.DenseIndex = HandleType::InvalidIndex;
             if (Slot.Generation < MAX_uint32) {
                 ++Slot.Generation;
             } else {
@@ -396,7 +435,7 @@ void TSlotMap<TValue, TTag>::Reset() {
             Slot.NextFreeSlot = FreeHead;
             FreeHead = static_cast<uint32>(Index);
         } else {
-            Slot.NextFreeSlot = HandleType::INVALID_INDEX;
+            Slot.NextFreeSlot = HandleType::InvalidIndex;
         }
     }
 }
@@ -413,12 +452,16 @@ typename TSlotMap<TValue, TTag>::HandleType TSlotMap<TValue, TTag>::GetHandleFor
 template <typename TValue, typename TTag>
 template <typename TFunc>
 void TSlotMap<TValue, TTag>::ForEach(TFunc&& Func) {
-    IteratingDepth.fetch_add(1, std::memory_order_relaxed);
+#if DO_CHECK
+    const FScopedIterationGuard Guard(IteratingDepth);
+#else
+    const FScopedIterationGuard Guard(UnusedIteratingSentinel);
+#endif
     const int32 Count = DenseValues.Num();
     for (int32 Index = 0; Index < Count; ++Index) {
         const uint32 SlotIdx = DenseToSlot[Index];
         const HandleType Handle(SlotIdx, Slots[SlotIdx].Generation);
-        if constexpr (std::is_invocable_r_v<bool, TFunc, HandleType, ValueType&>) {
+        if constexpr (std::is_same_v<std::invoke_result_t<TFunc, HandleType, ValueType&>, bool>) {
             if (!Func(Handle, DenseValues[Index])) {
                 break;
             }
@@ -426,18 +469,21 @@ void TSlotMap<TValue, TTag>::ForEach(TFunc&& Func) {
             Func(Handle, DenseValues[Index]);
         }
     }
-    IteratingDepth.fetch_sub(1, std::memory_order_relaxed);
 }
 
 template <typename TValue, typename TTag>
 template <typename TFunc>
 void TSlotMap<TValue, TTag>::ForEach(TFunc&& Func) const {
-    IteratingDepth.fetch_add(1, std::memory_order_relaxed);
+#if DO_CHECK
+    const FScopedIterationGuard Guard(IteratingDepth);
+#else
+    const FScopedIterationGuard Guard(UnusedIteratingSentinel);
+#endif
     const int32 Count = DenseValues.Num();
     for (int32 Index = 0; Index < Count; ++Index) {
         const uint32 SlotIdx = DenseToSlot[Index];
         const HandleType Handle(SlotIdx, Slots[SlotIdx].Generation);
-        if constexpr (std::is_invocable_r_v<bool, TFunc, HandleType, const ValueType&>) {
+        if constexpr (std::is_same_v<std::invoke_result_t<TFunc, HandleType, const ValueType&>, bool>) {
             if (!Func(Handle, DenseValues[Index])) {
                 break;
             }
@@ -445,5 +491,4 @@ void TSlotMap<TValue, TTag>::ForEach(TFunc&& Func) const {
             Func(Handle, DenseValues[Index]);
         }
     }
-    IteratingDepth.fetch_sub(1, std::memory_order_relaxed);
 }

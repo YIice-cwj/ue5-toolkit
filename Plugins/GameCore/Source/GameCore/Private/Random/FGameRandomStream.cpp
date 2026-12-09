@@ -9,7 +9,7 @@
  * @brief 默认构造函数（使用固定默认种子初始化）
  */
 FGameRandomStream::FGameRandomStream() noexcept {
-    Initialize(DEFAULT_SEED);
+    Initialize(DefaultSeed);
 }
 
 /**
@@ -41,6 +41,16 @@ uint32 FGameRandomStream::NextUInt32() noexcept {
     const uint32 XorShifted = static_cast<uint32>(((OldState >> 18u) ^ OldState) >> 27u);
     const uint32 Rot = static_cast<uint32>(OldState >> 59u);
     return (XorShifted >> Rot) | (XorShifted << ((0u - Rot) & 31u));
+}
+
+/**
+ * @brief 连续两次推进 PCG32 状态并组合生成 64 位均匀分布无符号随机整数
+ * @return 64 位无符号随机整数
+ */
+uint64 FGameRandomStream::NextUInt64() noexcept {
+    const uint64 HighBits = static_cast<uint64>(NextUInt32()) << 32u;
+    const uint64 LowBits = static_cast<uint64>(NextUInt32());
+    return HighBits | LowBits;
 }
 
 /**
@@ -92,16 +102,29 @@ float FGameRandomStream::FRand() noexcept {
 }
 
 /**
- * @brief 生成 [Min, Max] 区间内的均匀随机浮点数
+ * @brief 生成 [0.0, 1.0) 半开区间内的 53 位高精度双精度均匀随机浮点数
+ * @return [0.0, 1.0) 双精度随机浮点数
+ */
+double FGameRandomStream::DRand() noexcept {
+    return static_cast<double>(NextUInt64() >> 11u) * (1.0 / 9007199254740992.0);
+}
+
+/**
+ * @brief 生成 [Min, Max] 区间内的均匀随机浮点数（双精度计算跨度以防溢出）
  * @param Min 区间下界
  * @param Max 区间上界
  * @return 随机浮点数
  */
 float FGameRandomStream::FRandRange(float Min, float Max) noexcept {
+    if (!FMath::IsFinite(Min) || !FMath::IsFinite(Max)) {
+        return 0.0f;
+    }
     if (Min > Max) {
         Swap(Min, Max);
     }
-    return Min + (Max - Min) * FRand();
+    const double MinVal = static_cast<double>(Min);
+    const double Span = static_cast<double>(Max) - MinVal;
+    return static_cast<float>(MinVal + Span * static_cast<double>(FRand()));
 }
 
 /**
@@ -117,6 +140,21 @@ bool FGameRandomStream::RollChance(float Probability) noexcept {
         return true;
     }
     return FRand() < Probability;
+}
+
+/**
+ * @brief 按给定双精度概率执行一次高精度伯努利判定
+ * @param Probability 双精度成功概率
+ * @return 命中返回 true
+ */
+bool FGameRandomStream::RollChanceDouble(double Probability) noexcept {
+    if (!(Probability > 0.0)) {
+        return false;
+    }
+    if (Probability >= 1.0) {
+        return true;
+    }
+    return DRand() < Probability;
 }
 
 /**
@@ -140,9 +178,15 @@ FVector FGameRandomStream::RandomUnitVector() noexcept {
  * @return 圆锥内单位长度随机方向向量
  */
 FVector FGameRandomStream::RandomVectorInConeRad(const FVector& ConeDir, float ConeHalfAngleRad) noexcept {
+    if (ConeDir.ContainsNaN()) {
+        return FVector::ZeroVector;
+    }
     const FVector AxisZ = ConeDir.GetSafeNormal();
     if (AxisZ.IsZero()) {
         return FVector::ZeroVector;
+    }
+    if (!FMath::IsFinite(ConeHalfAngleRad)) {
+        return AxisZ;
     }
 
     const float ClampedAngle = FMath::Clamp(ConeHalfAngleRad, 0.0f, UE_PI);
@@ -178,7 +222,7 @@ void FGameRandomStream::SerializeState(FArchive& Ar) {
  * @brief 执行单步 PCG32 线性同余状态推进
  */
 void FGameRandomStream::AdvanceState() noexcept {
-    CurrentState = CurrentState * PCG_MULTIPLIER + PCG_INCREMENT;
+    CurrentState = CurrentState * PcgMultiplier + PcgIncrement;
 }
 
 /**

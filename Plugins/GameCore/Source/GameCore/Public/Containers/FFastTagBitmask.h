@@ -7,7 +7,7 @@
 
 #include "CoreMinimal.h"
 #include "Math/UnrealMathUtility.h"
-#include "Types/FGameTypeFingerprint.h"
+#include "Types/GameHashUtils.h"
 
 /**
  * @brief 64 位无锁极速状态位掩码

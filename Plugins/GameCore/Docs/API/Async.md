@@ -1,7 +1,7 @@
 # GameCore 异步调度与协程 API
 
 > **一句话**：后台任务派发、帧预算时间切片、分级节流心跳、协同取消与 C++20 无栈协程挂起原语的公共 API。
-> **头文件**：按子域包含 `Async/*.h`，各节标注具体文件 · **线程**：调度内核与子系统 Tick 仅限 GameThread；协程可在 GameThread 与工作线程间切换，恢复线程由挂起原语决定；后台工作体严禁触碰 `UObject` / GC / 引擎单例 · **失败语义**：取消经 `FCancellationToken` 或 `TGameCoroTask::Cancel()` 协作式生效；协程结果 `TGameStatusResult<T>` 取消返回 `Cancelled (6)`、未完成返回 `InvalidState (7)`
+> **头文件**：按子域包含 `Async/*.h`，各节标注具体文件 · **线程**：调度内核与子系统 Tick 仅限 GameThread；协程可在 GameThread 与工作线程间切换，恢复线程由挂起原语决定；后台工作体严禁触碰 `UObject` / GC / 引擎单例 · **失败语义**：取消经 `FCancellationToken` 或 `TGameCoroTask::Cancel()` 协作式生效；协程结果 `TGameResult<T>` 取消返回 `Cancelled (6)`、未完成返回 `InvalidState (7)`
 
 ## 30 秒速览
 
@@ -84,7 +84,7 @@ FCancellationToken CombinedToken = LinkedSource->GetToken();
 
 ### `FGameThreadTaskRunner` / `FGameAsyncTaskHandle`
 
-头文件：`#include "Async/FGameThreadTaskRunner.h"`
+头文件：`#include "Async/FGameThreadTaskRunner.h"`、`#include "Async/FGameAsyncTaskHandle.h"`
 
 ```cpp
 class GAMECORE_API FGameThreadTaskRunner {
@@ -161,8 +161,8 @@ public:
     using FBatchCompleteCallback = TFunction<void()>;
     using FClockSource = TFunction<double()>;
 
-    static constexpr double DEFAULT_FRAME_BUDGET_MS = 1.5;
-    static constexpr double MIN_FRAME_BUDGET_MS = 0.05;
+    static constexpr double DefaultFrameBudgetMs = 1.5;
+    static constexpr double MinFrameBudgetMs = 0.05;
 
     void Step(double CustomBudgetSeconds = -1.0);
     void SetFrameBudgetMilliseconds(double BudgetMilliseconds) noexcept;
@@ -329,9 +329,9 @@ public:
     [[nodiscard]] bool IsCancelled() const noexcept;
     [[nodiscard]] bool IsDone() const noexcept;
     bool Cancel() noexcept;
-    void BindContext(UObject* InOwner, FCancellationToken InToken = FCancellationToken::None()) noexcept;
-    [[nodiscard]] TGameStatusResult<T> GetResult() const;
-    void WhenCompleted(TFunction<void(TGameStatusResult<T>)> InCallback) const;
+    [[nodiscard]] TGameResult<T> GetResult() const;
+    [[nodiscard]] TGameResult<T> TakeResult();
+    void WhenCompleted(TFunction<void(TGameResult<T>)> InCallback) const;
 };
 ```
 

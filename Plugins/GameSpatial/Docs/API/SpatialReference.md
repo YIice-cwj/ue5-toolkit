@@ -3,7 +3,7 @@
 > **一句话**：2D / 3D 均匀空间哈希网格、世界级 Actor 分层索引与视锥重要度 Tick 节流驱动器的公共 API。
 > **头文件**：`GameSpatial.h`（聚合）或 `Grid/TSpatialHashGrid2D.h` / `Grid/TSpatialHashGrid3D.h` / `Subsystem/UGameSpatialSubsystem.h` / `Throttle/FSpatialThrottleDriver.h`
 > **线程**：全部类型非线程安全，所有调用必须在 GameThread
-> **失败语义**：网格增删改返回 `TGameStatusResult<void>` + `Game::SpatialErrorCodes`；查询返回 `bool` 或输出数组
+> **失败语义**：网格增删改返回 `TGameResult<void>` + `Game::SpatialErrorCodes`；查询返回 `bool` 或输出数组
 
 ## 30 秒速览
 
@@ -48,7 +48,7 @@ GAMESPATIAL_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_Spatial_Layer_Default);
 
 - **标签**：`TAG_Spatial_Layer_Default` 对应 `Spatial.Layer.Default`；向子系统传入空 `FGameplayTag()` 时自动归入 / 查询该默认图层。
 - **线程**：常量与标签为只读，跨线程读取安全；具体网格 / 子系统的可变操作仍限 GameThread。
-- **失败语义**：错误码通过 `TGameStatusResult<void>` 返回，不抛异常。
+- **失败语义**：错误码通过 `TGameResult<void>` 返回，不抛异常。
 
 ## 2D / 3D 均匀空间哈希网格
 
@@ -63,9 +63,9 @@ public:
     explicit TSpatialHashGrid2D(float InCellSize = DEFAULT_CELL_SIZE) noexcept;
 
     void Reserve(int32 ExpectedElementCount);
-    TGameStatusResult<void> Insert(const TElement& Element, const FVector2D& Location);
-    TGameStatusResult<void> Update(const TElement& Element, const FVector2D& NewLocation);
-    TGameStatusResult<void> Remove(const TElement& Element);
+    TGameResult<void> Insert(const TElement& Element, const FVector2D& Location);
+    TGameResult<void> Update(const TElement& Element, const FVector2D& NewLocation);
+    TGameResult<void> Remove(const TElement& Element);
     void Clear();
 
     [[nodiscard]] bool Contains(const TElement& Element) const noexcept;
@@ -95,7 +95,7 @@ public:
 
 - **线程**：网格不做内部加锁，增删改查不得并发调用。
 - **生命周期**：值语义，支持拷贝与移动；析构释放内部桶和索引，不持有外部资源。
-- **失败语义**：增删改通过 `TGameStatusResult<void>` 返回错误码；查询不返回错误码。
+- **失败语义**：增删改通过 `TGameResult<void>` 返回错误码；查询不返回错误码。
 
 ### 范围查询
 

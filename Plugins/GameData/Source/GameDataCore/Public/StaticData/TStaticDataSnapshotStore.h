@@ -99,7 +99,7 @@ public:
      * @brief 通过 CAS 抢占重载门闩，保证同一时刻仅一个写者进入提交流程
      * @return 抢占成功返回 Success，已有重载进行中返回 ReloadInProgress 失败
      */
-    [[nodiscard]] TGameStatusResult<void> TryBeginReload();
+    [[nodiscard]] TGameResult<void> TryBeginReload();
 
     /**
      * @brief 创建绑定当前重载门闩的线程安全 RAII 释放票据（供异步预热链路捕获）
@@ -151,20 +151,20 @@ void TStaticDataSnapshotStore<TSnapshot>::Publish(TSharedPtr<const TSnapshot> Ne
 }
 
 template <CStaticDataSnapshot TSnapshot>
-TGameStatusResult<void> TStaticDataSnapshotStore<TSnapshot>::TryBeginReload() {
+TGameResult<void> TStaticDataSnapshotStore<TSnapshot>::TryBeginReload() {
     uint64 Expected = 0;
     uint64 Token = NextReloadToken.fetch_add(1, std::memory_order_relaxed) + 1;
     if (Token == 0) {
         Token = NextReloadToken.fetch_add(1, std::memory_order_relaxed) + 1;
     }
     if (!ReloadLatch->compare_exchange_strong(Expected, Token, std::memory_order_acq_rel, std::memory_order_acquire)) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Data,
             Game::DataErrorCodes::ReloadInProgress,
             TEXT("已有重载进行中")
         );
     }
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 template <CStaticDataSnapshot TSnapshot>

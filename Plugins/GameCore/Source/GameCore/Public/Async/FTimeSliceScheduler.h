@@ -23,12 +23,11 @@ private:
         uint64 TaskId = 0ULL;
         FOwnerValidator OwnerValidator;
         FStepTaskCallback StepWork;
-        bool bUseOwnerGuard = false;
     };
 
 public:
-    static constexpr double DEFAULT_FRAME_BUDGET_MS = 1.5;
-    static constexpr double MIN_FRAME_BUDGET_MS = 0.05;
+    static constexpr double DefaultFrameBudgetMs = 1.5;
+    static constexpr double MinFrameBudgetMs = 0.05;
 
 public:
     FTimeSliceScheduler() = default;
@@ -49,7 +48,7 @@ public:
      * @brief 设置单次步进允许消耗的最大时间切片预算（毫秒）
      * @param BudgetMilliseconds 单帧毫秒预算
      */
-    void SetFrameBudgetMilliseconds(double BudgetMilliseconds) noexcept;
+    void SetFrameBudgetMilliseconds(double BudgetMilliseconds);
 
     /**
      * @brief 获取当前单帧最大时间切片预算（毫秒）
@@ -164,7 +163,7 @@ private:
 private:
     TArray<FTimedTaskEntry> TaskQueue;
     FClockSource CustomClock;
-    double FrameBudgetSeconds = DEFAULT_FRAME_BUDGET_MS * 0.001;
+    double FrameBudgetSeconds = DefaultFrameBudgetMs * 0.001;
     uint64 NextTaskId = 0ULL;
     uint64 ExecutingTaskId = 0ULL;
     int32 QueueHeadIndex = 0;

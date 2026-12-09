@@ -5,38 +5,47 @@
 
 #include "Config/FConfigRegistry.h"
 
-#include <type_traits>
-
 #include "Config/FConfigPolicy.h"
-#include "Config/GameCompileSwitches.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
-#include "Listener/FNotificationDispatcher.h"
-#include "Misc/StringBuilder.h"
+#include "Listener/TCowListenerList.h"
+#include "Logging/GameCoreLog.h"
 #include "UObject/ObjectKey.h"
 
-DEFINE_LOG_CATEGORY_STATIC(LogGameConfig, Log, All);
-
 /**
- * @brief 单键订阅状态：持类型擦除回调条目，锁内拷贝快照并入队、锁外统一派发
- *
- * 实现思路：写路径（订阅/退订）在写锁内完成数组增删；通知路径在读锁内拷贝条目快照并追加全局 FIFO，
- * drainer 释放注册表与监听锁后逐个回调，严禁持锁调用任何用户回调。
+ * @brief 单键订阅状态：复用 TCowListenerList 管理条目的原子活跃守卫与锁外析构，通知统一在锁内入队实例派发器
  */
 class FConfigRegistry::FWatcherState : public FObserverStateBase {
 public:
     using FCallback = TFunction<void(const FConfigVariant&)>;
 
-private:
     /**
-     * @brief 订阅条目结构（唯一 ID + 类型擦除回调，退订按 ID 匹配）
+     * @brief 订阅条目结构（唯一 ID + 原子活跃守卫 + 类型擦除回调）
      */
     struct FWatcherEntry {
         uint64 SubscriptionId = 0;
+        std::atomic<bool> bActive{true};
         FCallback Callback;
+
+        /**
+         * @brief 构造订阅条目
+         * @param InCallback 类型擦除回调
+         */
+        explicit FWatcherEntry(FCallback InCallback)
+            : Callback(MoveTemp(InCallback)) {
+        }
+
+        /**
+         * @brief 移动构造函数
+         * @param Other 源订阅条目
+         */
+        FWatcherEntry(FWatcherEntry&& Other) noexcept
+            : SubscriptionId(Other.SubscriptionId)
+            , bActive(Other.bActive.load(std::memory_order_relaxed))
+            , Callback(MoveTemp(Other.Callback)) {
+        }
     };
 
-public:
     FWatcherState() = default;
 
     /**
@@ -44,88 +53,102 @@ public:
      * @param InListener 类型擦除回调
      * @return 订阅 ID
      */
-    uint64 AddListener(FCallback InListener);
+    uint64 AddListener(FCallback InListener) {
+        return Entries.Add(FWatcherEntry(MoveTemp(InListener)));
+    }
 
     /**
-     * @brief 在监听锁内抓取 COW 快照并移动变体追加至全局 FIFO
+     * @brief 抓取 COW 快照并移动变体追加至实例 FIFO 调度器（由调用方释放锁后统一排空）
      * @param InValue 本次提交的值变体右值
-     * @return 当前线程当选为 drainer 返回 true
+     * @param InDispatcher 所属配置注册表的 FIFO 派发器
+     * @return 当前线程当选为 Drainer 返回 true
      */
-    [[nodiscard]] bool Enqueue(FConfigVariant&& InValue) const;
+    [[nodiscard]] bool Enqueue(FConfigVariant&& InValue, FNotificationDispatcher& InDispatcher) const {
+        const typename TCowListenerList<FWatcherEntry>::FSnapshotPtr Snapshot = Entries.GetSnapshot();
+        if (!Snapshot.IsValid() || Snapshot->IsEmpty()) {
+            return false;
+        }
+        return InDispatcher.Enqueue(
+            [Snapshot, BroadcastValue = MoveTemp(InValue)]() {
+                for (const TSharedRef<FWatcherEntry, ESPMode::ThreadSafe>& Entry : *Snapshot) {
+                    if (Entry->bActive.load(std::memory_order_acquire)) {
+                        Entry->Callback(BroadcastValue);
+                    }
+                }
+            }
+        );
+    }
 
     /**
      * @brief 按订阅 ID 移除监听
      * @param SubscriptionId 订阅 ID
      */
-    void RemoveListener(uint64 SubscriptionId) override;
+    void RemoveListener(uint64 SubscriptionId) override {
+        Entries.Remove(SubscriptionId);
+    }
+
+    /**
+     * @brief 检查是否已无活跃监听者
+     * @return 为空返回 true
+     */
+    [[nodiscard]] bool IsEmpty() const {
+        return Entries.Num() == 0;
+    }
+
+    /**
+     * @brief 清空全部订阅条目
+     */
+    void ResetAll() {
+        Entries.Reset();
+    }
 
 private:
-    mutable FRWLock WatcherLock;
-    TSharedPtr<const TArray<FWatcherEntry>> Entries;
-    uint64 NextId = 0;
+    TCowListenerList<FWatcherEntry> Entries;
 };
 
+namespace {
+
+FRWLock GWorldRegistryLock;
+TMap<FObjectKey, TSharedRef<FConfigRegistry>> GWorldRegistries;
+FDelegateHandle GWorldDestroyHandle;
+
 /**
- * @brief 追加监听并返回唯一订阅 ID（写时复制更新回调表）
- * @param InListener 类型擦除回调
- * @return 订阅 ID
+ * @brief 获取进程级全局根配置注册表共享引用
+ * @return 全局根注册表共享引用
  */
-uint64 FConfigRegistry::FWatcherState::AddListener(FCallback InListener) {
-    if (!InListener) {
-        return 0;
-    }
-    FWriteScopeLock WriteLock(WatcherLock);
-    TArray<FWatcherEntry> Updated;
-    if (Entries.IsValid()) {
-        Updated.Reserve(Entries->Num() + 1);
-        Updated.Append(*Entries);
-    } else {
-        Updated.Reserve(1);
-    }
-    const uint64 SubscriptionId = ++NextId;
-    Updated.Add(FWatcherEntry{SubscriptionId, MoveTemp(InListener)});
-    Entries = MakeShared<const TArray<FWatcherEntry>>(MoveTemp(Updated));
-    return SubscriptionId;
+TSharedRef<FConfigRegistry> GetGlobalShared() {
+    static TSharedRef<FConfigRegistry> GlobalInstance = MakeShared<FConfigRegistry>();
+    return GlobalInstance;
 }
 
 /**
- * @brief 在监听锁内抓取 COW 回调表指针并移动变体入队全局 FIFO
- * @param InValue 本次提交的值变体右值
- * @return 当前线程当选为 drainer 返回 true
+ * @brief 确保世界销毁清理委托已在主线程注册（幂等安全）
  */
-bool FConfigRegistry::FWatcherState::Enqueue(FConfigVariant&& InValue) const {
-    TSharedPtr<const TArray<FWatcherEntry>> Snapshot;
-    {
-        FReadScopeLock ReadLock(WatcherLock);
-        Snapshot = Entries;
-    }
-    if (!Snapshot.IsValid() || Snapshot->IsEmpty()) {
-        return false;
-    }
-    return FNotificationDispatcher::Get().Enqueue(
-        [Snapshot = MoveTemp(Snapshot), BroadcastValue = MoveTemp(InValue)]() {
-            for (const FWatcherEntry& Entry : *Snapshot) {
-                Entry.Callback(BroadcastValue);
+void EnsureWorldDestroyDelegateRegisteredLocked() {
+    if (!GWorldDestroyHandle.IsValid() && IsInGameThread()) {
+        GWorldDestroyHandle = FWorldDelegates::OnPreWorldFinishDestroy.AddLambda([](UWorld* DyingWorld) {
+            TSharedPtr<FConfigRegistry> RetiredRegistry;
+            {
+                FWriteScopeLock CleanupLock(GWorldRegistryLock);
+                if (TSharedRef<FConfigRegistry>* Found = GWorldRegistries.Find(FObjectKey(DyingWorld))) {
+                    RetiredRegistry = *Found;
+                    GWorldRegistries.Remove(FObjectKey(DyingWorld));
+                }
+            }
+            if (RetiredRegistry.IsValid()) {
+                GAMECORE_LOG(LogGameCoreConfig, Verbose, TEXT("【配置注册表】世界销毁自动回收对应 PIE 隔离配置表。"));
             }
         });
+    }
 }
 
+}  // namespace
+
 /**
- * @brief 按订阅 ID 移除监听（写时复制更新回调表）
- * @param SubscriptionId 订阅 ID
+ * @brief 析构函数：清空并失活所有残留订阅状态
  */
-void FConfigRegistry::FWatcherState::RemoveListener(uint64 SubscriptionId) {
-    FWriteScopeLock WriteLock(WatcherLock);
-    if (!Entries.IsValid()) {
-        return;
-    }
-    TArray<FWatcherEntry> Updated = *Entries;
-    const int32 RemovedCount = Updated.RemoveAll([SubscriptionId](const FWatcherEntry& Entry) {
-        return Entry.SubscriptionId == SubscriptionId;
-    });
-    if (RemovedCount > 0) {
-        Entries = MakeShared<const TArray<FWatcherEntry>>(MoveTemp(Updated));
-    }
+FConfigRegistry::~FConfigRegistry() {
+    ResetAll();
 }
 
 /**
@@ -194,7 +217,7 @@ TOptional<FConfigRegistry::FConfigVariant> FConfigRegistry::GetRawConfigOptional
 }
 
 /**
- * @brief 获取全局版本号（每次注册/覆盖自增）
+ * @brief 获取全局版本号（每次注册/覆盖/新增继承自增）
  * @return 当前版本号
  */
 uint32 FConfigRegistry::GetVersion() const noexcept {
@@ -202,46 +225,52 @@ uint32 FConfigRegistry::GetVersion() const noexcept {
     return GlobalVersion;
 }
 
-namespace {
-
-static FRWLock GWorldRegistryLock;
-static TMap<FObjectKey, TSharedPtr<FConfigRegistry>> GWorldRegistries;
-static FDelegateHandle GWorldDestroyHandle;
-
 /**
- * @brief 获取进程级全局根配置注册表共享实例
- * @return 全局根注册表共享指针
- */
-static TSharedPtr<FConfigRegistry> GetGlobalShared() {
-    static TSharedPtr<FConfigRegistry> GlobalInstance = MakeShared<FConfigRegistry>();
-    return GlobalInstance;
-}
-
-}  // namespace
-
-/**
- * @brief 从另一个配置注册表继承已注册条目（用于多 World 实例继承全局默认配置）
+ * @brief 从另一个配置注册表增量继承缺失条目（保留本表已有覆盖值，保持版本号单调递增并通知新增键订阅者）
  * @param Other 源注册表引用
  */
 void FConfigRegistry::InheritFrom(const FConfigRegistry& Other) {
     if (this == &Other) {
         return;
     }
-    if (reinterpret_cast<uintptr_t>(this) < reinterpret_cast<uintptr_t>(&Other)) {
+
+    TMap<FName, FEntry> CopiedEntries;
+    {
+        FReadScopeLock OtherReadLock(Other.RwLock);
+        CopiedEntries = Other.Entries;
+    }
+
+    bool bShouldDrain = false;
+    int32 AddedCount = 0;
+    {
         FWriteScopeLock WriteLock(RwLock);
-        FReadScopeLock ReadLock(Other.RwLock);
-        Entries = Other.Entries;
-        GlobalVersion = Other.GlobalVersion;
-    } else {
-        FReadScopeLock ReadLock(Other.RwLock);
-        FWriteScopeLock WriteLock(RwLock);
-        Entries = Other.Entries;
-        GlobalVersion = Other.GlobalVersion;
+        for (const TPair<FName, FEntry>& Pair : CopiedEntries) {
+            if (Entries.Contains(Pair.Key)) {
+                continue;
+            }
+            FEntry& Inserted = Entries.Add(Pair.Key, Pair.Value);
+            ++GlobalVersion;
+            ++AddedCount;
+            if (TSharedPtr<FWatcherState>* FoundWatcher = Watchers.Find(Pair.Key)) {
+                if (FoundWatcher->Get()->IsEmpty()) {
+                    Watchers.Remove(Pair.Key);
+                } else if (FoundWatcher->Get()->Enqueue(FConfigVariant(Inserted.Value), Dispatcher)) {
+                    bShouldDrain = true;
+                }
+            }
+        }
+    }
+
+    if (AddedCount > 0) {
+        GAMECORE_LOG(LogGameCoreConfig, Verbose, TEXT("【配置注册表】从源注册表增量继承了 %d 个新配置项。"), AddedCount);
+    }
+    if (bShouldDrain) {
+        Dispatcher.Drain();
     }
 }
 
 /**
- * @brief 获取配置注册表的共享指针（推荐跨帧或持久持有使用，完全杜绝 World 销毁导致的悬垂崩溃）
+ * @brief 获取配置注册表的共享指针（推荐跨帧或持久持有，杜绝 World 销毁导致的悬垂崩溃）
  * @param WorldContextObject 关联的世界上下文对象（为空时返回全局根注册表）
  * @return 对应的配置注册表强引用共享指针
  */
@@ -258,30 +287,24 @@ TSharedPtr<FConfigRegistry> FConfigRegistry::GetShared(const UObject* WorldConte
     const FObjectKey WorldKey(World);
     {
         FReadScopeLock ReadLock(GWorldRegistryLock);
-        if (const TSharedPtr<FConfigRegistry>* Found = GWorldRegistries.Find(WorldKey)) {
-            if (Found->IsValid()) {
-                return *Found;
-            }
-        }
-    }
-
-    FWriteScopeLock WriteLock(GWorldRegistryLock);
-    if (const TSharedPtr<FConfigRegistry>* Found = GWorldRegistries.Find(WorldKey)) {
-        if (Found->IsValid()) {
+        if (const TSharedRef<FConfigRegistry>* Found = GWorldRegistries.Find(WorldKey)) {
             return *Found;
         }
     }
 
-    if (!GWorldDestroyHandle.IsValid()) {
-        GWorldDestroyHandle = FWorldDelegates::OnPreWorldFinishDestroy.AddLambda([](UWorld* DyingWorld) {
-            FWriteScopeLock CleanupLock(GWorldRegistryLock);
-            GWorldRegistries.Remove(FObjectKey(DyingWorld));
-        });
+    const TSharedRef<FConfigRegistry> NewRegistry = MakeShared<FConfigRegistry>();
+    NewRegistry->InheritFrom(*GetGlobalShared());
+
+    {
+        FWriteScopeLock WriteLock(GWorldRegistryLock);
+        if (const TSharedRef<FConfigRegistry>* Found = GWorldRegistries.Find(WorldKey)) {
+            return *Found;
+        }
+        EnsureWorldDestroyDelegateRegisteredLocked();
+        GWorldRegistries.Add(WorldKey, NewRegistry);
     }
 
-    TSharedPtr<FConfigRegistry> NewRegistry = MakeShared<FConfigRegistry>();
-    NewRegistry->InheritFrom(*GetGlobalShared());
-    GWorldRegistries.Add(WorldKey, NewRegistry);
+    GAMECORE_LOG(LogGameCoreConfig, Verbose, TEXT("【配置注册表】为世界 [%s] 创建独立 PIE 配置注册表。"), *World->GetName());
     return NewRegistry;
 }
 
@@ -291,33 +314,54 @@ TSharedPtr<FConfigRegistry> FConfigRegistry::GetShared(const UObject* WorldConte
  * @return 对应的配置注册表引用
  */
 FConfigRegistry& FConfigRegistry::Get(const UObject* WorldContextObject) {
-    TSharedPtr<FConfigRegistry> RegistryPtr = GetShared(WorldContextObject);
-    check(RegistryPtr.IsValid());
-    return *RegistryPtr;
+    return *GetShared(WorldContextObject);
 }
 
 /**
- * @brief 清空所有已缓存的 World 隔离注册表（供自动化测试清理）
+ * @brief 模块启动时在主线程初始化世界销毁清理委托
+ */
+void FConfigRegistry::InitializeWorldCleanup() {
+    FWriteScopeLock WriteLock(GWorldRegistryLock);
+    EnsureWorldDestroyDelegateRegisteredLocked();
+}
+
+#if WITH_AUTOMATION_TESTS
+/**
+ * @brief 清空所有已缓存的 World 隔离注册表（专供自动化测试清理）
  */
 void FConfigRegistry::ClearWorldRegistriesForTesting() {
-    FWriteScopeLock WriteLock(GWorldRegistryLock);
-    GWorldRegistries.Empty();
+    TMap<FObjectKey, TSharedRef<FConfigRegistry>> RetiredRegistries;
+    {
+        FWriteScopeLock WriteLock(GWorldRegistryLock);
+        RetiredRegistries = MoveTemp(GWorldRegistries);
+        GWorldRegistries.Empty();
+    }
 }
+#endif
 
 /**
- * @brief 模块卸载清理：解绑世界销毁全局委托并释放所有 World 隔离注册表
+ * @brief 模块卸载清理：解绑世界销毁全局委托、释放全部 World 注册表并重置全局根表
  */
 void FConfigRegistry::Shutdown() {
     FDelegateHandle HandleToRemove;
+    TMap<FObjectKey, TSharedRef<FConfigRegistry>> RetiredRegistries;
     {
         FWriteScopeLock WriteLock(GWorldRegistryLock);
         HandleToRemove = GWorldDestroyHandle;
         GWorldDestroyHandle.Reset();
+        RetiredRegistries = MoveTemp(GWorldRegistries);
         GWorldRegistries.Empty();
     }
     if (HandleToRemove.IsValid()) {
         FWorldDelegates::OnPreWorldFinishDestroy.Remove(HandleToRemove);
     }
+    GetGlobalShared()->ResetAll();
+    GAMECORE_LOG(
+        LogGameCoreConfig,
+        Verbose,
+        TEXT("【配置注册表】模块卸载清理完成：释放世界注册表 %d 个。"),
+        RetiredRegistries.Num()
+    );
 }
 
 /**
@@ -326,8 +370,10 @@ void FConfigRegistry::Shutdown() {
  * @param DefaultValue 默认值变体
  */
 void FConfigRegistry::ApplyRegister(FName Name, FConfigVariant&& DefaultValue) {
-    TSharedPtr<FWatcherState> WatcherToNotify;
-    TOptional<FConfigVariant> BroadcastValue;
+    bool bRegistered = false;
+    bool bEntryReadOnly = false;
+    const TCHAR* TypeName = nullptr;
+    bool bShouldDrain = false;
     {
         FWriteScopeLock WriteLock(RwLock);
         if (Entries.Contains(Name)) {
@@ -336,23 +382,33 @@ void FConfigRegistry::ApplyRegister(FName Name, FConfigVariant&& DefaultValue) {
         FEntry& Entry = Entries.Emplace(Name);
         Entry.Value = MoveTemp(DefaultValue);
         Entry.bReadOnly = FConfigPolicy::IsBuiltinReadOnlyKey(Name);
-        ++Entry.Version;
         ++GlobalVersion;
-        if constexpr (Game::Config::bEnableLog) {
-            UE_LOG(LogGameConfig, Log, TEXT("【配置注册表】注册配置项: 键=[%s], 类型=[%s], 只读=%s"),
-                *Name.ToString(), *VariantTypeName(Entry.Value), Entry.bReadOnly ? TEXT("True") : TEXT("False"));
-        }
+
+        bRegistered = true;
+        bEntryReadOnly = Entry.bReadOnly;
+        TypeName = Game::Config::GetVariantTypeName(Entry.Value);
+
         if (TSharedPtr<FWatcherState>* Found = Watchers.Find(Name)) {
-            if (Found->IsValid()) {
-                WatcherToNotify = *Found;
-                BroadcastValue.Emplace(Entry.Value);
+            if (Found->Get()->IsEmpty()) {
+                Watchers.Remove(Name);
+            } else {
+                bShouldDrain = Found->Get()->Enqueue(FConfigVariant(Entry.Value), Dispatcher);
             }
         }
     }
-    if (WatcherToNotify.IsValid() && BroadcastValue.IsSet()) {
-        if (WatcherToNotify->Enqueue(MoveTemp(*BroadcastValue))) {
-            FNotificationDispatcher::Get().Drain();
-        }
+
+    if (bRegistered) {
+        GAMECORE_LOG(
+            LogGameCoreConfig,
+            Verbose,
+            TEXT("【配置注册表】注册配置项：键=[%s]，类型=[%s]，只读=%s"),
+            *Name.ToString(),
+            TypeName,
+            bEntryReadOnly ? TEXT("是") : TEXT("否")
+        );
+    }
+    if (bShouldDrain) {
+        Dispatcher.Drain();
     }
 }
 
@@ -363,85 +419,90 @@ void FConfigRegistry::ApplyRegister(FName Name, FConfigVariant&& DefaultValue) {
  * @return 写入结果码
  */
 ESetConfigResult FConfigRegistry::ApplySet(FName Name, FConfigVariant&& NewValue) {
-    FString LoggedTypeName;
-    TSharedPtr<FWatcherState> WatcherToNotify;
-    TOptional<FConfigVariant> BroadcastValue;
+    const TCHAR* LoggedTypeName = nullptr;
+    bool bShouldDrain = false;
     bool bRejected = false;
     {
         FWriteScopeLock WriteLock(RwLock);
         FEntry* Entry = Entries.Find(Name);
-        if ((Entry != nullptr && Entry->bReadOnly) || (Entry == nullptr && FConfigPolicy::IsBuiltinReadOnlyKey(Name))) {
+        const bool bIsReadOnlyKey = (Entry != nullptr) ? Entry->bReadOnly : FConfigPolicy::IsBuiltinReadOnlyKey(Name);
+        if (bIsReadOnlyKey) {
             bRejected = true;
         } else {
             if (Entry == nullptr) {
                 Entry = &Entries.Emplace(Name);
-                Entry->bReadOnly = FConfigPolicy::IsBuiltinReadOnlyKey(Name);
+                Entry->bReadOnly = false;
             }
             Entry->Value = MoveTemp(NewValue);
-            ++Entry->Version;
             ++GlobalVersion;
-            if constexpr (Game::Config::bEnableLog) {
-                LoggedTypeName = VariantTypeName(Entry->Value);
-            }
+            LoggedTypeName = Game::Config::GetVariantTypeName(Entry->Value);
+
             if (TSharedPtr<FWatcherState>* Found = Watchers.Find(Name)) {
-                if (Found->IsValid()) {
-                    WatcherToNotify = *Found;
-                    BroadcastValue.Emplace(Entry->Value);
+                if (Found->Get()->IsEmpty()) {
+                    Watchers.Remove(Name);
+                } else {
+                    bShouldDrain = Found->Get()->Enqueue(FConfigVariant(Entry->Value), Dispatcher);
                 }
             }
         }
     }
+
     if (bRejected) {
-        if constexpr (Game::Config::bEnableLog) {
-            UE_LOG(LogGameConfig, Warning, TEXT("【配置注册表】设置配置失败：只读配置键 [%s] 不可覆盖。"), *Name.ToString());
-        }
+        GAMECORE_LOG(LogGameCoreConfig, Warning, TEXT("【配置注册表】设置配置失败：只读配置键 [%s] 不可覆盖。"), *Name.ToString());
         return ESetConfigResult::RejectedReadOnly;
     }
-    if constexpr (Game::Config::bEnableLog) {
-        UE_LOG(LogGameConfig, Log, TEXT("【配置注册表】更新配置项: 键=[%s], 类型=[%s]"),
-            *Name.ToString(), *LoggedTypeName);
-    }
-    if (WatcherToNotify.IsValid() && BroadcastValue.IsSet()) {
-        if (WatcherToNotify->Enqueue(MoveTemp(*BroadcastValue))) {
-            FNotificationDispatcher::Get().Drain();
-        }
+
+    GAMECORE_LOG(LogGameCoreConfig, Verbose, TEXT("【配置注册表】更新配置项：键=[%s]，类型=[%s]"), *Name.ToString(), LoggedTypeName);
+    if (bShouldDrain) {
+        Dispatcher.Drain();
     }
     return ESetConfigResult::Applied;
 }
 
 /**
- * @brief 注册键订阅（懒创建订阅状态）
+ * @brief 注册键订阅（先读锁快路径查询，未命中再升级写锁懒创建订阅状态）
  * @param Name 配置键
  * @param InListener 类型擦除回调
  * @return RAII 订阅守卫
  */
 TSharedRef<FObserverSubscription> FConfigRegistry::AddWatcher(FName Name, TFunction<void(const FConfigVariant&)> InListener) {
     TSharedPtr<FWatcherState> State;
-    uint64 SubscriptionId = 0;
     {
+        FReadScopeLock ReadLock(RwLock);
+        if (const TSharedPtr<FWatcherState>* Found = Watchers.Find(Name)) {
+            State = *Found;
+        }
+    }
+    if (!State.IsValid()) {
         FWriteScopeLock WriteLock(RwLock);
         TSharedPtr<FWatcherState>& Slot = Watchers.FindOrAdd(Name);
         if (!Slot.IsValid()) {
             Slot = MakeShared<FWatcherState>();
         }
         State = Slot;
-        SubscriptionId = State->AddListener(MoveTemp(InListener));
     }
-    if constexpr (Game::Config::bEnableLog) {
-        UE_LOG(LogGameConfig, Verbose, TEXT("【配置注册表】添加配置监听: 键=[%s], 订阅 ID=%llu"), *Name.ToString(), SubscriptionId);
-    }
+
+    const uint64 SubscriptionId = State->AddListener(MoveTemp(InListener));
+    GAMECORE_LOG(LogGameCoreConfig, Verbose, TEXT("【配置注册表】添加配置监听：键=[%s]，订阅 ID=%llu"), *Name.ToString(), SubscriptionId);
     const TSharedRef<FObserverSubscription> Subscription = MakeShared<FObserverSubscription>();
-    if (SubscriptionId != 0) {
-        Subscription->Initialize(State.ToSharedRef(), SubscriptionId);
-    }
+    Subscription->Initialize(State.ToSharedRef(), SubscriptionId);
     return Subscription;
 }
 
 /**
- * @brief 取变体当前承载的类型名（诊断用）
- * @param InVariant 源变体
- * @return 类型名文案
+ * @brief 清空全表条目与订阅状态（旧订阅快照移出锁外析构）
  */
-FString FConfigRegistry::VariantTypeName(const FConfigVariant& InVariant) {
-    return Game::Config::GetVariantTypeName(InVariant);
+void FConfigRegistry::ResetAll() {
+    TMap<FName, TSharedPtr<FWatcherState>> RetiredWatchers;
+    {
+        FWriteScopeLock WriteLock(RwLock);
+        Entries.Reset();
+        RetiredWatchers = MoveTemp(Watchers);
+        Watchers.Reset();
+    }
+    for (const TPair<FName, TSharedPtr<FWatcherState>>& Pair : RetiredWatchers) {
+        if (Pair.Value.IsValid()) {
+            Pair.Value->ResetAll();
+        }
+    }
 }

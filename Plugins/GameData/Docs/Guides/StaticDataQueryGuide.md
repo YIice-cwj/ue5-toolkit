@@ -46,7 +46,7 @@ void UShopManager::ProcessPurchase(FName GoodsKey)
 
 - `FindByKey` 参数统一为 `const FName&`；在 `row_key_mode = "enum"` 模式下可配合生成的 `ToRowName(E{Stem}Key)` 传入，或调用 `F{Domain}StaticData::Find(E{Stem}Key)`。
 - 每张表首次生成时创建查询脚手架 `F{Stem}Query`，后续重生成不会覆盖；可在其中扩展外键反查、字段过滤、范围查询等该表专属方法。
-- 聚合查询按主表全键预热缓存（`FVersionedCache`），发布后只读。
+- 聚合查询按主表全键预热缓存（`TVersionedCache`），发布后只读。
 
 ---
 

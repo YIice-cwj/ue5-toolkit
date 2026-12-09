@@ -1,4 +1,7 @@
-// Copyright Epic Games, Inc. All Rights Reserved.
+/**
+ * @file FDesyncDetector.h
+ * @brief 双端联机与回放状态分叉探测器
+ */
 
 #pragma once
 
@@ -13,7 +16,7 @@ public:
     DECLARE_DELEGATE_OneParam(FOnDesyncDetected, const FDesyncReport&);
 
     static constexpr uint32 HistoryCapacity = 128;
-    static_assert((HistoryCapacity & (HistoryCapacity - 1)) == 0, "HistoryCapacity must be power of two");
+    static_assert((HistoryCapacity & (HistoryCapacity - 1)) == 0, "【Determinism】HistoryCapacity 必须为 2 的幂");
 
 private:
     struct FHistorySlot {
@@ -39,13 +42,24 @@ public:
     void RecordLocalChecksum(uint64 Frame, uint64 Checksum) noexcept;
 
     /**
-     * @brief 校验远端传入的帧校验码
+     * @brief 校验远端传入的帧校验码，发现分叉时记录错误日志并触发委托
      * @param Frame 远端帧序号
      * @param RemoteChecksum 远端校验码
      * @param OutReport 校验报告输出
      * @return 存在本地对应帧且未发生分叉返回 true，发生分叉或未找到返回 false
      */
     bool VerifyRemoteChecksum(uint64 Frame, uint64 RemoteChecksum, FDesyncReport& OutReport);
+
+    /**
+     * @brief 使指定帧序号之后的未来预测校验记录失效（配合回滚重算清理陈旧校验码）
+     * @param MaxValidFrame 保留的最大有效帧序号（严格大于此帧号的记录将被置为无效）
+     */
+    void InvalidateAfterFrame(uint64 MaxValidFrame) noexcept;
+
+    /**
+     * @brief 清空所有历史快照记录
+     */
+    void Reset() noexcept;
 
     /**
      * @brief 绑定状态分叉报警回调
@@ -75,11 +89,6 @@ public:
      * @return 存在有效记录返回 true
      */
     [[nodiscard]] bool GetLocalChecksum(uint64 Frame, uint64& OutChecksum) const noexcept;
-
-    /**
-     * @brief 清空所有历史快照记录
-     */
-    void Reset() noexcept;
 
 private:
     static constexpr uint32 Mask = HistoryCapacity - 1;

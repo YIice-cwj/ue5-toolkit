@@ -110,7 +110,7 @@ bool FGameStatModifierTest::RunTest([[maybe_unused]] const FString& Parameters) 
     TestEqual(TEXT("清空全部修正器"), Comp->ClearStatModifiers(AttackTag), 2);
     TestEqual(TEXT("清空后派生值回落到基础值"), Comp->GetStatEffectiveCurrent(AttackTag), 100.0f);
 
-    const TGameStatusResult<void> DupRemoveRes = Comp->RemoveStatModifier(AttackTag, MultiplyHandle);
+    const TGameResult<void> DupRemoveRes = Comp->RemoveStatModifier(AttackTag, MultiplyHandle);
     TestTrue(TEXT("已移除句柄不可重复移除"), DupRemoveRes.IsFailure());
     TestEqual(TEXT("错误归属 Gameplay 模块"), DupRemoveRes.GetError().ModuleId, Game::ModuleId::Gameplay);
     TestEqual(TEXT("错误码为 ModifierHandleNotFound"), DupRemoveRes.GetError().ErrorCode, Game::GameplayCoreErrorCodes::ModifierHandleNotFound);

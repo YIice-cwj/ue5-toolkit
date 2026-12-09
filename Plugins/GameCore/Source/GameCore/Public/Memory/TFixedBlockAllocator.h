@@ -6,8 +6,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Logging/GameCoreLog.h"
 #include <new>
-#include <type_traits>
 
 /**
  * @brief 固定尺寸无锁块分配器（单线程内极速 O(1) 申请与释放）
@@ -17,9 +17,9 @@
  */
 template <size_t BlockSize, size_t BlocksPerChunk = 64, size_t Alignment = alignof(void*)>
 class TFixedBlockAllocator {
-    static_assert(BlockSize > 0, "BlockSize 必须大于 0");
-    static_assert(BlocksPerChunk > 0, "BlocksPerChunk 必须大于 0");
-    static_assert((Alignment & (Alignment - 1)) == 0, "Alignment 必须为 2 的幂");
+    static_assert(BlockSize > 0, "【Memory】TFixedBlockAllocator BlockSize 必须大于 0");
+    static_assert(BlocksPerChunk > 0, "【Memory】TFixedBlockAllocator BlocksPerChunk 必须大于 0");
+    static_assert(Alignment > 0 && (Alignment & (Alignment - 1)) == 0, "【Memory】TFixedBlockAllocator Alignment 必须为大于 0 的 2 的幂");
 
     struct FNode {
         FNode* Next = nullptr;
@@ -97,9 +97,9 @@ public:
             return;
         }
 
-        checkf(AllocatedCount > 0, TEXT("TFixedBlockAllocator: Deallocate called when AllocatedCount is 0 (potential double-free)."));
+        checkf(AllocatedCount > 0, TEXT("【Memory】TFixedBlockAllocator::Deallocate 时活跃分配计数为 0（疑似重复释放）。"));
 
-        FNode* Node = static_cast<FNode*>(Ptr);
+        FNode* Node = new (Ptr) FNode();
         Node->Next = FreeList;
         FreeList = Node;
         if (AllocatedCount > 0) {
@@ -178,20 +178,29 @@ private:
     bool AllocateNewChunk() {
         void* RawMemory = FMemory::Malloc(sizeof(FChunk), static_cast<uint32>(EffectiveAlignment));
         if (RawMemory == nullptr) {
+            GAMECORE_LOG(
+                LogGameCoreMemory,
+                Error,
+                TEXT("【Memory】TFixedBlockAllocator 申请新 Chunk (%llu 字节) 失败：系统内存不足。"),
+                static_cast<uint64>(sizeof(FChunk))
+            );
             return false;
         }
 
-        FChunk* NewChunk = static_cast<FChunk*>(RawMemory);
+        FChunk* NewChunk = new (RawMemory) FChunk();
         NewChunk->NextChunk = ChunkList;
         ChunkList = NewChunk;
         ++ChunkCount;
 
-        for (size_t Index = 0; Index < BlocksPerChunk; ++Index) {
-            uint8* BlockPtr = &NewChunk->Data[Index * AlignedBlockSize];
-            FNode* Node = reinterpret_cast<FNode*>(BlockPtr);
-            Node->Next = FreeList;
-            FreeList = Node;
+        FNode* PreviousTail = FreeList;
+        for (size_t ReverseStep = BlocksPerChunk; ReverseStep > 0; --ReverseStep) {
+            const size_t BlockIndex = ReverseStep - 1;
+            uint8* BlockPtr = &NewChunk->Data[BlockIndex * AlignedBlockSize];
+            FNode* Node = new (BlockPtr) FNode();
+            Node->Next = PreviousTail;
+            PreviousTail = Node;
         }
+        FreeList = PreviousTail;
 
         return true;
     }

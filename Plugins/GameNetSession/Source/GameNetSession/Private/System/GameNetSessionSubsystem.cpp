@@ -380,7 +380,7 @@ void UGameNetSessionSubsystem::HandleOnlineAdapterOperationCompleted(
         if (!bSucceeded) {
             SetSessionState(EGameNetSessionState::Idle);
         } else {
-            const TGameStatusResult<void> TravelResult =
+            const TGameResult<void> TravelResult =
                 UNetTravelLibrary::ExecuteConnectStringTravel(GetWorld(), ResolvedConnectString);
             if (TravelResult.IsFailure()) {
                 GAME_LOG(

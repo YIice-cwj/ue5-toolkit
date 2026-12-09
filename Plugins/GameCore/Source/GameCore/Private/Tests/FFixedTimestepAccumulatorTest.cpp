@@ -95,7 +95,7 @@ bool FFixedTimestepAccumulatorSpiralOfDeathProtectionTest::RunTest([[maybe_unuse
 
     TestEqual(TEXT("80ms 包含 8 个步长但被截断为最大 3 步"), Steps, MaxSteps);
     TestEqual(TEXT("回调实际执行恰好 3 次"), TotalExecuted, MaxSteps);
-    TestTrue(TEXT("过量余量被清理且未死锁积压"), Accumulator.GetAccumulatedTime() < FixedDt);
+    TestEqual(TEXT("触及 MaxSubsteps 上限后丢弃多余积压使累计时间精确归零"), Accumulator.GetAccumulatedTime(), 0.0);
 
     Accumulator.SetMaxSubsteps(5);
     TestEqual(TEXT("动态更新最大子步数成功"), Accumulator.GetMaxSubsteps(), 5);
@@ -112,6 +112,16 @@ bool FFixedTimestepAccumulatorSpiralOfDeathProtectionTest::RunTest([[maybe_unuse
     FFixedTimestepAccumulator NonFiniteCtor(InfVal, 4, InfVal);
     TestTrue(TEXT("构造传入 +Inf 步长安全回退为有限默认值"), FMath::IsFinite(NonFiniteCtor.GetFixedDeltaTime()) && NonFiniteCtor.GetFixedDeltaTime() > 0.0);
     TestEqual(TEXT("非有限构造回退后可正常推进子步"), NonFiniteCtor.Advance(0.05, [](double) {}), 3);
+
+    FFixedTimestepAccumulator ReentrantAcc(0.01, 10, 0.5);
+    int32 ReentrantCalls = 0;
+    const int32 ReentrantSteps = ReentrantAcc.Advance(0.05, [&ReentrantAcc, &ReentrantCalls](double) {
+        ++ReentrantCalls;
+        ReentrantAcc.Reset();
+    });
+    TestEqual(TEXT("回调内部重入 Reset 仅执行 1 步即安全退出"), ReentrantSteps, 1);
+    TestEqual(TEXT("回调实际执行次数精确为 1"), ReentrantCalls, 1);
+    TestEqual(TEXT("回调内 Reset 后累计时间归零且不为负"), ReentrantAcc.GetAccumulatedTime(), 0.0);
 
     return true;
 }

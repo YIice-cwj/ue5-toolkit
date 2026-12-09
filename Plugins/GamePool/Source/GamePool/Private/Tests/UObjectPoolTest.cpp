@@ -47,7 +47,7 @@ bool FGameNonActorUObjectPoolTest::RunTest([[maybe_unused]] const FString& Param
     Pool->ClearObjectPool(ObjClass);
     Pool->SetMaxObjectPoolCapacity(ObjClass, 100);
 
-    const TGameStatusResult<UObject*> RejectActorRes = Pool->AcquireObject(AGamePoolableTestActor::StaticClass());
+    const TGameResult<UObject*> RejectActorRes = Pool->AcquireObject(AGamePoolableTestActor::StaticClass());
     TestTrue(TEXT("拒绝使用 AcquireObject 借出 AActor 派生类"), RejectActorRes.IsFailure());
     TestEqual(TEXT("错误归属 ModuleId::Pool"), RejectActorRes.GetError().ModuleId, Game::ModuleId::Pool);
     TestEqual(TEXT("错误码为 InvalidClass"), RejectActorRes.GetError().ErrorCode, Game::PoolErrorCodes::InvalidClass);
@@ -64,7 +64,7 @@ bool FGameNonActorUObjectPoolTest::RunTest([[maybe_unused]] const FString& Param
     Stats = Pool->GetObjectPoolStats(ObjClass);
     TestEqual(TEXT("收缩 UObject 池容量上限立即裁剪空闲实例至 1"), Stats.IdleCount, 1);
 
-    const TGameStatusResult<UGamePoolableTestObject*> ObjARes = Pool->AcquireObject<UGamePoolableTestObject>();
+    const TGameResult<UGamePoolableTestObject*> ObjARes = Pool->AcquireObject<UGamePoolableTestObject>();
     TestTrue(TEXT("首次借出纯 UObject 成功"), ObjARes.IsSuccess());
     UGamePoolableTestObject* ObjA = ObjARes.GetValue();
     TestNotNull(TEXT("首次借出纯 UObject 实例有效"), ObjA);
@@ -74,7 +74,7 @@ bool FGameNonActorUObjectPoolTest::RunTest([[maybe_unused]] const FString& Param
     TestEqual(TEXT("借出触发纯 UObject 的 OnAcquireFromPool 回调"), ObjA->AcquireCount, 1);
     ObjA->PayloadValue = 42;
 
-    const TGameStatusResult<UGamePoolableTestObject*> ObjBRes = Pool->AcquireObject<UGamePoolableTestObject>();
+    const TGameResult<UGamePoolableTestObject*> ObjBRes = Pool->AcquireObject<UGamePoolableTestObject>();
     TestTrue(TEXT("借出第二个实例成功"), ObjBRes.IsSuccess());
     UGamePoolableTestObject* ObjB = ObjBRes.GetValue();
     TestNotNull(TEXT("空闲耗尽时自动 NewObject 扩容借出第二个实例"), ObjB);
@@ -94,7 +94,7 @@ bool FGameNonActorUObjectPoolTest::RunTest([[maybe_unused]] const FString& Param
     TestTrue(TEXT("触发全量 GC 后池内空闲 UObject 仍受 AddReferencedObjects 保护存活且不被常规 GC Trim 误清"), IsValid(ObjA));
     TestEqual(TEXT("常规全量 GC 后池内空闲数维持 1"), Pool->GetObjectPoolStats(ObjClass).IdleCount, 1);
 
-    const TGameStatusResult<UGamePoolableTestObject*> ReusedObjRes = Pool->AcquireObject<UGamePoolableTestObject>();
+    const TGameResult<UGamePoolableTestObject*> ReusedObjRes = Pool->AcquireObject<UGamePoolableTestObject>();
     TestTrue(TEXT("复用借出成功"), ReusedObjRes.IsSuccess());
     UGamePoolableTestObject* ReusedObj = ReusedObjRes.GetValue();
     TestEqual(TEXT("再次借出精确复用池内缓存的同一 UObject 指针"), ReusedObj, ObjA);
@@ -112,7 +112,7 @@ bool FGameNonActorUObjectPoolTest::RunTest([[maybe_unused]] const FString& Param
     ReusedObj->AcquireCallback = [Pool](UGamePoolableTestObject* Self) {
         (void)Pool->ReleaseObject(Self);
     };
-    const TGameStatusResult<UGamePoolableTestObject*> SelfReleasedRes = Pool->AcquireObject<UGamePoolableTestObject>();
+    const TGameResult<UGamePoolableTestObject*> SelfReleasedRes = Pool->AcquireObject<UGamePoolableTestObject>();
     TestTrue(TEXT("OnAcquire 内自归还的 UObject 返回失败"), SelfReleasedRes.IsFailure());
     Stats = Pool->GetObjectPoolStats(ObjClass);
     TestEqual(TEXT("自归还后活跃数为 0"), Stats.ActiveCount, 0);
@@ -122,7 +122,7 @@ bool FGameNonActorUObjectPoolTest::RunTest([[maybe_unused]] const FString& Param
     ReusedObj->PayloadAcquireCallback = [Pool](UGamePoolableTestObject* Self) {
         (void)Pool->ReleaseObject(Self);
     };
-    const TGameStatusResult<UGamePoolableTestObject*> PayloadSelfReleaseRes =
+    const TGameResult<UGamePoolableTestObject*> PayloadSelfReleaseRes =
         Pool->AcquireObjectWithPayload<UGamePoolableTestObject>(ObjClass, 555);
     TestTrue(TEXT("OnAcquireFromPoolWithPayload 内自归还被拦截为失败"), PayloadSelfReleaseRes.IsFailure());
     TestEqual(TEXT("载荷回调自归还后活跃数为 0"), Pool->GetObjectPoolStats(ObjClass).ActiveCount, 0);
@@ -131,7 +131,7 @@ bool FGameNonActorUObjectPoolTest::RunTest([[maybe_unused]] const FString& Param
     ReusedObj->AcquireCallback = [](UGamePoolableTestObject* Self) {
         Self->MarkAsGarbage();
     };
-    const TGameStatusResult<UGamePoolableTestObject*> SelfDestroyedRes = Pool->AcquireObject<UGamePoolableTestObject>();
+    const TGameResult<UGamePoolableTestObject*> SelfDestroyedRes = Pool->AcquireObject<UGamePoolableTestObject>();
     TestTrue(TEXT("OnAcquire 内被标记回收的 UObject 返回失败"), SelfDestroyedRes.IsFailure());
     Stats = Pool->GetObjectPoolStats(ObjClass);
     TestEqual(TEXT("自回收后活跃数归零"), Stats.ActiveCount, 0);
@@ -143,14 +143,14 @@ bool FGameNonActorUObjectPoolTest::RunTest([[maybe_unused]] const FString& Param
     TestEqual(TEXT("ClearAllPools 同步清空所有 UObject 空闲池"), Stats.IdleCount, 0);
 
     const int32 CustomPayload = 777;
-    const TGameStatusResult<UGamePoolableTestObject*> PayloadObjRes =
+    const TGameResult<UGamePoolableTestObject*> PayloadObjRes =
         Pool->AcquireObjectWithPayload<UGamePoolableTestObject>(ObjClass, CustomPayload);
     TestTrue(TEXT("带载荷借出纯 UObject 成功"), PayloadObjRes.IsSuccess());
     UGamePoolableTestObject* PayloadObj = PayloadObjRes.GetValue();
     TestNotNull(TEXT("带载荷借出实例有效"), PayloadObj);
     TestEqual(TEXT("载荷值正确分发至纯 UObject"), PayloadObj->PayloadValue, 777);
 
-    const TGameStatusResult<TPooledObjectHandle<UGamePoolableTestObject>> PayloadHandleRes =
+    const TGameResult<TPooledObjectHandle<UGamePoolableTestObject>> PayloadHandleRes =
         Pool->AcquireObjectHandleWithPayload<UGamePoolableTestObject>(ObjClass, 888);
     TestTrue(TEXT("带载荷借出安全句柄成功"), PayloadHandleRes.IsSuccess());
     TPooledObjectHandle<UGamePoolableTestObject> PayloadHandle = PayloadHandleRes.GetValue();
@@ -158,7 +158,7 @@ bool FGameNonActorUObjectPoolTest::RunTest([[maybe_unused]] const FString& Param
     TestEqual(TEXT("句柄对象载荷分发正确"), PayloadHandle.Get()->PayloadValue, 888);
 
     {
-        TGameStatusResult<TScopedPoolRental<UGamePoolableTestObject>> ScopedPayloadRes =
+        TGameResult<TScopedPoolRental<UGamePoolableTestObject>> ScopedPayloadRes =
             Pool->AcquireScopedObjectWithPayload<UGamePoolableTestObject>(ObjClass, 999);
         TestTrue(TEXT("带载荷借出 RAII UObject 租约成功"), ScopedPayloadRes.IsSuccess());
         TScopedPoolRental<UGamePoolableTestObject> ScopedPayload = ScopedPayloadRes.ExtractValue();
@@ -176,13 +176,13 @@ bool FGameNonActorUObjectPoolTest::RunTest([[maybe_unused]] const FString& Param
         UObject* NestedAcquiredDuringRelease = nullptr;
         UObject* NestedAcquiredDuringAcquire = nullptr;
         ReenterObj->ReleaseCallback = [Pool, &NestedAcquiredDuringRelease](UGamePoolableTestObject*) {
-            TGameStatusResult<USceneComponent*> Nested = Pool->AcquireObject<USceneComponent>(USceneComponent::StaticClass());
+            TGameResult<USceneComponent*> Nested = Pool->AcquireObject<USceneComponent>(USceneComponent::StaticClass());
             if (Nested.IsSuccess()) {
                 NestedAcquiredDuringRelease = Nested.GetValue();
             }
         };
         ReenterObj->AcquireCallback = [Pool, &NestedAcquiredDuringAcquire](UGamePoolableTestObject*) {
-            TGameStatusResult<USceneComponent*> Nested = Pool->AcquireObject<USceneComponent>(USceneComponent::StaticClass());
+            TGameResult<USceneComponent*> Nested = Pool->AcquireObject<USceneComponent>(USceneComponent::StaticClass());
             if (Nested.IsSuccess()) {
                 NestedAcquiredDuringAcquire = Nested.GetValue();
             }
@@ -190,7 +190,7 @@ bool FGameNonActorUObjectPoolTest::RunTest([[maybe_unused]] const FString& Param
         TestTrue(TEXT("UObject 归还回调内重入新类别成功且不悬空"), Pool->ReleaseObject(ReenterObj).IsSuccess());
         TestNotNull(TEXT("OnReleaseToPool 内重入借出纯 UObject 成功"), NestedAcquiredDuringRelease);
 
-        TGameStatusResult<UGamePoolableTestObject*> ReacquiredObj = Pool->AcquireObject<UGamePoolableTestObject>(ObjClass);
+        TGameResult<UGamePoolableTestObject*> ReacquiredObj = Pool->AcquireObject<UGamePoolableTestObject>(ObjClass);
         TestTrue(TEXT("UObject 借出回调内重入新类别成功且不悬空"), ReacquiredObj.IsSuccess());
         TestNotNull(TEXT("OnAcquireFromPool 内重入借出纯 UObject 成功"), NestedAcquiredDuringAcquire);
 
@@ -229,7 +229,7 @@ bool FGameNonActorUObjectPoolTest::RunTest([[maybe_unused]] const FString& Param
     if (UGamePoolableTestObject* WillTrashIdle = Pool->AcquireObject<UGamePoolableTestObject>(ObjClass).GetValue()) {
         TestTrue(TEXT("归还即将标废的 UObject 至空闲池"), Pool->ReleaseObject(WillTrashIdle).IsSuccess());
         WillTrashIdle->MarkAsGarbage();
-        const TGameStatusResult<UGamePoolableTestObject*> FreshAfterGarbageIdle =
+        const TGameResult<UGamePoolableTestObject*> FreshAfterGarbageIdle =
             Pool->AcquireObject<UGamePoolableTestObject>(ObjClass);
         TestTrue(TEXT("跳过已标垃圾回收的空闲 UObject 并分配有效新实例"), FreshAfterGarbageIdle.IsSuccess() && IsValid(FreshAfterGarbageIdle.GetValue()));
         (void)Pool->ReleaseObject(FreshAfterGarbageIdle.GetValue());

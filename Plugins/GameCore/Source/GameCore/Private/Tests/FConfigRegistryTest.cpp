@@ -3,6 +3,7 @@
  * @brief 配置注册表模块内自动化测试（并发压测 / 响应式订阅 / 编译开关注册对账 / 只读拒绝 / 引擎类型），Shipping 构建自动剔除
  */
 
+#include "Config/FConfigPolicy.h"
 #include "Config/FConfigRegistry.h"
 #include "Config/GameCompileSwitches.h"
 #include "Config/FGameCoreRegistration.h"
@@ -360,14 +361,22 @@ bool FGameConfigIdempotencyAndVersionTest::RunTest([[maybe_unused]] const FStrin
         RegB.SetConfig<int32>(CopyKeyB, 22);
         RegA.InheritFrom(RegA);
         RegA.InheritFrom(RegB);
-        TestEqual(TEXT("RegA 继承 RegB 键值"), RegA.GetConfig<int32>(CopyKeyB, 0), 22);
+        TestEqual(TEXT("RegA 继承 RegB 缺失键值"), RegA.GetConfig<int32>(CopyKeyB, 0), 22);
+        TestEqual(TEXT("RegA 继承后保留自身已有键值"), RegA.GetConfig<int32>(CopyKeyA, 0), 11);
         RegB.InheritFrom(RegA);
-        TestEqual(TEXT("逆地址序 RegB 继承 RegA 键值"), RegB.GetConfig<int32>(CopyKeyB, 0), 22);
+        TestEqual(TEXT("逆地址序 RegB 继承 RegA 缺失键值"), RegB.GetConfig<int32>(CopyKeyA, 0), 11);
+        TestEqual(TEXT("RegB 保留自身已有键值"), RegB.GetConfig<int32>(CopyKeyB, 0), 22);
 
         FConfigRegistry EmptyReg;
         TestTrue(TEXT("空 FConfigRegistry IsEmpty 返回 true"), EmptyReg.IsEmpty());
         TestFalse(TEXT("空 FConfigRegistry IsReadOnly 普通键返回 false"), EmptyReg.IsReadOnly(CopyKeyA));
         TestTrue(TEXT("空 FConfigRegistry IsReadOnly 内置 Env.* 返回 true"), EmptyReg.IsReadOnly(FName(TEXT("Env.IsEditor"))));
+
+        TestTrue(TEXT("FConfigPolicy 大小写不敏感匹配 ENV.IsShipping"), FConfigPolicy::IsBuiltinReadOnlyKey(FName(TEXT("ENV.IsShipping"))));
+        TestTrue(TEXT("FConfigPolicy 大小写不敏感匹配 env.IsEditor"), FConfigPolicy::IsBuiltinReadOnlyKey(FName(TEXT("env.IsEditor"))));
+        TestEqual(TEXT("FConfigPolicy 对 dev.DebugCheat 按 Shipping 开关判定只读"), FConfigPolicy::IsBuiltinReadOnlyKey(FName(TEXT("dev.DebugCheat"))), UE_BUILD_SHIPPING != 0);
+        TestEqual(TEXT("FConfigPolicy 对 Dev.LogLevel 按 Shipping 开关判定只读"), FConfigPolicy::IsBuiltinReadOnlyKey(FName(TEXT("Dev.LogLevel"))), UE_BUILD_SHIPPING != 0);
+        TestFalse(TEXT("FConfigPolicy 对普通 Gameplay.* 键返回 false"), FConfigPolicy::IsBuiltinReadOnlyKey(FName(TEXT("Gameplay.MaxHp"))));
     }
 
     return true;

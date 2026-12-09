@@ -739,7 +739,7 @@ bool FSaveGameSubsystemBoundaryAndCustomObjectTest::RunTest([[maybe_unused]] con
     }
     TestTrue(TEXT("收到多条异步完成失败通知"), Listener->CompletionResults.Contains(false));
 
-    const TGameStatusResult<void> NullObjSaveRes = SaveSub->SaveObjectToSlot(StaleAsyncSaveSlot, nullptr);
+    const TGameResult<void> NullObjSaveRes = SaveSub->SaveObjectToSlot(StaleAsyncSaveSlot, nullptr);
     TestTrue(TEXT("SaveObjectToSlot 传入空对象触发序列化失败并安全返回 Failure"), NullObjSaveRes.IsFailure());
 
     FGameSaveSegment FailingSaveSeg;

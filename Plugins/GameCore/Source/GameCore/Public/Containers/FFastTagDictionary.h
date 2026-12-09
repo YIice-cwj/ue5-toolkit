@@ -52,6 +52,14 @@ public:
     [[nodiscard]] FFastTagBitmask MakeMask(TConstArrayView<FName> TagNames, bool* OutAllSucceeded = nullptr);
 
     /**
+     * @brief 仅基于已注册标签构建位掩码（纯只读读锁查询，不会隐式注册未知标签）
+     * @param TagNames 标签名称视图
+     * @param OutAllFound 可选输出标志：若所有非空标签均已存在且合法则置为 true，否则置为 false
+     * @return 已注册标签对应的聚合位掩码
+     */
+    [[nodiscard]] FFastTagBitmask FindMask(TConstArrayView<FName> TagNames, bool* OutAllFound = nullptr) const;
+
+    /**
      * @brief 获取当前已注册的标签总数
      * @return 标签数量
      */

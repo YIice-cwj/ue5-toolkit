@@ -5,7 +5,7 @@
 
 为每个分类生成 F{cat_folder}StaticData 头文件（每次覆盖），
 内含各分表 TMap 成员、LoadAllFromJson / LoadAllFromRepository / AddAllToRepository
-（统一返回 TGameStatusResult<void> 透传底层精确错误码）与类型安全的 Find(Key) 接口。
+（统一返回 TGameResult<void> 透传底层精确错误码）与类型安全的 Find(Key) 接口。
 """
 
 import os
@@ -62,7 +62,7 @@ def generate_static_data_header(cfg: Any, cat_folder: str, tables: list) -> str:
         f"     * @param InJsonDir JSON 所在根目录，缺省自动使用 [项目目录]/{cfg.json_root_dir_name}/{cat_folder}",
         "     * @return 全部加载成功返回 Success，任一分表失败透传底层 Game::DataErrorCodes 失败结果",
         "     */",
-        '    [[nodiscard]] TGameStatusResult<void> LoadAllFromJson(const FString& InJsonDir = TEXT("")) {',
+        '    [[nodiscard]] TGameResult<void> LoadAllFromJson(const FString& InJsonDir = TEXT("")) {',
     ])
 
     if uniform_rel_dir is not None:
@@ -98,12 +98,12 @@ def generate_static_data_header(cfg: Any, cat_folder: str, tables: list) -> str:
         lines.extend([
             f"        auto LoadRes_{field_name} = FDataTableLoaderUtils::LoadTableFromJson<{struct_name}>({path_expr});",
             f"        if (LoadRes_{field_name}.IsFailure()) {{",
-            f"            return TGameStatusResult<void>::Failure(LoadRes_{field_name}.GetError());",
+            f"            return TGameResult<void>::Failure(LoadRes_{field_name}.GetError());",
             "        }",
             f"        {map_name} = LoadRes_{field_name}.ExtractValue();",
         ])
     lines.extend([
-        "        return TGameStatusResult<void>::Success();",
+        "        return TGameResult<void>::Success();",
         "    }",
         "",
         "    /**",
@@ -111,7 +111,7 @@ def generate_static_data_header(cfg: Any, cat_folder: str, tables: list) -> str:
         "     * @param Repository 已登记读写器并完成 .bin 装载的仓库",
         "     * @return 全部提取成功返回 Success，任一分表失败透传底层 Game::DataErrorCodes 失败结果",
         "     */",
-        "    [[nodiscard]] TGameStatusResult<void> LoadAllFromRepository(const FStaticDataRepository& Repository) {",
+        "    [[nodiscard]] TGameResult<void> LoadAllFromRepository(const FStaticDataRepository& Repository) {",
     ])
     for item in tables:
         struct_name = item["struct_name"]
@@ -120,12 +120,12 @@ def generate_static_data_header(cfg: Any, cat_folder: str, tables: list) -> str:
         lines.extend([
             f"        auto ExtractRes_{field_name} = Repository.ExtractTable<{struct_name}>();",
             f"        if (ExtractRes_{field_name}.IsFailure()) {{",
-            f"            return TGameStatusResult<void>::Failure(ExtractRes_{field_name}.GetError());",
+            f"            return TGameResult<void>::Failure(ExtractRes_{field_name}.GetError());",
             "        }",
             f"        {map_name} = ExtractRes_{field_name}.ExtractValue();",
         ])
     lines.extend([
-        "        return TGameStatusResult<void>::Success();",
+        "        return TGameResult<void>::Success();",
         "    }",
         "",
         "    /**",
@@ -133,17 +133,17 @@ def generate_static_data_header(cfg: Any, cat_folder: str, tables: list) -> str:
         "     * @param Repository 目标仓库（须已登记读写器）",
         "     * @return 全部写入成功返回 Success，任一分表失败透传底层 Game::DataErrorCodes 失败结果",
         "     */",
-        "    [[nodiscard]] TGameStatusResult<void> AddAllToRepository(FStaticDataRepository& Repository) const {",
+        "    [[nodiscard]] TGameResult<void> AddAllToRepository(FStaticDataRepository& Repository) const {",
     ])
     for item in tables:
         field_name = to_field_name(item["stem"], cat_folder)
         lines.extend([
-            f"        if (const TGameStatusResult<void> AddRes_{field_name} = Repository.AddTable({field_name}Map); AddRes_{field_name}.IsFailure()) {{",
+            f"        if (const TGameResult<void> AddRes_{field_name} = Repository.AddTable({field_name}Map); AddRes_{field_name}.IsFailure()) {{",
             f"            return AddRes_{field_name};",
             "        }",
         ])
     lines.extend([
-        "        return TGameStatusResult<void>::Success();",
+        "        return TGameResult<void>::Success();",
         "    }",
         "",
     ])

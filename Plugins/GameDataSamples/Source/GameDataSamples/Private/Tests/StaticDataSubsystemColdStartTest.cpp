@@ -62,7 +62,7 @@ bool FStaticDataSubsystemColdStartTest::RunTest([[maybe_unused]] const FString& 
     TestTrue(TEXT("GameInstance 初始化后快照必须有效"), Subsystem->GetSnapshot().IsValid());
     const uint32 VersionBefore = Subsystem->GetDataVersion();
 
-    const TGameStatusResult<void> FirstLoadResult = Subsystem->LoadAllStaticData(false);
+    const TGameResult<void> FirstLoadResult = Subsystem->LoadAllStaticData(false);
     TestTrue(TEXT("首次显式同步加载必须成功"), FirstLoadResult.IsSuccess());
     TestEqual(TEXT("首次显式加载后版本号必须递增 1"), Subsystem->GetDataVersion(), VersionBefore + 1);
     TestTrue(TEXT("加载成功后必须标记为已加载"), Subsystem->IsAllDataLoaded());
@@ -78,7 +78,7 @@ bool FStaticDataSubsystemColdStartTest::RunTest([[maybe_unused]] const FString& 
     const TSharedPtr<const FStaticDataSnapshot> FirstSnapshot = Subsystem->GetSnapshot();
     const uint32 FirstSnapshotVersion = FirstSnapshot->DataVersion;
 
-    const TGameStatusResult<void> SecondLoadResult = Subsystem->LoadAllStaticData(false);
+    const TGameResult<void> SecondLoadResult = Subsystem->LoadAllStaticData(false);
     TestTrue(TEXT("第二次同步加载必须成功"), SecondLoadResult.IsSuccess());
     TestEqual(TEXT("第二次加载后版本号必须再递增 1"), Subsystem->GetDataVersion(), VersionBefore + 2);
     TestEqual(TEXT("已发布的旧快照版本号不得被改写"), FirstSnapshot->DataVersion, FirstSnapshotVersion);
@@ -100,7 +100,7 @@ bool FStaticDataSubsystemColdStartTest::RunTest([[maybe_unused]] const FString& 
     if (bBinExistedBefore) {
         (void)FFileHelper::LoadFileToArray(PreviousBinBytes, *BinFilePath);
     }
-    const TGameStatusResult<void> ExportBinResult = UStaticDataSubsystem::ExportStaticDataBin();
+    const TGameResult<void> ExportBinResult = UStaticDataSubsystem::ExportStaticDataBin();
     TestTrue(TEXT("编辑器下静态数据 .bin 导出应成功"), ExportBinResult.IsSuccess());
     if (bBinExistedBefore) {
         (void)FFileHelper::SaveArrayToFile(PreviousBinBytes, *BinFilePath);

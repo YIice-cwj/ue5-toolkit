@@ -7,10 +7,10 @@
 
 #include "CoreMinimal.h"
 #include "Policy/NetPolicyTypes.h"
-#include "Profiling/FMovingAverageSampler.h"
+#include "Profiling/TMovingAverageSampler.h"
 
 /**
- * @brief 长连接心跳保活与对端失步超时侦测器（内置 GameCore FMovingAverageSampler 平滑 RTT）
+ * @brief 长连接心跳保活与对端失步超时侦测器（内置 GameCore TMovingAverageSampler 平滑 RTT）
  */
 class GAMENETSERVICE_API FNetHeartbeatKeeper final {
 public:
@@ -74,7 +74,7 @@ public:
     }
 
     /**
-     * @brief 查询滑动窗口平滑后的平均往返延迟毫秒数（基于 GameCore FMovingAverageSampler）
+     * @brief 查询滑动窗口平滑后的平均往返延迟毫秒数（基于 GameCore TMovingAverageSampler）
      * @return 平滑平均 RTT（毫秒），尚未完成采样时为 0
      */
     [[nodiscard]] float GetAverageRttMilliseconds() const noexcept {
@@ -91,7 +91,7 @@ public:
 
 private:
     FNetHeartbeatConfig Config;
-    FMovingAverageSampler<RTT_AVERAGE_WINDOW_SIZE> RttSampler;
+    TMovingAverageSampler<RTT_AVERAGE_WINDOW_SIZE> RttSampler;
     float SecondsSinceLastPing{0.0f};
     float SecondsSinceLastInbound{0.0f};
     uint32 PendingPingSequenceId{0};

@@ -8,8 +8,30 @@
 #include "CoreMinimal.h"
 #include "Async/TGameCoroTask.h"
 #include "Async/FGameThreadTaskRunner.h"
-#include "Async/FThrottledTickScheduler.h"
-#include "Async/FTimeSliceScheduler.h"
+
+class FThrottledTickScheduler;
+class FTimeSliceScheduler;
+
+namespace Game::Coro::Detail {
+
+/**
+ * @brief 统一的后台计算调度与回原线程恢复执行辅助函数
+ * @param InGuard 挂起点协程帧安全守卫
+ * @param bHopBackToGameThread 完成后是否自动切回 GameThread
+ * @param ExecuteWork 后台工作闭包
+ */
+GAMECORE_API void DispatchBackgroundAwaiterWork(
+    TSharedRef<FGameCoroSuspensionGuard, ESPMode::ThreadSafe> InGuard,
+    bool bHopBackToGameThread,
+    TFunction<void()> ExecuteWork
+);
+
+/**
+ * @brief 记录后台计算传入空闭包时的中文告警日志
+ */
+GAMECORE_API void LogEmptyBackgroundWorkWarning();
+
+} // namespace Game::Coro::Detail
 
 namespace Game::Coro {
 
@@ -94,30 +116,16 @@ public:
      */
     void SuspendWithGuard(TSharedRef<FGameCoroSuspensionGuard, ESPMode::ThreadSafe> InGuard) {
         if (!Work) {
+            Detail::LogEmptyBackgroundWorkWarning();
             InGuard->AbortAndDestroyFrame();
             return;
         }
         TSharedRef<TOptional<TResult>, ESPMode::ThreadSafe> CapturedSlot = ResultSlot;
-        const bool bHopBackToGameThread = bReturnToGameThread;
-        FGameThreadTaskRunner::Run(
-            FCancellationToken::None(),
-            [InGuard, CapturedSlot, bHopBackToGameThread, BgWork = MoveTemp(Work)]() mutable {
-                if (InGuard->GetState()->ShouldAbort()) {
-                    InGuard->AbortAndDestroyFrame();
-                    return;
-                }
+        Detail::DispatchBackgroundAwaiterWork(
+            MoveTemp(InGuard),
+            bReturnToGameThread,
+            [CapturedSlot, BgWork = MoveTemp(Work)]() mutable {
                 CapturedSlot->Emplace(BgWork());
-                if (InGuard->GetState()->ShouldAbort()) {
-                    InGuard->AbortAndDestroyFrame();
-                    return;
-                }
-                if (bHopBackToGameThread && !IsInGameThread()) {
-                    FGameThreadTaskRunner::RunOnGameThread([InGuard]() {
-                        InGuard->ResumeOrAbort();
-                    });
-                } else {
-                    InGuard->ResumeOrAbort();
-                }
             }
         );
     }
@@ -135,6 +143,53 @@ private:
     TFunction<TResult()> Work;
     bool bReturnToGameThread = true;
     TSharedRef<TOptional<TResult>, ESPMode::ThreadSafe> ResultSlot;
+};
+
+/**
+ * @brief 在后台工作线程执行无返回值闭包并自动切回原线程恢复执行的 Awaiter 特化
+ */
+template <>
+class TRunOnBackgroundAwaiter<void> {
+public:
+    /**
+     * @brief 构造无返回值后台计算等待器
+     * @param InWork 后台执行闭包
+     */
+    explicit TRunOnBackgroundAwaiter(TFunction<void()> InWork)
+        : Work(MoveTemp(InWork))
+        , bReturnToGameThread(IsInGameThread()) {
+    }
+
+    /**
+     * @brief 始终挂起以投递至后台线程执行
+     * @return 恒返回 false
+     */
+    [[nodiscard]] constexpr bool await_ready() const noexcept {
+        return false;
+    }
+
+    /**
+     * @brief 挂起协程并在后台任务完成后按需切回 GameThread 恢复
+     * @param InGuard 挂起点协程帧安全守卫
+     */
+    void SuspendWithGuard(TSharedRef<FGameCoroSuspensionGuard, ESPMode::ThreadSafe> InGuard) {
+        if (!Work) {
+            Detail::LogEmptyBackgroundWorkWarning();
+            InGuard->AbortAndDestroyFrame();
+            return;
+        }
+        Detail::DispatchBackgroundAwaiterWork(MoveTemp(InGuard), bReturnToGameThread, MoveTemp(Work));
+    }
+
+    /**
+     * @brief 恢复执行空操作
+     */
+    constexpr void await_resume() const noexcept {
+    }
+
+private:
+    TFunction<void()> Work;
+    bool bReturnToGameThread = true;
 };
 
 /**

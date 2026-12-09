@@ -9,8 +9,7 @@
 #include "Config/FConfigRegistry.h"
 #include "Config/GameCompileSwitches.h"
 #include "Engine/GameInstance.h"
-
-DEFINE_LOG_CATEGORY_STATIC(LogGameCoreRegistration, Log, All);
+#include "Logging/GameCoreLog.h"
 
 namespace {
 
@@ -26,23 +25,6 @@ void RegisterCompileSwitches(FConfigRegistry& Registry) {
     Registry.RegisterConfig<bool>(FName(TEXT("Dev.CpuProfiler")), Game::Config::bEnableCpuProfiler);
 }
 
-/**
- * @brief 注册指定业务域的缓存策略默认配置项
- * @param Registry 目标配置中心实例
- * @param Domain 业务域名称（为空时记录告警并忽略）
- */
-void RegisterCacheDomainDefaults(FConfigRegistry& Registry, const FName& Domain) {
-    if (Domain.IsNone()) {
-        UE_LOG(LogGameCoreRegistration, Warning, TEXT("FGameCoreRegistration::RegisterCacheDomain ignored: Domain is None."));
-        return;
-    }
-    const FString KeyPrefix = FString::Printf(TEXT("Cache.%s."), *Domain.ToString());
-    Registry.RegisterConfig<FString>(FName(*(KeyPrefix + TEXT("Strategy"))), TEXT("auto"));
-    Registry.RegisterConfig<int64>(FName(*(KeyPrefix + TEXT("LazyMinRows"))), MAX_int64);
-    Registry.RegisterConfig<int64>(FName(*(KeyPrefix + TEXT("LruMinRows"))), MAX_int64);
-    Registry.RegisterConfig<int64>(FName(*(KeyPrefix + TEXT("LruCapacity"))), FCachePolicy::DefaultLruCapacity);
-}
-
 }  // namespace
 
 /**
@@ -54,6 +36,12 @@ void FGameCoreRegistration::RegisterAll(UGameInstance* InGameInstance) {
     if (InGameInstance != nullptr) {
         RegisterCompileSwitches(FConfigRegistry::Get(InGameInstance));
     }
+    GAMECORE_LOG(
+        LogGameCoreConfig,
+        Verbose,
+        TEXT("【核心注册】已完成编译期开关桥接键注册（含实例：%s）。"),
+        InGameInstance != nullptr ? TEXT("是") : TEXT("否")
+    );
 }
 
 /**
@@ -62,12 +50,13 @@ void FGameCoreRegistration::RegisterAll(UGameInstance* InGameInstance) {
  */
 void FGameCoreRegistration::UnregisterAll(UGameInstance* InGameInstance) {
     (void)InGameInstance;
+    GAMECORE_LOG(LogGameCoreConfig, Verbose, TEXT("【核心注册】收到 UnregisterAll 会话注销通知（全局配置项保持幂等常驻）。"));
 }
 
 /**
- * @brief 注册某业务域的缓存策略默认键（Cache.{Domain}.*，幂等；Domain 为 None 时记录 Warning 并忽略）
+ * @brief 注册某业务域的缓存策略默认键（Cache.{Domain}.*，幂等；Domain 为 None 时记录告警并忽略）
  * @param Domain 业务域名称（由游戏层提供，框架层不感知具体域名）
  */
 void FGameCoreRegistration::RegisterCacheDomain(const FName& Domain) {
-    RegisterCacheDomainDefaults(FConfigRegistry::Get(), Domain);
+    FCachePolicy::RegisterDomainDefaults(Domain);
 }

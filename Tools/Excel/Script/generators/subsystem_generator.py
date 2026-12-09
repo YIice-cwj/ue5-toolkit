@@ -8,7 +8,7 @@
 生成物遵循：
 - 15 层类结构（公开接口优先排布，1:1 实现顺序对齐）
 - 统一 GetPtr / Get 双入口（兼容 UGameInstance / UGameInstanceSubsystem / WorldContext）
-- 统一 TGameStatusResult<void> 错误透传（Game::ModuleId::Data + Game::DataErrorCodes）
+- 统一 TGameResult<void> 错误透传（Game::ModuleId::Data + Game::DataErrorCodes）
 - TCancelableScopeGuard 门闩兜底与零业务性行内注释
 """
 
@@ -110,7 +110,7 @@ def _subsystem_header_public_api(cfg: Any) -> List[str]:
         "     * 实现思路：冷启动优先读 .bin 通道，magic/版本/CRC 任一不符或表缺失即整体回落 JSON 通道；",
         f"     * 命令行 -{cfg.static_data_channel_cmd_arg}=json 可强制 JSON 通道（Cold-Start 基准与双通道对拍用）。",
         "     */",
-        "    [[nodiscard]] TGameStatusResult<void> LoadAllStaticData(bool bAsync = false);",
+        "    [[nodiscard]] TGameResult<void> LoadAllStaticData(bool bAsync = false);",
         "",
         "    /**",
         "     * @brief 查询静态数据是否已全部加载成功",
@@ -125,7 +125,7 @@ def _subsystem_header_public_api(cfg: Any) -> List[str]:
         "     *",
         "     * 实现思路：热更的数据源即磁盘 JSON，故直接走 JSON 通道，不经 .bin（避免读到落后于 JSON 的旧档）。",
         "     */",
-        "    [[nodiscard]] TGameStatusResult<void> ReloadAllStaticData();",
+        "    [[nodiscard]] TGameResult<void> ReloadAllStaticData();",
         "",
         "    /**",
         "     * @brief 获取当前数据版本号",
@@ -194,7 +194,7 @@ def _subsystem_header_static_api(cfg: Any) -> List[str]:
         "     *",
         "     * 实现思路：逐域从 JSON 装载本地容器（与运行期同源）→ 登记生成式读写器 → 逐域写入仓库 → 整体导出至内容目录。",
         "     */",
-        "    [[nodiscard]] static TGameStatusResult<void> ExportStaticDataBin();",
+        "    [[nodiscard]] static TGameResult<void> ExportStaticDataBin();",
         "",
         *doxygen_brief("静态数据重载完成事件（业务层可绑定此事件作废已缓存数据）"),
         "    FStaticDataReloadedDelegate OnStaticDataReloaded;",
@@ -216,7 +216,7 @@ def _subsystem_header_private_section(cfg: Any) -> List[str]:
         "     * @param bAsync 是否异步执行（冷启动为 false 消除竞态；热更恒为 true）",
         "     * @return 成功返回 Success，失败返回含 Game::DataErrorCodes 的 Failure",
         "     */",
-        "    [[nodiscard]] TGameStatusResult<void> BeginReloadFlow(bool bPreferBin, bool bAsync);",
+        "    [[nodiscard]] TGameResult<void> BeginReloadFlow(bool bPreferBin, bool bAsync);",
         "",
         "    /**",
         "     * @brief 原子提交新快照（发布 + 释放门闩 + 广播，零主线程深拷贝）",
@@ -360,12 +360,12 @@ def _cpp_ns_load_json(cfg: Any, cat_folders: Sequence[str], staging_params: str)
         *param_docs,
         " * @return 全部域装载成功返回 Success，否则返回首个失败结果",
         " */",
-        f"TGameStatusResult<void> LoadStagingFromJson({staging_params}) {{",
+        f"TGameResult<void> LoadStagingFromJson({staging_params}) {{",
         "    const double LoadStartSeconds = FPlatformTime::Seconds();",
     ]
     for cat in cat_folders:
         lines.extend([
-            f"    if (const TGameStatusResult<void> Res_{cat} = Out{cat}Data.LoadAllFromJson(); Res_{cat}.IsFailure()) {{",
+            f"    if (const TGameResult<void> Res_{cat} = Out{cat}Data.LoadAllFromJson(); Res_{cat}.IsFailure()) {{",
             f"        return Res_{cat};",
             "    }",
         ])
@@ -373,7 +373,7 @@ def _cpp_ns_load_json(cfg: Any, cat_folders: Sequence[str], staging_params: str)
         "",
         _emit_log(cfg, "Log", 'TEXT("【静态数据子系统】本批次数据来源：JSON 通道。")'),
         _emit_log(cfg, "Log", 'TEXT("【静态数据装载耗时】JSON 通道反序列化 %.3f ms。")', "(FPlatformTime::Seconds() - LoadStartSeconds) * 1000.0"),
-        "    return TGameStatusResult<void>::Success();",
+        "    return TGameResult<void>::Success();",
         "}",
         "",
     ]
@@ -396,22 +396,22 @@ def _cpp_ns_load_bin(cfg: Any, cat_folders: Sequence[str], staging_params: str) 
         *param_docs,
         " * @return 全部表提取成功返回 Success，否则返回失败结果",
         " */",
-        f"TGameStatusResult<void> TryLoadStagingFromBin(const FString& InBinPath, {staging_params}) {{",
+        f"TGameResult<void> TryLoadStagingFromBin(const FString& InBinPath, {staging_params}) {{",
         "    const double LoadStartSeconds = FPlatformTime::Seconds();",
         "    FStaticDataRepository Repository;",
         f"    {cfg.row_serializer_register_func}(Repository);",
         "",
-        "    const TGameStatusResult<int32> ImportResult = Repository.ImportFromFile(InBinPath);",
+        "    const TGameResult<int32> ImportResult = Repository.ImportFromFile(InBinPath);",
         "    if (ImportResult.IsFailure()) {",
         _emit_log(cfg, "Warning", 'TEXT("【静态数据子系统】.bin 通道装载失败（错误码 %d: %s），已回落 JSON 通道。")',
                   "ImportResult.GetError().ErrorCode, *ImportResult.GetError().Message", indent="        "),
-        "        return TGameStatusResult<void>::Failure(ImportResult.GetError());",
+        "        return TGameResult<void>::Failure(ImportResult.GetError());",
         "    }",
         "",
     ]
     for cat in cat_folders:
         lines.extend([
-            f"    if (const TGameStatusResult<void> ExtractRes_{cat} = Out{cat}Data.LoadAllFromRepository(Repository); ExtractRes_{cat}.IsFailure()) {{",
+            f"    if (const TGameResult<void> ExtractRes_{cat} = Out{cat}Data.LoadAllFromRepository(Repository); ExtractRes_{cat}.IsFailure()) {{",
             _emit_log(cfg, "Warning", 'TEXT("【静态数据子系统】.bin 通道表提取失败（错误码 %d: %s），已回落 JSON 通道。")',
                       f"ExtractRes_{cat}.GetError().ErrorCode, *ExtractRes_{cat}.GetError().Message", indent="        "),
             f"        return ExtractRes_{cat};",
@@ -421,7 +421,7 @@ def _cpp_ns_load_bin(cfg: Any, cat_folders: Sequence[str], staging_params: str) 
         "",
         _emit_log(cfg, "Log", 'TEXT("【静态数据子系统】本批次数据来源：.bin 通道（%s）。")', "*InBinPath"),
         _emit_log(cfg, "Log", 'TEXT("【静态数据装载耗时】.bin 通道反序列化 %.3f ms。")', "(FPlatformTime::Seconds() - LoadStartSeconds) * 1000.0"),
-        "    return TGameStatusResult<void>::Success();",
+        "    return TGameResult<void>::Success();",
         "}",
         "",
     ]
@@ -532,7 +532,7 @@ def _cpp_public_load_queries() -> List[str]:
         " * @param bAsync 是否异步执行（冷启动默认为 false 确保就绪，热重载为 true）",
         " * @return 暂存数据加载并进入提交流程返回 Success，失败返回 Failure",
         " */",
-        "TGameStatusResult<void> UStaticDataSubsystem::LoadAllStaticData(bool bAsync) {",
+        "TGameResult<void> UStaticDataSubsystem::LoadAllStaticData(bool bAsync) {",
         "    return BeginReloadFlow(ResolvePreferBinChannel(), bAsync);",
         "}",
         "",
@@ -548,7 +548,7 @@ def _cpp_public_load_queries() -> List[str]:
         " * @brief 重新加载全部静态数据（恒走后台异步预热，在线数据零触碰；成功后版本号自增并广播）",
         " * @return 暂存数据加载并进入后台预热返回 Success，失败返回 Failure",
         " */",
-        "TGameStatusResult<void> UStaticDataSubsystem::ReloadAllStaticData() {",
+        "TGameResult<void> UStaticDataSubsystem::ReloadAllStaticData() {",
         "    return BeginReloadFlow(false, true);",
         "}",
         "",
@@ -606,7 +606,7 @@ def _cpp_build_digest(cfg: Any, cat_folders: Sequence[str]) -> List[str]:
     ]
     for cat in cat_folders:
         lines.extend([
-            f"    if (const TGameStatusResult<void> AddRes_{cat} = Snapshot->{cat}Data.AddAllToRepository(Repository); AddRes_{cat}.IsFailure()) {{",
+            f"    if (const TGameResult<void> AddRes_{cat} = Snapshot->{cat}Data.AddAllToRepository(Repository); AddRes_{cat}.IsFailure()) {{",
             _emit_log(cfg, "Warning", 'TEXT("【静态数据校验】内容摘要构建失败：仓库写入失败（错误码 %d: %s）。")',
                       f"AddRes_{cat}.GetError().ErrorCode, *AddRes_{cat}.GetError().Message", indent="        "),
             "        return FStaticDataContentDigest();",
@@ -720,9 +720,9 @@ def _subsystem_cpp_editor_export(cfg: Any, cat_folders: Sequence[str], export_ar
         f" * @brief 将 {json_dir} 全量导出为运行期 .bin（Cook 前置；控制台命令 {cfg.export_bin_command} 调用）",
         " * @return 成功返回 Success，失败返回含 Game::DataErrorCodes 的 Failure",
         " */",
-        "TGameStatusResult<void> UStaticDataSubsystem::ExportStaticDataBin() {",
+        "TGameResult<void> UStaticDataSubsystem::ExportStaticDataBin() {",
         "    if constexpr (!Game::Config::bIsEditor) {",
-        "        return TGameStatusResult<void>::Failure(",
+        "        return TGameResult<void>::Failure(",
         "            Game::ModuleId::Data,",
         "            Game::DataErrorCodes::ExportDisabledInNonEditor,",
         '            TEXT("静态数据 .bin 导出仅在编辑器构建中可用")',
@@ -734,7 +734,7 @@ def _subsystem_cpp_editor_export(cfg: Any, cat_folders: Sequence[str], export_ar
         lines.append(f"    F{cat}StaticData Export{cat}Data;")
     lines += [
         "",
-        f"    const TGameStatusResult<void> JsonLoadResult = LoadStagingFromJson({export_args});",
+        f"    const TGameResult<void> JsonLoadResult = LoadStagingFromJson({export_args});",
         "    if (JsonLoadResult.IsFailure()) {",
         _emit_log(cfg, "Error", 'TEXT("【静态数据二进制导出】失败：JSON 通道装载失败（错误码 %d: %s）。")',
                   "JsonLoadResult.GetError().ErrorCode, *JsonLoadResult.GetError().Message", indent="        "),
@@ -747,7 +747,7 @@ def _subsystem_cpp_editor_export(cfg: Any, cat_folders: Sequence[str], export_ar
     ]
     for cat in cat_folders:
         lines.extend([
-            f"    if (const TGameStatusResult<void> AddRes_{cat} = Export{cat}Data.AddAllToRepository(Repository); AddRes_{cat}.IsFailure()) {{",
+            f"    if (const TGameResult<void> AddRes_{cat} = Export{cat}Data.AddAllToRepository(Repository); AddRes_{cat}.IsFailure()) {{",
             _emit_log(cfg, "Error", 'TEXT("【静态数据二进制导出】失败：仓库写入失败（错误码 %d: %s）。")',
                       f"AddRes_{cat}.GetError().ErrorCode, *AddRes_{cat}.GetError().Message", indent="        "),
             f"        return AddRes_{cat};",
@@ -757,7 +757,7 @@ def _subsystem_cpp_editor_export(cfg: Any, cat_folders: Sequence[str], export_ar
         "",
         "    const FString BinPath = GetStaticDataBinPath();",
         "    IFileManager::Get().MakeDirectory(*FPaths::GetPath(BinPath), true);",
-        "    const TGameStatusResult<void> ExportResult = Repository.ExportToFile(BinPath);",
+        "    const TGameResult<void> ExportResult = Repository.ExportToFile(BinPath);",
         "    if (ExportResult.IsFailure()) {",
         _emit_log(cfg, "Error", 'TEXT("【静态数据二进制导出】失败：写盘失败（错误码 %d: %s）: %s")',
                   "ExportResult.GetError().ErrorCode, *ExportResult.GetError().Message", "*BinPath", indent="        "),
@@ -765,7 +765,7 @@ def _subsystem_cpp_editor_export(cfg: Any, cat_folders: Sequence[str], export_ar
         "    }",
         "",
         _emit_log(cfg, "Log", 'TEXT("【静态数据二进制导出】成功：已导出 %d 张表至 %s。")', "Repository.TableCount()", "*BinPath"),
-        "    return TGameStatusResult<void>::Success();",
+        "    return TGameResult<void>::Success();",
         "}",
     ]
     return lines
@@ -791,8 +791,8 @@ def _subsystem_cpp_private_impls(cfg: Any, cat_folders: Sequence[str]) -> List[s
         " * @param bAsync 是否异步执行（冷启动为 false 消除竞态；热更恒为 true）",
         " * @return 成功返回 Success，失败返回含 Game::DataErrorCodes 的 Failure",
         " */",
-        "TGameStatusResult<void> UStaticDataSubsystem::BeginReloadFlow(bool bPreferBin, bool bAsync) {",
-        "    const TGameStatusResult<void> GateResult = SnapshotStore.TryBeginReload();",
+        "TGameResult<void> UStaticDataSubsystem::BeginReloadFlow(bool bPreferBin, bool bAsync) {",
+        "    const TGameResult<void> GateResult = SnapshotStore.TryBeginReload();",
         "    if (GateResult.IsFailure()) {",
         _emit_log(cfg, "Warning", 'TEXT("【静态数据子系统】已有重载进行中，本次请求已忽略。")', indent="        "),
         "        return GateResult;",
@@ -810,11 +810,11 @@ def _subsystem_cpp_private_impls(cfg: Any, cat_folders: Sequence[str]) -> List[s
         "",
         f"    bool bStagingLoaded = bPreferBin && TryLoadStagingFromBin(BinPath, {snapshot_staging_args}).IsSuccess();",
         "    if (!bStagingLoaded) {",
-        f"        const TGameStatusResult<void> JsonResult = LoadStagingFromJson({snapshot_staging_args});",
+        f"        const TGameResult<void> JsonResult = LoadStagingFromJson({snapshot_staging_args});",
         "        if (JsonResult.IsFailure()) {",
         _emit_log(cfg, "Warning", 'TEXT("【静态数据子系统】静态数据加载失败（错误码 %d: %s），在线数据保持原状。")',
                   "JsonResult.GetError().ErrorCode, *JsonResult.GetError().Message", indent="            "),
-        "            return TGameStatusResult<void>::Failure(",
+        "            return TGameResult<void>::Failure(",
         "                Game::ModuleId::Data,",
         "                Game::DataErrorCodes::StagingLoadFailed,",
         "                JsonResult.GetError().Message",
@@ -830,7 +830,7 @@ def _subsystem_cpp_private_impls(cfg: Any, cat_folders: Sequence[str]) -> List[s
         "        ReloadGuard.Dismiss();",
         "        CommitSnapshot(MoveTemp(NewSnapshot));",
         "        ReloadTicket->Release();",
-        "        return TGameStatusResult<void>::Success();",
+        "        return TGameResult<void>::Success();",
         "    }",
         "",
         "    TWeakObjectPtr<UStaticDataSubsystem> WeakThis(this);",
@@ -855,7 +855,7 @@ def _subsystem_cpp_private_impls(cfg: Any, cat_folders: Sequence[str]) -> List[s
         "            ReloadTicket->Release();",
         "        });",
         "    });",
-        "    return TGameStatusResult<void>::Success();",
+        "    return TGameResult<void>::Success();",
         "}",
         "",
         "/**",

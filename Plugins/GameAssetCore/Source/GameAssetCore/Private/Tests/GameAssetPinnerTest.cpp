@@ -35,39 +35,39 @@ bool FGameAssetPinnerLifecycleAndErrorsTest::RunTest([[maybe_unused]] const FStr
     FGameAssetPinner::Startup();
 
     const FSoftObjectPath EmptyPath;
-    const TGameStatusResult<UObject*> EmptyPinRes = FGameAssetPinner::PinAsset(EmptyPath);
+    const TGameResult<UObject*> EmptyPinRes = FGameAssetPinner::PinAsset(EmptyPath);
     TestTrue(TEXT("锁定空路径返回失败"), EmptyPinRes.IsFailure());
     TestEqual(TEXT("空路径错误码为 InvalidAssetPath (3001)"), EmptyPinRes.GetError().ErrorCode, Game::AssetErrorCodes::InvalidAssetPath);
     TestFalse(TEXT("空路径 IsAssetPinned 为假"), FGameAssetPinner::IsAssetPinned(EmptyPath));
     TestEqual(TEXT("空路径引用计数为 0"), FGameAssetPinner::GetPinRefCount(EmptyPath), 0);
     TestNull(TEXT("空路径 GetPinnedAsset 返回 nullptr"), FGameAssetPinner::GetPinnedAsset(EmptyPath));
 
-    const TGameStatusResult<void> EmptyUnpinRes = FGameAssetPinner::UnpinAsset(EmptyPath);
+    const TGameResult<void> EmptyUnpinRes = FGameAssetPinner::UnpinAsset(EmptyPath);
     TestTrue(TEXT("解除空路径返回失败"), EmptyUnpinRes.IsFailure());
     TestEqual(TEXT("解除空路径错误码为 3001"), EmptyUnpinRes.GetError().ErrorCode, Game::AssetErrorCodes::InvalidAssetPath);
 
     UGameInstance* ResidentTarget = NewObject<UGameInstance>();
     const FSoftObjectPath ResidentPath(ResidentTarget);
 
-    const TGameStatusResult<void> UnpinnedRes = FGameAssetPinner::UnpinAsset(ResidentPath);
+    const TGameResult<void> UnpinnedRes = FGameAssetPinner::UnpinAsset(ResidentPath);
     TestTrue(TEXT("解除尚未锁定的路径返回失败"), UnpinnedRes.IsFailure());
     TestEqual(TEXT("未锁定路径错误码为 AssetNotPinned (3004)"), UnpinnedRes.GetError().ErrorCode, Game::AssetErrorCodes::AssetNotPinned);
 
-    const TGameStatusResult<UObject*> MissingPinRes = FGameAssetPinner::PinAsset(
+    const TGameResult<UObject*> MissingPinRes = FGameAssetPinner::PinAsset(
         FSoftObjectPath(TEXT("/Game/__UnitTest_MissingPinAsset.__UnitTest_MissingPinAsset"))
     );
     TestTrue(TEXT("锁定不存在的磁盘路径返回失败"), MissingPinRes.IsFailure());
     TestEqual(TEXT("不存在路径锁定返回 LoadFailed (3002)"), MissingPinRes.GetError().ErrorCode, Game::AssetErrorCodes::LoadFailed);
 
     TFuture<int32> WorkerPinErrorFuture = Async(EAsyncExecution::ThreadPool, []() {
-        const TGameStatusResult<UObject*> BgPin = FGameAssetPinner::PinAsset(
+        const TGameResult<UObject*> BgPin = FGameAssetPinner::PinAsset(
             FSoftObjectPath(TEXT("/Game/__UnitTest_WorkerPinUnloaded.__UnitTest_WorkerPinUnloaded"))
         );
         return BgPin.IsFailure() ? BgPin.GetError().ErrorCode : 0;
     });
     TestEqual(TEXT("后台线程对未驻留资产请求 PinAsset 返回 InvalidThread (3005)"), WorkerPinErrorFuture.Get(), Game::AssetErrorCodes::InvalidThread);
 
-    const TGameStatusResult<UObject*> Pin1 = FGameAssetPinner::PinAsset(ResidentPath);
+    const TGameResult<UObject*> Pin1 = FGameAssetPinner::PinAsset(ResidentPath);
     TestTrue(TEXT("首次锁定驻留路径成功"), Pin1.IsSuccess());
     if (Pin1.IsSuccess()) {
         TestEqual(TEXT("PinAsset 直接返回被锁定实例指针"), Pin1.GetValue(), static_cast<UObject*>(ResidentTarget));
@@ -78,7 +78,7 @@ bool FGameAssetPinnerLifecycleAndErrorsTest::RunTest([[maybe_unused]] const FStr
     TestNull(TEXT("GetPinnedAsset<UStaticMesh> 类型不兼容返回 nullptr"), FGameAssetPinner::GetPinnedAsset<UStaticMesh>(ResidentPath));
 
     const FSoftObjectPath DiskMeshPath(TEXT("/Engine/BasicShapes/Cube1.Cube1"));
-    const TGameStatusResult<UObject*> DiskPin = FGameAssetPinner::PinAsset(DiskMeshPath);
+    const TGameResult<UObject*> DiskPin = FGameAssetPinner::PinAsset(DiskMeshPath);
     TestTrue(TEXT("锁定独立冷磁盘引擎资产 Cube1 成功"), DiskPin.IsSuccess());
     if (DiskPin.IsSuccess()) {
         TestNotNull(TEXT("锁定引擎磁盘资产返回非空 UStaticMesh"), Cast<UStaticMesh>(DiskPin.GetValue()));
@@ -97,7 +97,7 @@ bool FGameAssetPinnerLifecycleAndErrorsTest::RunTest([[maybe_unused]] const FStr
     TestFalse(TEXT("工作线程归零解除后磁盘资产不再处于常驻态"), FGameAssetPinner::IsAssetPinned(DiskMeshPath));
     TestEqual(TEXT("解除磁盘资产后全局常驻总数为 1"), FGameAssetPinner::GetTotalPinnedCount(), 1);
 
-    const TGameStatusResult<UObject*> Pin2 = FGameAssetPinner::PinAsset(ResidentPath);
+    const TGameResult<UObject*> Pin2 = FGameAssetPinner::PinAsset(ResidentPath);
     TestTrue(TEXT("重复锁定递增引用计数成功"), Pin2.IsSuccess());
     TestEqual(TEXT("重复锁定后引用计数为 2"), FGameAssetPinner::GetPinRefCount(ResidentPath), 2);
 
@@ -163,7 +163,7 @@ bool FGameAssetPinnerGarbageCollectionSurvivalTest::RunTest([[maybe_unused]] con
         UnrootedWeak = UnrootedObject;
         PinnedTransientPath = FSoftObjectPath(UnrootedObject);
 
-        const TGameStatusResult<UObject*> PinRes = FGameAssetPinner::PinAsset(PinnedTransientPath);
+        const TGameResult<UObject*> PinRes = FGameAssetPinner::PinAsset(PinnedTransientPath);
         TestTrue(TEXT("无根临时对象加入常驻保活成功"), PinRes.IsSuccess());
     }
 
@@ -202,11 +202,11 @@ bool FGameAssetPinnerConcurrencyAndScopedTest::RunTest([[maybe_unused]] const FS
     constexpr int32 LoopsPerWorker = 500;
     ParallelFor(WorkerCount, [&SharedPath, SharedResident](int32) {
         for (int32 Iteration = 0; Iteration < LoopsPerWorker; ++Iteration) {
-            const TGameStatusResult<UObject*> Res = FGameAssetPinner::PinAsset(SharedPath);
+            const TGameResult<UObject*> Res = FGameAssetPinner::PinAsset(SharedPath);
             check(Res.IsSuccess() && Res.GetValue() == SharedResident);
             check(FGameAssetPinner::IsAssetPinned(SharedPath));
             check(FGameAssetPinner::GetPinRefCount(SharedPath) >= 2);
-            const TGameStatusResult<void> UnpinRes = FGameAssetPinner::UnpinAsset(SharedPath);
+            const TGameResult<void> UnpinRes = FGameAssetPinner::UnpinAsset(SharedPath);
             check(UnpinRes.IsSuccess());
         }
     });
@@ -216,11 +216,11 @@ bool FGameAssetPinnerConcurrencyAndScopedTest::RunTest([[maybe_unused]] const FS
 
     UGameInstance* WorkerOnlyResident = NewObject<UGameInstance>();
     const FSoftObjectPath WorkerOnlyPath(WorkerOnlyResident);
-    TFuture<TGameStatusResult<UObject*>> WorkerFirstPinFuture =
+    TFuture<TGameResult<UObject*>> WorkerFirstPinFuture =
         Async(EAsyncExecution::ThreadPool, [WorkerOnlyPath]() {
             return FGameAssetPinner::PinAsset(WorkerOnlyPath);
         });
-    const TGameStatusResult<UObject*> WorkerFirstPinRes = WorkerFirstPinFuture.Get();
+    const TGameResult<UObject*> WorkerFirstPinRes = WorkerFirstPinFuture.Get();
     TestTrue(TEXT("工作线程对未建项已驻留资产首次 PinAsset 被拒绝"), WorkerFirstPinRes.IsFailure());
     TestEqual(
         TEXT("工作线程首次 PinAsset 返回 InvalidThread 错误码"),

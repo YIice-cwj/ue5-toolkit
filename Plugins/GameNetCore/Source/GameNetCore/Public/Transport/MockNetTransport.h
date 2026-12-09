@@ -36,7 +36,7 @@ public:
      * @param Endpoint 非空虚拟端点标识（如 "mock://standalone"）
      * @return 连接成功返回成功态，端点为空或拒绝连接时返回对应错误
      */
-    TGameStatusResult<void> Connect(const FString& Endpoint) override;
+    TGameResult<void> Connect(const FString& Endpoint) override;
 
     /**
      * @brief 断开内存虚拟连接并清空待派发回环队列
@@ -51,7 +51,7 @@ public:
      * @param Payload 负载字节切片
      * @return 已连接且报文头合法时返回成功态，否则返回对应错误
      */
-    TGameStatusResult<void> Send(const FNetPacketHeader& Header, TConstArrayView<uint8> Payload) override;
+    TGameResult<void> Send(const FNetPacketHeader& Header, TConstArrayView<uint8> Payload) override;
 
     /**
      * @brief 查询当前内存虚拟连接状态

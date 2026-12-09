@@ -33,7 +33,7 @@ public:
     };
 
 public:
-    static constexpr float MIN_SMOOTH_TIME = 0.0001f;
+    static constexpr float MinSmoothTime = 0.0001f;
 
 public:
     FGameMath() = delete;

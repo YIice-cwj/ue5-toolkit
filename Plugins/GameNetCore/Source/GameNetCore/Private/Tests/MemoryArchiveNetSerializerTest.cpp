@@ -37,7 +37,7 @@ bool FGameNetMemoryArchiveSerializerTest::RunTest([[maybe_unused]] const FString
     const FMemoryArchiveNetSerializer BinarySerializer;
 
     TArray<uint8> DirtyBuffer = {0xAA, 0xBB};
-    const TGameStatusResult<void> NullDataRes = BinarySerializer.SerializeToBuffer(nullptr, StructMeta, DirtyBuffer);
+    const TGameResult<void> NullDataRes = BinarySerializer.SerializeToBuffer(nullptr, StructMeta, DirtyBuffer);
     TestTrue(TEXT("二进制序列化空数据指针返回失败态"), NullDataRes.IsFailure());
     TestEqual(TEXT("失败时清空脏目标缓冲"), DirtyBuffer.Num(), 0);
     TestEqual(TEXT("错误归属为 Game::ModuleId::Net"), NullDataRes.GetError().ModuleId, Game::ModuleId::Net);
@@ -48,13 +48,13 @@ bool FGameNetMemoryArchiveSerializerTest::RunTest([[maybe_unused]] const FString
     );
     TestTrue(TEXT("二进制序列化空类型指针返回失败态"), BinarySerializer.Serialize(&Expected, nullptr).IsFailure());
 
-    const TGameStatusResult<TArray<uint8>> BinaryBytes = BinarySerializer.SerializeStruct(Expected);
+    const TGameResult<TArray<uint8>> BinaryBytes = BinarySerializer.SerializeStruct(Expected);
     TestTrue(TEXT("UE 二进制 Archive 序列化成功"), BinaryBytes.IsSuccess() && !BinaryBytes.GetValue().IsEmpty());
     if (BinaryBytes.IsFailure()) {
         return false;
     }
 
-    const TGameStatusResult<FGameNetTestPurchaseRsp> BinaryDecoded =
+    const TGameResult<FGameNetTestPurchaseRsp> BinaryDecoded =
         BinarySerializer.DeserializeStruct<FGameNetTestPurchaseRsp>(BinaryBytes.GetValue());
     TestTrue(TEXT("UE 二进制 Archive 反序列化成功"), BinaryDecoded.IsSuccess());
     if (BinaryDecoded.IsFailure()) {
@@ -88,12 +88,12 @@ bool FGameNetMemoryArchiveSerializerTest::RunTest([[maybe_unused]] const FString
 
     TArray<uint8> ReusedBuffer;
     ReusedBuffer.Reserve(256);
-    const TGameStatusResult<void> BufResult = BinarySerializer.SerializeStructTo(Expected, ReusedBuffer);
+    const TGameResult<void> BufResult = BinarySerializer.SerializeStructTo(Expected, ReusedBuffer);
     TestTrue(TEXT("SerializeStructTo 成功写入复用缓冲区"), BufResult.IsSuccess());
     TestEqual(TEXT("复用缓冲区字节与标准序列化产物完全一致"), ReusedBuffer, BinaryBytes.GetValue());
 
     FGameNetTestPurchaseRsp DirectDecoded;
-    const TGameStatusResult<void> DirectResult = BinarySerializer.DeserializeStructTo(ReusedBuffer, DirectDecoded);
+    const TGameResult<void> DirectResult = BinarySerializer.DeserializeStructTo(ReusedBuffer, DirectDecoded);
     TestTrue(TEXT("DeserializeStructTo 成功就地填充目标结构"), DirectResult.IsSuccess());
     TestEqual(TEXT("就地反序列化字段值精确匹配"), DirectDecoded.RemainingGold, Expected.RemainingGold);
 

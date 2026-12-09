@@ -30,7 +30,7 @@ public:
      * @param OutBytes 目标写入字节数组（复用已有容量，避免重复堆分配）
      * @return 编码成功返回成功态，失败返回对应错误
      */
-    [[nodiscard]] TGameStatusResult<void> SerializeToBuffer(
+    [[nodiscard]] TGameResult<void> SerializeToBuffer(
         const void* StructData,
         const UStruct* StructType,
         TArray<uint8>& OutBytes
@@ -43,7 +43,7 @@ public:
      * @param OutStructData 已初始化的目标结构体内存首地址
      * @return JSON 语法合法且字段转换成功返回成功态，否则返回对应错误
      */
-    [[nodiscard]] TGameStatusResult<void> Deserialize(
+    [[nodiscard]] TGameResult<void> Deserialize(
         TConstArrayView<uint8> InBytes,
         const UStruct* StructType,
         void* OutStructData

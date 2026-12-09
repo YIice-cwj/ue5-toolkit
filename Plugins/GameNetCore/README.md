@@ -60,7 +60,7 @@ MockTransport.Tick(0.016f);
 
 ### 序列化契约
 
-- `INetSerializer` 以单一纯虚 `SerializeToBuffer` / `Deserialize` 返回 `TGameStatusResult<void>`，基类提供非虚 `Serialize` 与强类型模板。
+- `INetSerializer` 以单一纯虚 `SerializeToBuffer` / `Deserialize` 返回 `TGameResult<void>`，基类提供非虚 `Serialize` 与强类型模板。
 - `FJsonNetSerializer` 输出紧凑 UTF-8 JSON；`FMemoryArchiveNetSerializer` 使用二进制 Archive。
 - 二进制 Archive 反序列化时禁用隐式 `StaticLoadObject`，避免不可信字节流触发资产加载。
 

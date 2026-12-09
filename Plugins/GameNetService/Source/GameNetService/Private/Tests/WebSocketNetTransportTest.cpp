@@ -433,12 +433,12 @@ bool FGameNetWebSocketTransportTest::RunTest([[maybe_unused]] const FString& Par
     TestEqual(TEXT("重入切代际后旧粘包次帧 8002 绝不跨代际泄漏"), CrossGenerationLeakCount, 0);
     TestEqual(TEXT("重建的新代际连接保持 Connected"), Transport.GetState(), ENetConnectionState::Connected);
 
-    const TGameStatusResult<void> DuplicateConnectRes = Transport.Connect(TEXT("wss://gate.example.com/dup"));
+    const TGameResult<void> DuplicateConnectRes = Transport.Connect(TEXT("wss://gate.example.com/dup"));
     TestTrue(TEXT("已连接状态下重复 Connect 返回失败"), DuplicateConnectRes.IsFailure());
 
     FNetPacketHeader BadHeader;
     BadHeader.Magic = 0x1234;
-    const TGameStatusResult<void> BadHeaderSendRes = Transport.Send(BadHeader, TConstArrayView<uint8>{});
+    const TGameResult<void> BadHeaderSendRes = Transport.Send(BadHeader, TConstArrayView<uint8>{});
     TestTrue(TEXT("发送非法魔数报文头被拒绝"), BadHeaderSendRes.IsFailure());
     if (BadHeaderSendRes.IsFailure()) {
         TestEqual(TEXT("非法报文头错误码精确"), BadHeaderSendRes.GetError().ErrorCode, Game::NetErrorCodes::InvalidPacketHeader);
@@ -462,7 +462,7 @@ bool FGameNetWebSocketTransportTest::RunTest([[maybe_unused]] const FString& Par
 
     FNetPacketHeader ValidHeader;
     ValidHeader.MessageId = 9001u;
-    const TGameStatusResult<void> DisconnectedSendRes = Transport.Send(ValidHeader, TConstArrayView<uint8>{});
+    const TGameResult<void> DisconnectedSendRes = Transport.Send(ValidHeader, TConstArrayView<uint8>{});
     TestTrue(TEXT("断线态 Send 返回失败"), DisconnectedSendRes.IsFailure());
     if (DisconnectedSendRes.IsFailure()) {
         TestEqual(TEXT("断线态 Send 错误码为 NotConnected"), DisconnectedSendRes.GetError().ErrorCode, Game::NetErrorCodes::NotConnected);

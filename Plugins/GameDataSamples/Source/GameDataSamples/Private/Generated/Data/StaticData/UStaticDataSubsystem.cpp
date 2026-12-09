@@ -54,18 +54,18 @@ bool ResolvePreferBinChannel() {
  * @param OutShopData Shop 域暂存容器
  * @return 全部域装载成功返回 Success，否则返回首个失败结果
  */
-TGameStatusResult<void> LoadStagingFromJson(FItemStaticData& OutItemData, FShopStaticData& OutShopData) {
+TGameResult<void> LoadStagingFromJson(FItemStaticData& OutItemData, FShopStaticData& OutShopData) {
     const double LoadStartSeconds = FPlatformTime::Seconds();
-    if (const TGameStatusResult<void> Res_Item = OutItemData.LoadAllFromJson(); Res_Item.IsFailure()) {
+    if (const TGameResult<void> Res_Item = OutItemData.LoadAllFromJson(); Res_Item.IsFailure()) {
         return Res_Item;
     }
-    if (const TGameStatusResult<void> Res_Shop = OutShopData.LoadAllFromJson(); Res_Shop.IsFailure()) {
+    if (const TGameResult<void> Res_Shop = OutShopData.LoadAllFromJson(); Res_Shop.IsFailure()) {
         return Res_Shop;
     }
 
     GAME_LOG(Log, TEXT("【静态数据子系统】本批次数据来源：JSON 通道。"));
     GAME_LOG(Log, TEXT("【静态数据装载耗时】JSON 通道反序列化 %.3f ms。"), (FPlatformTime::Seconds() - LoadStartSeconds) * 1000.0);
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /**
@@ -75,29 +75,29 @@ TGameStatusResult<void> LoadStagingFromJson(FItemStaticData& OutItemData, FShopS
  * @param OutShopData Shop 域暂存容器
  * @return 全部表提取成功返回 Success，否则返回失败结果
  */
-TGameStatusResult<void> TryLoadStagingFromBin(const FString& InBinPath, FItemStaticData& OutItemData, FShopStaticData& OutShopData) {
+TGameResult<void> TryLoadStagingFromBin(const FString& InBinPath, FItemStaticData& OutItemData, FShopStaticData& OutShopData) {
     const double LoadStartSeconds = FPlatformTime::Seconds();
     FStaticDataRepository Repository;
     RegisterGameStaticDataRowSerializers(Repository);
 
-    const TGameStatusResult<int32> ImportResult = Repository.ImportFromFile(InBinPath);
+    const TGameResult<int32> ImportResult = Repository.ImportFromFile(InBinPath);
     if (ImportResult.IsFailure()) {
         GAME_LOG(Warning, TEXT("【静态数据子系统】.bin 通道装载失败（错误码 %d: %s），已回落 JSON 通道。"), ImportResult.GetError().ErrorCode, *ImportResult.GetError().Message);
-        return TGameStatusResult<void>::Failure(ImportResult.GetError());
+        return TGameResult<void>::Failure(ImportResult.GetError());
     }
 
-    if (const TGameStatusResult<void> ExtractRes_Item = OutItemData.LoadAllFromRepository(Repository); ExtractRes_Item.IsFailure()) {
+    if (const TGameResult<void> ExtractRes_Item = OutItemData.LoadAllFromRepository(Repository); ExtractRes_Item.IsFailure()) {
         GAME_LOG(Warning, TEXT("【静态数据子系统】.bin 通道表提取失败（错误码 %d: %s），已回落 JSON 通道。"), ExtractRes_Item.GetError().ErrorCode, *ExtractRes_Item.GetError().Message);
         return ExtractRes_Item;
     }
-    if (const TGameStatusResult<void> ExtractRes_Shop = OutShopData.LoadAllFromRepository(Repository); ExtractRes_Shop.IsFailure()) {
+    if (const TGameResult<void> ExtractRes_Shop = OutShopData.LoadAllFromRepository(Repository); ExtractRes_Shop.IsFailure()) {
         GAME_LOG(Warning, TEXT("【静态数据子系统】.bin 通道表提取失败（错误码 %d: %s），已回落 JSON 通道。"), ExtractRes_Shop.GetError().ErrorCode, *ExtractRes_Shop.GetError().Message);
         return ExtractRes_Shop;
     }
 
     GAME_LOG(Log, TEXT("【静态数据子系统】本批次数据来源：.bin 通道（%s）。"), *InBinPath);
     GAME_LOG(Log, TEXT("【静态数据装载耗时】.bin 通道反序列化 %.3f ms。"), (FPlatformTime::Seconds() - LoadStartSeconds) * 1000.0);
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /**
@@ -153,7 +153,7 @@ void UStaticDataSubsystem::Deinitialize() {
  * @param bAsync 是否异步执行（冷启动默认为 false 确保就绪，热重载为 true）
  * @return 暂存数据加载并进入提交流程返回 Success，失败返回 Failure
  */
-TGameStatusResult<void> UStaticDataSubsystem::LoadAllStaticData(bool bAsync) {
+TGameResult<void> UStaticDataSubsystem::LoadAllStaticData(bool bAsync) {
     return BeginReloadFlow(ResolvePreferBinChannel(), bAsync);
 }
 
@@ -169,7 +169,7 @@ bool UStaticDataSubsystem::IsAllDataLoaded() const {
  * @brief 重新加载全部静态数据（恒走后台异步预热，在线数据零触碰；成功后版本号自增并广播）
  * @return 暂存数据加载并进入后台预热返回 Success，失败返回 Failure
  */
-TGameStatusResult<void> UStaticDataSubsystem::ReloadAllStaticData() {
+TGameResult<void> UStaticDataSubsystem::ReloadAllStaticData() {
     return BeginReloadFlow(false, true);
 }
 
@@ -213,11 +213,11 @@ FStaticDataContentDigest UStaticDataSubsystem::BuildLoadedContentDigest() const 
     FStaticDataRepository Repository;
     RegisterGameStaticDataRowSerializers(Repository);
 
-    if (const TGameStatusResult<void> AddRes_Item = Snapshot->ItemData.AddAllToRepository(Repository); AddRes_Item.IsFailure()) {
+    if (const TGameResult<void> AddRes_Item = Snapshot->ItemData.AddAllToRepository(Repository); AddRes_Item.IsFailure()) {
         GAME_LOG(Warning, TEXT("【静态数据校验】内容摘要构建失败：仓库写入失败（错误码 %d: %s）。"), AddRes_Item.GetError().ErrorCode, *AddRes_Item.GetError().Message);
         return FStaticDataContentDigest();
     }
-    if (const TGameStatusResult<void> AddRes_Shop = Snapshot->ShopData.AddAllToRepository(Repository); AddRes_Shop.IsFailure()) {
+    if (const TGameResult<void> AddRes_Shop = Snapshot->ShopData.AddAllToRepository(Repository); AddRes_Shop.IsFailure()) {
         GAME_LOG(Warning, TEXT("【静态数据校验】内容摘要构建失败：仓库写入失败（错误码 %d: %s）。"), AddRes_Shop.GetError().ErrorCode, *AddRes_Shop.GetError().Message);
         return FStaticDataContentDigest();
     }
@@ -291,9 +291,9 @@ void UStaticDataSubsystem::ReloadAllWorldStaticData() {
  * @brief 将 DataTables_Json 全量导出为运行期 .bin（Cook 前置；控制台命令 Game.ExportStaticDataBin 调用）
  * @return 成功返回 Success，失败返回含 Game::DataErrorCodes 的 Failure
  */
-TGameStatusResult<void> UStaticDataSubsystem::ExportStaticDataBin() {
+TGameResult<void> UStaticDataSubsystem::ExportStaticDataBin() {
     if constexpr (!Game::Config::bIsEditor) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Data,
             Game::DataErrorCodes::ExportDisabledInNonEditor,
             TEXT("静态数据 .bin 导出仅在编辑器构建中可用")
@@ -303,7 +303,7 @@ TGameStatusResult<void> UStaticDataSubsystem::ExportStaticDataBin() {
     FItemStaticData ExportItemData;
     FShopStaticData ExportShopData;
 
-    const TGameStatusResult<void> JsonLoadResult = LoadStagingFromJson(ExportItemData, ExportShopData);
+    const TGameResult<void> JsonLoadResult = LoadStagingFromJson(ExportItemData, ExportShopData);
     if (JsonLoadResult.IsFailure()) {
         GAME_LOG(Error, TEXT("【静态数据二进制导出】失败：JSON 通道装载失败（错误码 %d: %s）。"), JsonLoadResult.GetError().ErrorCode, *JsonLoadResult.GetError().Message);
         return JsonLoadResult;
@@ -312,25 +312,25 @@ TGameStatusResult<void> UStaticDataSubsystem::ExportStaticDataBin() {
     FStaticDataRepository Repository;
     RegisterGameStaticDataRowSerializers(Repository);
 
-    if (const TGameStatusResult<void> AddRes_Item = ExportItemData.AddAllToRepository(Repository); AddRes_Item.IsFailure()) {
+    if (const TGameResult<void> AddRes_Item = ExportItemData.AddAllToRepository(Repository); AddRes_Item.IsFailure()) {
         GAME_LOG(Error, TEXT("【静态数据二进制导出】失败：仓库写入失败（错误码 %d: %s）。"), AddRes_Item.GetError().ErrorCode, *AddRes_Item.GetError().Message);
         return AddRes_Item;
     }
-    if (const TGameStatusResult<void> AddRes_Shop = ExportShopData.AddAllToRepository(Repository); AddRes_Shop.IsFailure()) {
+    if (const TGameResult<void> AddRes_Shop = ExportShopData.AddAllToRepository(Repository); AddRes_Shop.IsFailure()) {
         GAME_LOG(Error, TEXT("【静态数据二进制导出】失败：仓库写入失败（错误码 %d: %s）。"), AddRes_Shop.GetError().ErrorCode, *AddRes_Shop.GetError().Message);
         return AddRes_Shop;
     }
 
     const FString BinPath = GetStaticDataBinPath();
     IFileManager::Get().MakeDirectory(*FPaths::GetPath(BinPath), true);
-    const TGameStatusResult<void> ExportResult = Repository.ExportToFile(BinPath);
+    const TGameResult<void> ExportResult = Repository.ExportToFile(BinPath);
     if (ExportResult.IsFailure()) {
         GAME_LOG(Error, TEXT("【静态数据二进制导出】失败：写盘失败（错误码 %d: %s）: %s"), ExportResult.GetError().ErrorCode, *ExportResult.GetError().Message, *BinPath);
         return ExportResult;
     }
 
     GAME_LOG(Log, TEXT("【静态数据二进制导出】成功：已导出 %d 张表至 %s。"), Repository.TableCount(), *BinPath);
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /* -------------------------------------------------------------------------
@@ -343,8 +343,8 @@ TGameStatusResult<void> UStaticDataSubsystem::ExportStaticDataBin() {
  * @param bAsync 是否异步执行（冷启动为 false 消除竞态；热更恒为 true）
  * @return 成功返回 Success，失败返回含 Game::DataErrorCodes 的 Failure
  */
-TGameStatusResult<void> UStaticDataSubsystem::BeginReloadFlow(bool bPreferBin, bool bAsync) {
-    const TGameStatusResult<void> GateResult = SnapshotStore.TryBeginReload();
+TGameResult<void> UStaticDataSubsystem::BeginReloadFlow(bool bPreferBin, bool bAsync) {
+    const TGameResult<void> GateResult = SnapshotStore.TryBeginReload();
     if (GateResult.IsFailure()) {
         GAME_LOG(Warning, TEXT("【静态数据子系统】已有重载进行中，本次请求已忽略。"));
         return GateResult;
@@ -362,10 +362,10 @@ TGameStatusResult<void> UStaticDataSubsystem::BeginReloadFlow(bool bPreferBin, b
 
     bool bStagingLoaded = bPreferBin && TryLoadStagingFromBin(BinPath, NewSnapshot->ItemData, NewSnapshot->ShopData).IsSuccess();
     if (!bStagingLoaded) {
-        const TGameStatusResult<void> JsonResult = LoadStagingFromJson(NewSnapshot->ItemData, NewSnapshot->ShopData);
+        const TGameResult<void> JsonResult = LoadStagingFromJson(NewSnapshot->ItemData, NewSnapshot->ShopData);
         if (JsonResult.IsFailure()) {
             GAME_LOG(Warning, TEXT("【静态数据子系统】静态数据加载失败（错误码 %d: %s），在线数据保持原状。"), JsonResult.GetError().ErrorCode, *JsonResult.GetError().Message);
-            return TGameStatusResult<void>::Failure(
+            return TGameResult<void>::Failure(
                 Game::ModuleId::Data,
                 Game::DataErrorCodes::StagingLoadFailed,
                 JsonResult.GetError().Message
@@ -379,7 +379,7 @@ TGameStatusResult<void> UStaticDataSubsystem::BeginReloadFlow(bool bPreferBin, b
         ReloadGuard.Dismiss();
         CommitSnapshot(MoveTemp(NewSnapshot));
         ReloadTicket->Release();
-        return TGameStatusResult<void>::Success();
+        return TGameResult<void>::Success();
     }
 
     TWeakObjectPtr<UStaticDataSubsystem> WeakThis(this);
@@ -402,7 +402,7 @@ TGameStatusResult<void> UStaticDataSubsystem::BeginReloadFlow(bool bPreferBin, b
             ReloadTicket->Release();
         });
     });
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /**

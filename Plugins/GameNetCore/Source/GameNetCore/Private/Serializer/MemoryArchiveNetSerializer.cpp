@@ -16,14 +16,14 @@
  * @param OutBytes 目标写入字节数组（就地清空并复用已有容量；失败时保持清空）
  * @return 写入成功且无归档错误时返回成功态，失败返回对应错误
  */
-TGameStatusResult<void> FMemoryArchiveNetSerializer::SerializeToBuffer(
+TGameResult<void> FMemoryArchiveNetSerializer::SerializeToBuffer(
     const void* StructData,
     const UStruct* StructType,
     TArray<uint8>& OutBytes
 ) const {
     if (StructData == nullptr || StructType == nullptr) {
         OutBytes.Reset();
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::SerializationFailed,
             TEXT("StructData or StructType is null")
@@ -39,13 +39,13 @@ TGameStatusResult<void> FMemoryArchiveNetSerializer::SerializeToBuffer(
     if (MemoryWriter.IsError() || ProxyWriter.IsError()) {
         OutBytes.Reset();
         GAME_LOG_THROTTLE(1.0, Warning, TEXT("[ArchiveSerializer] 二进制归档写入出错: Target=%s"), *StructType->GetName());
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::SerializationFailed,
             TEXT("Binary serialization archive error")
         );
     }
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /**
@@ -55,13 +55,13 @@ TGameStatusResult<void> FMemoryArchiveNetSerializer::SerializeToBuffer(
  * @param OutStructData 已初始化的目标结构体内存首地址
  * @return 完整精确消费输入字节且无归档错误时返回成功态，否则返回对应错误
  */
-TGameStatusResult<void> FMemoryArchiveNetSerializer::Deserialize(
+TGameResult<void> FMemoryArchiveNetSerializer::Deserialize(
     TConstArrayView<uint8> InBytes,
     const UStruct* StructType,
     void* OutStructData
 ) const {
     if (StructType == nullptr || OutStructData == nullptr) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::SerializationFailed,
             TEXT("StructType or OutStructData is null")
@@ -85,7 +85,7 @@ TGameStatusResult<void> FMemoryArchiveNetSerializer::Deserialize(
             *StructType->GetName(),
             InBytes.Num()
         );
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::SerializationFailed,
             TEXT("Binary deserialization archive corrupted")
@@ -100,12 +100,12 @@ TGameStatusResult<void> FMemoryArchiveNetSerializer::Deserialize(
             *StructType->GetName(),
             InBytes.Num()
         );
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::SerializationFailed,
             TEXT("Trailing unexpected bytes in archive stream")
         );
     }
 
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }

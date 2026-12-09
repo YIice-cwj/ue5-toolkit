@@ -126,7 +126,7 @@ bool FGameCloudSaveSubsystemTest::RunTest([[maybe_unused]] const FString& Parame
             [[maybe_unused]] const FNetPacketHeader& Header,
             TConstArrayView<uint8> ReqBytes
         ) -> TOptional<TArray<uint8>> {
-            const TGameStatusResult<FGameCloudSaveUploadReq> Req =
+            const TGameResult<FGameCloudSaveUploadReq> Req =
                 NetService.GetSerializer()->DeserializeStruct<FGameCloudSaveUploadReq>(ReqBytes);
             if (Req.IsFailure()) {
                 return NullOpt;
@@ -145,7 +145,7 @@ bool FGameCloudSaveSubsystemTest::RunTest([[maybe_unused]] const FString& Parame
                 Rsp.CloudTimestamp = Req.GetValue().SaveTimestamp;
             }
 
-            const TGameStatusResult<TArray<uint8>> EncodedRsp = NetService.GetSerializer()->SerializeStruct(Rsp);
+            const TGameResult<TArray<uint8>> EncodedRsp = NetService.GetSerializer()->SerializeStruct(Rsp);
             return EncodedRsp.IsSuccess() ? EncodedRsp.GetValue() : TOptional<TArray<uint8>>{};
         }
     );
@@ -164,7 +164,7 @@ bool FGameCloudSaveSubsystemTest::RunTest([[maybe_unused]] const FString& Parame
             if (bDropDownloadRequest) {
                 return NullOpt;
             }
-            const TGameStatusResult<FGameCloudSaveDownloadReq> Req =
+            const TGameResult<FGameCloudSaveDownloadReq> Req =
                 NetService.GetSerializer()->DeserializeStruct<FGameCloudSaveDownloadReq>(ReqBytes);
             if (Req.IsFailure()) {
                 return NullOpt;
@@ -184,7 +184,7 @@ bool FGameCloudSaveSubsystemTest::RunTest([[maybe_unused]] const FString& Parame
                 Rsp.ErrorMessage = TEXT("SlotNotFoundOnCloud");
             }
 
-            const TGameStatusResult<TArray<uint8>> EncodedRsp = NetService.GetSerializer()->SerializeStruct(Rsp);
+            const TGameResult<TArray<uint8>> EncodedRsp = NetService.GetSerializer()->SerializeStruct(Rsp);
             if (bCaptureDownloadResponse && EncodedRsp.IsSuccess()) {
                 CapturedDownloadSequenceId = Header.SequenceId;
                 CapturedDownloadRspBytes = EncodedRsp.GetValue();
@@ -201,7 +201,7 @@ bool FGameCloudSaveSubsystemTest::RunTest([[maybe_unused]] const FString& Parame
             [[maybe_unused]] const FNetPacketHeader& Header,
             TConstArrayView<uint8> ReqBytes
         ) -> TOptional<TArray<uint8>> {
-            const TGameStatusResult<FGameCloudSaveQueryReq> Req =
+            const TGameResult<FGameCloudSaveQueryReq> Req =
                 NetService.GetSerializer()->DeserializeStruct<FGameCloudSaveQueryReq>(ReqBytes);
             if (Req.IsFailure()) {
                 return NullOpt;
@@ -224,7 +224,7 @@ bool FGameCloudSaveSubsystemTest::RunTest([[maybe_unused]] const FString& Parame
                 Rsp.bExistsOnCloud = false;
             }
 
-            const TGameStatusResult<TArray<uint8>> EncodedRsp = NetService.GetSerializer()->SerializeStruct(Rsp);
+            const TGameResult<TArray<uint8>> EncodedRsp = NetService.GetSerializer()->SerializeStruct(Rsp);
             return EncodedRsp.IsSuccess() ? EncodedRsp.GetValue() : TOptional<TArray<uint8>>{};
         }
     );
@@ -716,7 +716,7 @@ bool FGameCloudSaveSubsystemTest::RunTest([[maybe_unused]] const FString& Parame
         );
 
         bool bSkippedLocalWrite = true;
-        const TGameStatusResult<void> LocalWriteRes = FSaveGameFileIO::WriteSlotBytes(
+        const TGameResult<void> LocalWriteRes = FSaveGameFileIO::WriteSlotBytes(
             LocalProtectedSlot,
             HealthyLocalBytes,
             PendingLocalGen,
@@ -729,8 +729,8 @@ bool FGameCloudSaveSubsystemTest::RunTest([[maybe_unused]] const FString& Parame
         TestFalse(TEXT("在途本地写盘未被误判为过期跳过"), bSkippedLocalWrite);
         TestTrue(TEXT("本地存档落盘保留成功"), SaveSys->DoesSaveSlotExist(LocalProtectedSlot));
 
-        TGameStatusResult<FString> StagedA = FSaveGameFileIO::WriteStagedSlotBytes(LocalProtectedSlot, HealthyLocalBytes);
-        TGameStatusResult<FString> StagedB = FSaveGameFileIO::WriteStagedSlotBytes(LocalProtectedSlot, HealthyLocalBytes);
+        TGameResult<FString> StagedA = FSaveGameFileIO::WriteStagedSlotBytes(LocalProtectedSlot, HealthyLocalBytes);
+        TGameResult<FString> StagedB = FSaveGameFileIO::WriteStagedSlotBytes(LocalProtectedSlot, HealthyLocalBytes);
         TestTrue(TEXT("同槽位并发暂存写入 A 成功"), StagedA.IsSuccess() && !StagedA.GetValue().IsEmpty());
         TestTrue(TEXT("同槽位并发暂存写入 B 成功"), StagedB.IsSuccess() && !StagedB.GetValue().IsEmpty());
         if (StagedA.IsSuccess() && StagedB.IsSuccess()) {
@@ -742,15 +742,15 @@ bool FGameCloudSaveSubsystemTest::RunTest([[maybe_unused]] const FString& Parame
 
         RuntimeGold = 44444;
         TestTrue(TEXT("事务提交失败回滚基准本地档保存成功"), SaveSys->SaveGameToSlot(LocalProtectedSlot).IsSuccess());
-        TGameStatusResult<UGameSaveArchive*> ParsedArchiveRes = SaveSys->DeserializeAndValidateArchive(LocalProtectedSlot, HealthyLocalBytes);
+        TGameResult<UGameSaveArchive*> ParsedArchiveRes = SaveSys->DeserializeAndValidateArchive(LocalProtectedSlot, HealthyLocalBytes);
         TestTrue(TEXT("反序列化 88888 归档成功"), ParsedArchiveRes.IsSuccess());
         if (ParsedArchiveRes.IsSuccess()) {
             AddExpectedErrorPlain(TEXT("归档应用后提交钩子失败"), EAutomationExpectedErrorFlags::Contains, 1);
-            const TGameStatusResult<void> FailedCommitRes = SaveSys->ApplyArchiveToSegmentsWithCommit(
+            const TGameResult<void> FailedCommitRes = SaveSys->ApplyArchiveToSegmentsWithCommit(
                 LocalProtectedSlot,
                 *ParsedArchiveRes.GetValue(),
                 []() {
-                    return TGameStatusResult<void>::Failure(
+                    return TGameResult<void>::Failure(
                         Game::ModuleId::Data,
                         Game::DataErrorCodes::CommitTempFileFailed,
                         TEXT("SimulatedDiskCommitFailure")

@@ -1,7 +1,7 @@
 # GameAssetCore API 参考
 
 > **一句话**：资产异步加载、取消、GC 常驻保活与蓝图入口的公共 API。
-> **头文件**：`GameAssetCore.h`（聚合入口）或按子域包含 · **线程**：同步加载、未 Pin 资产的首次 `PinAsset` 仅限 GameThread（已 Pin 资产重复 `PinAsset` / `UnpinAsset` 与查询支持多线程）；异步回调与协程恢复在 GameThread；`FGameAssetLoadHandle` 写操作/析构在非 GameThread 自动回投主线程 · **失败语义**：`TGameStatusResult<T>` + `Game::AssetErrorCodes`
+> **头文件**：`GameAssetCore.h`（聚合入口）或按子域包含 · **线程**：同步加载、未 Pin 资产的首次 `PinAsset` 仅限 GameThread（已 Pin 资产重复 `PinAsset` / `UnpinAsset` 与查询支持多线程）；异步回调与协程恢复在 GameThread；`FGameAssetLoadHandle` 写操作/析构在非 GameThread 自动回投主线程 · **失败语义**：`TGameResult<T>` + `Game::AssetErrorCodes`
 
 ## 30 秒速览
 
@@ -25,11 +25,11 @@
 | `FGameAssetPinner::UnpinAsset` | 常驻计数 -1，归零解绑 | 未锁定返回 `3004` |
 | `FScopedPinnedAsset` | 栈上 RAII 常驻守卫 | `Get()` 为 O(1) 零锁读取 |
 | `UAsyncAction_LoadGameAsset` | 蓝图异步加载节点 | 支持在 `OnProgress` 中重入 `Cancel()` |
-| `UGameAssetBlueprintLibrary` | 蓝图常驻查询与批量管理 | 蓝图函数返回 `bool` / 对象指针（不直接暴露 `TGameStatusResult` 错误码） |
+| `UGameAssetBlueprintLibrary` | 蓝图常驻查询与批量管理 | 蓝图函数返回 `bool` / 对象指针（不直接暴露 `TGameResult` 错误码） |
 
 ## 错误码
 
-全部错误归属 `Game::ModuleId::Asset (3)`，配合 `TGameStatusResult<T>` 使用。
+全部错误归属 `Game::ModuleId::Asset (3)`，配合 `TGameResult<T>` 使用。
 
 | 常量 | 数值 | 触发条件 |
 | :--- | :---: | :--- |
@@ -102,16 +102,16 @@ static TGameCoroTask<TGameCoroLoadedAsset<TAsset>> LoadAsyncWithHandleCoro(
 );
 ```
 
-在父协程内 `co_await` 解包为 `TGameStatusResult<T>`；参数按值捕获避免协程挂起后悬垂引用，跨线程取消令牌触发时投递回 GameThread 唤醒父协程并销毁帧。`LoadAsyncCoro` / `LoadClassAsyncCoro` / `LoadBatchAsyncCoro` 返回的裸指针须同帧消费或转入 `UPROPERTY` / `TStrongObjectPtr` / `FGameAssetPinner`；如需跨越多个 `co_await` 或 GC 周期保活，请使用 `LoadAsyncWithHandleCoro` / `LoadBatchAsyncWithHandleCoro`。
+在父协程内 `co_await` 解包为 `TGameResult<T>`；参数按值捕获避免协程挂起后悬垂引用，跨线程取消令牌触发时投递回 GameThread 唤醒父协程并销毁帧。`LoadAsyncCoro` / `LoadClassAsyncCoro` / `LoadBatchAsyncCoro` 返回的裸指针须同帧消费或转入 `UPROPERTY` / `TStrongObjectPtr` / `FGameAssetPinner`；如需跨越多个 `co_await` 或 GC 周期保活，请使用 `LoadAsyncWithHandleCoro` / `LoadBatchAsyncWithHandleCoro`。
 
 ### 同步加载
 
 ```cpp
 template <typename TAsset>
-static TGameStatusResult<TAsset*> LoadSync(const TSoftObjectPtr<TAsset>& SoftAsset);
+static TGameResult<TAsset*> LoadSync(const TSoftObjectPtr<TAsset>& SoftAsset);
 
 template <typename TClass>
-static TGameStatusResult<TSubclassOf<TClass>> LoadClassSync(const TSoftClassPtr<TClass>& SoftClass);
+static TGameResult<TSubclassOf<TClass>> LoadClassSync(const TSoftClassPtr<TClass>& SoftClass);
 ```
 
 - 仅限 GameThread；非 GameThread 对未驻留资产调用会返回 `InvalidThread (3005)`。
@@ -139,8 +139,8 @@ SkinLoadHandle = FGameAssetLoader::LoadAsync<UStaticMesh>(
 
 | 方法 | 说明 |
 | :--- | :--- |
-| `PinAsset(Path) -> TGameStatusResult<UObject*>` | 锁定并递增常驻引用计数，返回已保活对象 |
-| `UnpinAsset(Path) -> TGameStatusResult<void>` | 递减计数，归零时解除强引用；未锁定返回 `AssetNotPinned (3004)` |
+| `PinAsset(Path) -> TGameResult<UObject*>` | 锁定并递增常驻引用计数，返回已保活对象 |
+| `UnpinAsset(Path) -> TGameResult<void>` | 递减计数，归零时解除强引用；未锁定返回 `AssetNotPinned (3004)` |
 | `IsAssetPinned` / `GetPinRefCount` / `GetPinnedAsset` / `GetPinnedAsset<T>` | 查询 |
 | `GetTotalPinnedCount` / `GetAllPinnedPaths` / `ClearAllPinnedAssets` | 统计与清理 |
 
@@ -168,7 +168,7 @@ void UCombatVfxDirector::PlayTransientComboVfx(const TSoftObjectPtr<UObject>& Vf
 
 ## 常见错误与边界
 
-- **空路径**：C++ 同步与常驻 `TGameStatusResult` 入口（`LoadSync` / `LoadClassSync` / `FGameAssetPinner::PinAsset` / `UnpinAsset`）先校验路径并返回 `InvalidAssetPath (3001)`；协程式 `*Coro` 对空路径返回成功态 `nullptr` / 空结构体 / 空数组；回调式 `LoadAsync*` 与蓝图库对空路径直接返回空句柄 / `false` / `nullptr`。
+- **空路径**：C++ 同步与常驻 `TGameResult` 入口（`LoadSync` / `LoadClassSync` / `FGameAssetPinner::PinAsset` / `UnpinAsset`）先校验路径并返回 `InvalidAssetPath (3001)`；协程式 `*Coro` 对空路径返回成功态 `nullptr` / 空结构体 / 空数组；回调式 `LoadAsync*` 与蓝图库对空路径直接返回空句柄 / `false` / `nullptr`。
 - **类型不匹配**：类加载统一用 `IsChildOf(TClass::StaticClass())` 校验，失败返回 `TypeMismatch (3003)`。
 - **取消语义**：`Cancel()` 后句柄 `IsValid() == false` 且 `WasCanceled() == true`；已完成请求取消不会回滚。
 - **宿主生命周期**：`Owner` 为弱引用，宿主销毁后回调自动丢弃，不触发 UAF。

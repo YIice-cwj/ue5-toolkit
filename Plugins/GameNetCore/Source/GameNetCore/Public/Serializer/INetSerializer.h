@@ -23,7 +23,7 @@ public:
      * @param OutBytes 目标写入字节数组（自动重置并写入；失败时保持清空）
      * @return 编码成功返回成功态，失败返回携带 Game::ModuleId::Net 的对应错误
      */
-    [[nodiscard]] virtual TGameStatusResult<void> SerializeToBuffer(
+    [[nodiscard]] virtual TGameResult<void> SerializeToBuffer(
         const void* StructData,
         const UStruct* StructType,
         TArray<uint8>& OutBytes
@@ -36,7 +36,7 @@ public:
      * @param OutStructData 已构造的目标结构体实例内存首地址
      * @return 解码成功且数据合法返回成功态，格式畸形或类型不匹配返回对应失败态
      */
-    [[nodiscard]] virtual TGameStatusResult<void> Deserialize(
+    [[nodiscard]] virtual TGameResult<void> Deserialize(
         TConstArrayView<uint8> InBytes,
         const UStruct* StructType,
         void* OutStructData
@@ -48,13 +48,13 @@ public:
      * @param StructType 对应的 UStruct 反射元数据指针
      * @return 编码成功返回包含字节数组的成功态，失败返回对应错误
      */
-    [[nodiscard]] TGameStatusResult<TArray<uint8>> Serialize(const void* StructData, const UStruct* StructType) const {
+    [[nodiscard]] TGameResult<TArray<uint8>> Serialize(const void* StructData, const UStruct* StructType) const {
         TArray<uint8> OutBytes;
-        const TGameStatusResult<void> Result = SerializeToBuffer(StructData, StructType, OutBytes);
+        const TGameResult<void> Result = SerializeToBuffer(StructData, StructType, OutBytes);
         if (Result.IsFailure()) {
-            return TGameStatusResult<TArray<uint8>>::Failure(Result.GetError());
+            return TGameResult<TArray<uint8>>::Failure(Result.GetError());
         }
-        return TGameStatusResult<TArray<uint8>>::Success(MoveTemp(OutBytes));
+        return TGameResult<TArray<uint8>>::Success(MoveTemp(OutBytes));
     }
 
     /**
@@ -64,7 +64,7 @@ public:
      * @return 编码成功返回包含字节数组的成功态，失败返回对应错误
      */
     template <typename TStruct>
-    [[nodiscard]] TGameStatusResult<TArray<uint8>> SerializeStruct(const TStruct& Data) const;
+    [[nodiscard]] TGameResult<TArray<uint8>> SerializeStruct(const TStruct& Data) const;
 
     /**
      * @brief 泛型便捷封装：将强类型 USTRUCT 实例编码并就地写入外部复用缓冲区
@@ -74,7 +74,7 @@ public:
      * @return 编码成功返回成功态，失败返回对应错误
      */
     template <typename TStruct>
-    [[nodiscard]] TGameStatusResult<void> SerializeStructTo(const TStruct& Data, TArray<uint8>& OutBytes) const;
+    [[nodiscard]] TGameResult<void> SerializeStructTo(const TStruct& Data, TArray<uint8>& OutBytes) const;
 
     /**
      * @brief 泛型便捷封装：将字节切片反序列化为强类型 USTRUCT 实例
@@ -83,7 +83,7 @@ public:
      * @return 解码成功返回包含结构体实例的成功态，失败返回对应错误
      */
     template <typename TStruct>
-    [[nodiscard]] TGameStatusResult<TStruct> DeserializeStruct(TConstArrayView<uint8> InBytes) const;
+    [[nodiscard]] TGameResult<TStruct> DeserializeStruct(TConstArrayView<uint8> InBytes) const;
 
     /**
      * @brief 泛型便捷封装：将字节切片直接反序列化填充至外部已构造的目标结构体实例（零对象二次拷贝）
@@ -93,30 +93,30 @@ public:
      * @return 解码成功且数据合法返回成功态，失败返回对应错误
      */
     template <typename TStruct>
-    [[nodiscard]] TGameStatusResult<void> DeserializeStructTo(TConstArrayView<uint8> InBytes, TStruct& OutData) const;
+    [[nodiscard]] TGameResult<void> DeserializeStructTo(TConstArrayView<uint8> InBytes, TStruct& OutData) const;
 };
 
 template <typename TStruct>
-TGameStatusResult<TArray<uint8>> INetSerializer::SerializeStruct(const TStruct& Data) const {
+TGameResult<TArray<uint8>> INetSerializer::SerializeStruct(const TStruct& Data) const {
     return Serialize(&Data, TBaseStructure<TStruct>::Get());
 }
 
 template <typename TStruct>
-TGameStatusResult<void> INetSerializer::SerializeStructTo(const TStruct& Data, TArray<uint8>& OutBytes) const {
+TGameResult<void> INetSerializer::SerializeStructTo(const TStruct& Data, TArray<uint8>& OutBytes) const {
     return SerializeToBuffer(&Data, TBaseStructure<TStruct>::Get(), OutBytes);
 }
 
 template <typename TStruct>
-TGameStatusResult<TStruct> INetSerializer::DeserializeStruct(TConstArrayView<uint8> InBytes) const {
+TGameResult<TStruct> INetSerializer::DeserializeStruct(TConstArrayView<uint8> InBytes) const {
     TStruct DecodedValue{};
-    const TGameStatusResult<void> Result = Deserialize(InBytes, TBaseStructure<TStruct>::Get(), &DecodedValue);
+    const TGameResult<void> Result = Deserialize(InBytes, TBaseStructure<TStruct>::Get(), &DecodedValue);
     if (Result.IsFailure()) {
-        return TGameStatusResult<TStruct>::Failure(Result.GetError());
+        return TGameResult<TStruct>::Failure(Result.GetError());
     }
-    return TGameStatusResult<TStruct>::Success(MoveTemp(DecodedValue));
+    return TGameResult<TStruct>::Success(MoveTemp(DecodedValue));
 }
 
 template <typename TStruct>
-TGameStatusResult<void> INetSerializer::DeserializeStructTo(TConstArrayView<uint8> InBytes, TStruct& OutData) const {
+TGameResult<void> INetSerializer::DeserializeStructTo(TConstArrayView<uint8> InBytes, TStruct& OutData) const {
     return Deserialize(InBytes, TBaseStructure<TStruct>::Get(), &OutData);
 }

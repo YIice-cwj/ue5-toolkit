@@ -438,15 +438,15 @@ FGameAssetLoadHandle FGameAssetLoader::LoadRawBatchAsync(
     return FGameAssetLoadHandle(MoveTemp(RawHandle));
 }
 
-TGameStatusResult<UObject*> FGameAssetLoader::LoadRawSync(const FSoftObjectPath& TargetPath) {
+TGameResult<UObject*> FGameAssetLoader::LoadRawSync(const FSoftObjectPath& TargetPath) {
     if (UObject* Resident = ResolveResidentObject(TargetPath)) {
-        return TGameStatusResult<UObject*>::Success(Resident);
+        return TGameResult<UObject*>::Success(Resident);
     }
 
     if (!IsInGameThread()) {
         const FString PathText = TargetPath.ToString();
         GAME_LOG(Warning, TEXT("【资产加载】拒绝在非游戏线程对未驻留资产执行同步加载: %s"), *PathText);
-        return TGameStatusResult<UObject*>::Failure(
+        return TGameResult<UObject*>::Failure(
             Game::ModuleId::Asset,
             Game::AssetErrorCodes::InvalidThread,
             FString::Printf(TEXT("Cannot synchronously load unresident asset '%s' off the GameThread."), *PathText)
@@ -466,12 +466,12 @@ TGameStatusResult<UObject*> FGameAssetLoader::LoadRawSync(const FSoftObjectPath&
     }
 
     if (Loaded != nullptr) {
-        return TGameStatusResult<UObject*>::Success(Loaded);
+        return TGameResult<UObject*>::Success(Loaded);
     }
 
     const FString PathText = TargetPath.ToString();
     GAME_LOG(Warning, TEXT("【资产加载】同步阻塞加载失败，目标路径不存在或包体损坏: %s"), *PathText);
-    return TGameStatusResult<UObject*>::Failure(
+    return TGameResult<UObject*>::Failure(
         Game::ModuleId::Asset,
         Game::AssetErrorCodes::LoadFailed,
         FString::Printf(TEXT("Failed to synchronously load asset '%s'."), *PathText)

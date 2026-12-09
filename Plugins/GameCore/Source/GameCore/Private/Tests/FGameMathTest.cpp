@@ -218,6 +218,39 @@ bool FGameMathExpDecayTest::RunTest([[maybe_unused]] const FString& Parameters) 
         FMath::IsNearlyEqual(FGameMath::ExpDecayAngleDegrees(NanDecay, 270.0f, HalfLife, 0.016f), -90.0f, 0.01f)
     );
 
+    const FGameMath::FSpringFloatState SpringInit{12.5f, 3.0f};
+    const FGameMath::FSpringFloatState SpringNanDt = FGameMath::CriticalSpringDampFloat(SpringInit, 100.0f, HalfLife, NanDecay);
+    TestEqual(TEXT("CriticalSpringDampFloat NaN DeltaSeconds 原样返回当前状态"), SpringNanDt, SpringInit);
+    const FGameMath::FSpringFloatState SpringNanSmooth = FGameMath::CriticalSpringDampFloat(SpringInit, 100.0f, NanDecay, 0.016f);
+    TestTrue(TEXT("CriticalSpringDampFloat NaN SmoothTime 产出有限收敛状态"), FMath::IsFinite(SpringNanSmooth.Value) && FMath::IsFinite(SpringNanSmooth.Velocity));
+
+    const FGameMath::FSpringVectorState VecSpringInit{FVector(10.0, 20.0, 30.0), FVector(1.0, 2.0, 3.0)};
+    const FGameMath::FSpringVectorState VecSpringNanDt = FGameMath::CriticalSpringDampVector(VecSpringInit, VecTarget, HalfLife, NanDecay);
+    TestEqual(TEXT("CriticalSpringDampVector NaN DeltaSeconds 原样返回当前状态"), VecSpringNanDt, VecSpringInit);
+
+    const FGameMath::FSpringFloatState AngleSpringInit{30.0f, 5.0f};
+    const FGameMath::FSpringFloatState AngleSpringNanDt = FGameMath::CriticalSpringDampAngleDegrees(AngleSpringInit, 120.0f, HalfLife, NanDecay);
+    TestEqual(TEXT("CriticalSpringDampAngleDegrees NaN DeltaSeconds 原样返回当前状态"), AngleSpringNanDt, AngleSpringInit);
+
+    TestEqual(TEXT("ExpDecayFloat NaN DeltaSeconds 保持当前值"), FGameMath::ExpDecayFloat(42.0f, 100.0f, HalfLife, NanDecay), 42.0f);
+    TestTrue(
+        TEXT("ExpDecayVector NaN DeltaSeconds 保持当前向量"),
+        FGameMath::ExpDecayVector(VecInitial, VecTarget, HalfLife, NanDecay).Equals(VecInitial, 1e-4)
+    );
+    TestTrue(
+        TEXT("ExpDecayAngleDegrees NaN DeltaSeconds 保持当前标准化角度"),
+        FMath::IsNearlyEqual(FGameMath::ExpDecayAngleDegrees(45.0f, 120.0f, HalfLife, NanDecay), 45.0f, 1e-4f)
+    );
+
+    const FQuat UnnormCurrent(0.0, 0.0, 0.0, 3.0);
+    const FQuat UnnormTarget(0.0, 0.0, 2.0, 2.0);
+    const FQuat NormZeroDt = FGameMath::ExpDecayQuat(UnnormCurrent, UnnormTarget, HalfLife, 0.0f);
+    const FQuat NormInstant = FGameMath::ExpDecayQuat(UnnormCurrent, UnnormTarget, 0.0f, 0.016f);
+    const FQuat NormStep = FGameMath::ExpDecayQuat(UnnormCurrent, UnnormTarget, HalfLife, 0.016f);
+    TestTrue(TEXT("ExpDecayQuat 零帧长分支输出单位归一化四元数"), NormZeroDt.IsNormalized());
+    TestTrue(TEXT("ExpDecayQuat 零半衰期分支输出单位归一化四元数"), NormInstant.IsNormalized());
+    TestTrue(TEXT("ExpDecayQuat 常规步进分支输出单位归一化四元数"), NormStep.IsNormalized());
+
     return true;
 }
 

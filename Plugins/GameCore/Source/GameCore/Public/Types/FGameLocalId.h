@@ -1,20 +1,20 @@
 /**
  * @file FGameLocalId.h
- * @brief 极速原子无锁 64 位本地自增唯一 ID（雪崩散列 · 字符串双向序列化 · 与 FGameDistId 零成本互通）
+ * @brief 极速原子无锁 64 位本地自增唯一 ID（雪崩散列 · 字符串双向序列化）
  */
 
 #pragma once
 
 #include "CoreMinimal.h"
 #include "Containers/StringView.h"
-#include "Types/FGameDistId.h"
+#include "Types/GameHashUtils.h"
 
 /**
  * @brief 64 位本地自增唯一标识符
  *
- * 与分布式雪花 ID（FGameDistId）形成对称设计：
+ * 与分布式雪花 ID（FGameDistId）职责严格正交：
  * - FGameDistId：专司多服网络、跨节点协同与持久化记录（带时间戳与节点号）；
- * - FGameLocalId：专司进程内、单机与客户端运行时会话（纯 64 位无锁原子递增，每秒可产数亿个，零时间戳/节点开销）。
+ * - FGameLocalId：专司进程内、单机与客户端运行时会话（纯 64 位无锁原子递增，零时间戳/节点开销）。
  */
 struct GAMECORE_API FGameLocalId {
     /**
@@ -24,17 +24,12 @@ struct GAMECORE_API FGameLocalId {
 
     constexpr FGameLocalId() noexcept = default;
 
+    /**
+     * @brief 由 64 位原始无符号整数构造本地标识符
+     * @param InValue 原始整数值
+     */
     constexpr explicit FGameLocalId(uint64 InValue) noexcept
         : Value(InValue) {
-    }
-
-    /**
-     * @brief 从分布式雪花 ID 直接映射构造本地 ID
-     * @param InDistId 分布式雪花 ID
-     * @return 映射后的本地 ID
-     */
-    [[nodiscard]] static constexpr FGameLocalId FromDistId(const FGameDistId& InDistId) noexcept {
-        return FGameLocalId(InDistId.GetValue());
     }
 
     /**
@@ -59,14 +54,6 @@ struct GAMECORE_API FGameLocalId {
      */
     [[nodiscard]] constexpr uint64 GetValue() const noexcept {
         return Value;
-    }
-
-    /**
-     * @brief 将本地 ID 映射包装为 FGameDistId
-     * @return 对应的分布式雪花 ID
-     */
-    [[nodiscard]] constexpr FGameDistId ToDistId() const noexcept {
-        return FGameDistId(Value);
     }
 
     /**

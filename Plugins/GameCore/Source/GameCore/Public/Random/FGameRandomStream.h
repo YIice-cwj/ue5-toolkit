@@ -17,9 +17,9 @@ struct GAMECORE_API FGameRandomStream {
     GENERATED_BODY()
 
 public:
-    static constexpr uint64 DEFAULT_SEED = 0x853C49E6748FEA9BULL;
-    static constexpr uint64 PCG_MULTIPLIER = 6364136223846793005ULL;
-    static constexpr uint64 PCG_INCREMENT = 1442695040888963407ULL;
+    static constexpr uint64 DefaultSeed = 0x853C49E6748FEA9BULL;
+    static constexpr uint64 PcgMultiplier = 6364136223846793005ULL;
+    static constexpr uint64 PcgIncrement = 1442695040888963407ULL;
 
 public:
     /**
@@ -46,6 +46,12 @@ public:
     [[nodiscard]] uint32 NextUInt32() noexcept;
 
     /**
+     * @brief 连续两次推进 PCG32 状态并组合生成 64 位均匀分布无符号随机整数
+     * @return 64 位无符号随机整数
+     */
+    [[nodiscard]] uint64 NextUInt64() noexcept;
+
+    /**
      * @brief 生成 [0, Bound) 半开区间内无取模偏差的 32 位无符号随机整数
      * @param Bound 上界（为 0 时直接返回 0）
      * @return 无偏随机整数
@@ -67,7 +73,13 @@ public:
     [[nodiscard]] float FRand() noexcept;
 
     /**
-     * @brief 生成 [Min, Max] 区间内的均匀随机浮点数（Min > Max 时自动交换）
+     * @brief 生成 [0.0, 1.0) 半开区间内的 53 位高精度双精度均匀随机浮点数
+     * @return [0.0, 1.0) 双精度随机浮点数
+     */
+    [[nodiscard]] double DRand() noexcept;
+
+    /**
+     * @brief 生成 [Min, Max] 区间内的均匀随机浮点数（内部采用双精度计算跨度以防大跨度溢出，Min > Max 时自动交换）
      * @param Min 区间下界
      * @param Max 区间上界
      * @return 随机浮点数
@@ -75,11 +87,18 @@ public:
     [[nodiscard]] float FRandRange(float Min, float Max) noexcept;
 
     /**
-     * @brief 按给定概率执行一次伯努利判定
+     * @brief 按给定单精度概率执行一次伯努利判定
      * @param Probability 成功概率（<=0 恒返回 false，>=1 恒返回 true）
      * @return 命中返回 true
      */
     [[nodiscard]] bool RollChance(float Probability) noexcept;
+
+    /**
+     * @brief 按给定双精度概率执行一次高精度伯努利判定（避免极小概率下的单精度量化截断）
+     * @param Probability 双精度成功概率（<=0 恒返回 false，>=1 恒返回 true）
+     * @return 命中返回 true
+     */
+    [[nodiscard]] bool RollChanceDouble(double Probability) noexcept;
 
     /**
      * @brief 在三维单位球面上执行均匀立体角随机方向采样
@@ -153,5 +172,5 @@ private:
 
 private:
     UPROPERTY(SaveGame)
-    uint64 CurrentState = DEFAULT_SEED;
+    uint64 CurrentState = DefaultSeed;
 };

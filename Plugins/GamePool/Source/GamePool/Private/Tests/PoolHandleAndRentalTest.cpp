@@ -46,7 +46,7 @@ bool FGameObjectPoolHandleGenerationSafetyTest::RunTest([[maybe_unused]] const F
     const TSubclassOf<AActor> ActorClass = AGamePoolableTestActor::StaticClass();
     Pool->ClearPool(ActorClass);
 
-    const TGameStatusResult<TPooledObjectHandle<AGamePoolableTestActor>> FirstHandleRes =
+    const TGameResult<TPooledObjectHandle<AGamePoolableTestActor>> FirstHandleRes =
         Pool->AcquireActorHandle<AGamePoolableTestActor>(ActorClass);
     TestTrue(TEXT("首次借出句柄成功"), FirstHandleRes.IsSuccess());
     TPooledObjectHandle<AGamePoolableTestActor> FirstHandle = FirstHandleRes.GetValue();
@@ -62,7 +62,7 @@ bool FGameObjectPoolHandleGenerationSafetyTest::RunTest([[maybe_unused]] const F
     TestFalse(TEXT("归还后原句柄立即失效"), FirstHandle.IsValid());
     TestNull(TEXT("失效句柄获取对象返回 nullptr"), FirstHandle.Get());
 
-    const TGameStatusResult<TPooledObjectHandle<AGamePoolableTestActor>> ReusedHandleRes =
+    const TGameResult<TPooledObjectHandle<AGamePoolableTestActor>> ReusedHandleRes =
         Pool->AcquireActorHandle<AGamePoolableTestActor>(ActorClass);
     TestTrue(TEXT("复用借出新句柄成功"), ReusedHandleRes.IsSuccess());
     TPooledObjectHandle<AGamePoolableTestActor> ReusedHandle = ReusedHandleRes.GetValue();
@@ -76,7 +76,7 @@ bool FGameObjectPoolHandleGenerationSafetyTest::RunTest([[maybe_unused]] const F
 
     TestTrue(TEXT("使用有效句柄归还成功"), Pool->ReleaseActor(ReusedHandle).IsSuccess());
     TestFalse(TEXT("归还后复用句柄同样失效"), ReusedHandle.IsValid());
-    const TGameStatusResult<void> ExpiredReleaseRes = Pool->ReleaseActor(ReusedHandle);
+    const TGameResult<void> ExpiredReleaseRes = Pool->ReleaseActor(ReusedHandle);
     TestTrue(TEXT("使用已失效句柄执行归还返回失败"), ExpiredReleaseRes.IsFailure());
     TestEqual(TEXT("失效句柄错误归属 ModuleId::Pool"), ExpiredReleaseRes.GetError().ModuleId, Game::ModuleId::Pool);
     TestEqual(TEXT("失效句柄错误码为 InvalidHandle"), ExpiredReleaseRes.GetError().ErrorCode, Game::PoolErrorCodes::InvalidHandle);
@@ -84,7 +84,7 @@ bool FGameObjectPoolHandleGenerationSafetyTest::RunTest([[maybe_unused]] const F
     const TSubclassOf<UObject> ObjClass = UGamePoolableTestObject::StaticClass();
     Pool->ClearObjectPool(ObjClass);
 
-    const TGameStatusResult<TPooledObjectHandle<UGamePoolableTestObject>> ObjHandleRes =
+    const TGameResult<TPooledObjectHandle<UGamePoolableTestObject>> ObjHandleRes =
         Pool->AcquireObjectHandle<UGamePoolableTestObject>(ObjClass);
     TestTrue(TEXT("借出 UObject 句柄成功"), ObjHandleRes.IsSuccess());
     TPooledObjectHandle<UGamePoolableTestObject> ObjHandle = ObjHandleRes.GetValue();
@@ -114,13 +114,13 @@ bool FGameObjectPoolHandleGenerationSafetyTest::RunTest([[maybe_unused]] const F
     DefaultProbe.OnAcquireFromPoolWithPayload(FPoolAcquirePayload::From(1));
     DefaultProbe.OnReleaseToPool_Implementation();
 
-    const TGameStatusResult<TPooledObjectHandle<AGamePoolableTestActor>> ActorPayloadHandleRes =
+    const TGameResult<TPooledObjectHandle<AGamePoolableTestActor>> ActorPayloadHandleRes =
         Pool->AcquireActorHandleWithPayload<AGamePoolableTestActor>(ActorClass, FTransform::Identity, 77);
     if (TestTrue(TEXT("AcquireActorHandleWithPayload 成功借出"), ActorPayloadHandleRes.IsSuccess())) {
         TestEqual(TEXT("带载荷 Actor 句柄正确接收载荷"), ActorPayloadHandleRes.GetValue()->LastReceivedPayloadValue, 77);
         (void)Pool->ReleaseActor(ActorPayloadHandleRes.GetValue());
     }
-    const TGameStatusResult<TPooledObjectHandle<UGamePoolableTestObject>> ObjPayloadHandleRes =
+    const TGameResult<TPooledObjectHandle<UGamePoolableTestObject>> ObjPayloadHandleRes =
         Pool->AcquireObjectHandleWithPayload<UGamePoolableTestObject>(ObjClass, 88);
     if (TestTrue(TEXT("AcquireObjectHandleWithPayload 成功借出"), ObjPayloadHandleRes.IsSuccess())) {
         TestEqual(TEXT("带载荷 UObject 句柄正确接收载荷"), ObjPayloadHandleRes.GetValue()->PayloadValue, 88);
@@ -223,7 +223,7 @@ bool FGameObjectPoolScopedRentalTest::RunTest([[maybe_unused]] const FString& Pa
 
     {
         const int32 ScopedPayload = 2026;
-        TGameStatusResult<TScopedPoolRental<AGamePoolableTestActor>> RentalRes =
+        TGameResult<TScopedPoolRental<AGamePoolableTestActor>> RentalRes =
             Pool->AcquireScopedActorWithPayload<AGamePoolableTestActor>(ActorClass, FTransform::Identity, ScopedPayload);
         TestTrue(TEXT("借出带载荷租约成功"), RentalRes.IsSuccess());
         TScopedPoolRental<AGamePoolableTestActor> Rental = RentalRes.ExtractValue();
@@ -270,11 +270,11 @@ bool FGameObjectPoolScopedRentalTest::RunTest([[maybe_unused]] const FString& Pa
     const TSubclassOf<UObject> ObjClass = UGamePoolableTestObject::StaticClass();
     Pool->ClearObjectPool(ObjClass);
     {
-        TGameStatusResult<TScopedPoolRental<UGamePoolableTestObject>> PlainObjRentalRes =
+        TGameResult<TScopedPoolRental<UGamePoolableTestObject>> PlainObjRentalRes =
             Pool->AcquireScopedObject<UGamePoolableTestObject>(ObjClass);
         TestTrue(TEXT("借出纯 UObject 租约成功"), PlainObjRentalRes.IsSuccess());
 
-        TGameStatusResult<TScopedPoolRental<UGamePoolableTestObject>> ObjRentalRes =
+        TGameResult<TScopedPoolRental<UGamePoolableTestObject>> ObjRentalRes =
             Pool->AcquireScopedObjectWithPayload<UGamePoolableTestObject>(ObjClass, 2027);
         TestTrue(TEXT("借出带载荷 UObject 租约成功"), ObjRentalRes.IsSuccess());
         TScopedPoolRental<UGamePoolableTestObject> ObjRental = ObjRentalRes.ExtractValue();

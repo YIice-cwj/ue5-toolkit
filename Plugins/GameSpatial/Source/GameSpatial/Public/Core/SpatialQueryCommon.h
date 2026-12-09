@@ -7,7 +7,7 @@
 
 #include "CoreMinimal.h"
 #include <type_traits>
-#include "Types/FGameTypeFingerprint.h"
+#include "Types/GameHashUtils.h"
 
 namespace Game::Spatial {
 

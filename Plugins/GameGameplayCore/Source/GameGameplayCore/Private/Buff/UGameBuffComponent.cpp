@@ -144,7 +144,7 @@ void UGameBuffComponent::BindStatComponent(UGameStatComponent* InStatComponent) 
  * @return 成功生成或刷新的运行实例 ID；若操作被拒绝则返回 0
  */
 int32 UGameBuffComponent::K2_ApplyBuff(const FGameBuffSpec& InSpec) {
-    const TGameStatusResult<int32> Result = ApplyBuff(InSpec);
+    const TGameResult<int32> Result = ApplyBuff(InSpec);
     return Result.IsSuccess() ? Result.GetValue() : 0;
 }
 
@@ -153,7 +153,7 @@ int32 UGameBuffComponent::K2_ApplyBuff(const FGameBuffSpec& InSpec) {
  * @param InSpec Buff 完整描述配置（Duration 须为有限浮点）
  * @return 成功返回实例 ID；参数非法返回 InvalidParameter，非权威返回 NotAuthority，达叠层上限返回 MaxBuffStacksReached
  */
-TGameStatusResult<int32> UGameBuffComponent::ApplyBuff(const FGameBuffSpec& InSpec) {
+TGameResult<int32> UGameBuffComponent::ApplyBuff(const FGameBuffSpec& InSpec) {
     if (!InSpec.BuffTag.IsValid() || !FMath::IsFinite(InSpec.Duration)) {
         GAME_GAMEPLAY_LOG(
             LogGameBuff,
@@ -161,7 +161,7 @@ TGameStatusResult<int32> UGameBuffComponent::ApplyBuff(const FGameBuffSpec& InSp
             TEXT("拒绝施加 Buff：身份标签无效或持续时间为非有限浮点 (Tag=%s)。"),
             *InSpec.BuffTag.ToString()
         );
-        return TGameStatusResult<int32>::Failure(
+        return TGameResult<int32>::Failure(
             Game::ModuleId::Gameplay,
             Game::GameplayCoreErrorCodes::InvalidParameter,
             TEXT("Invalid BuffTag or non-finite duration")
@@ -176,7 +176,7 @@ TGameStatusResult<int32> UGameBuffComponent::ApplyBuff(const FGameBuffSpec& InSp
             TEXT("非权威端拒绝施加 Buff: %s"),
             *InSpec.BuffTag.ToString()
         );
-        return TGameStatusResult<int32>::Failure(
+        return TGameResult<int32>::Failure(
             Game::ModuleId::Gameplay,
             Game::GameplayCoreErrorCodes::NotAuthority,
             TEXT("Not authority")
@@ -194,7 +194,7 @@ TGameStatusResult<int32> UGameBuffComponent::ApplyBuff(const FGameBuffSpec& InSp
             *InSpec.BuffTag.ToString(),
             InSpec.MaxStacks
         );
-        return TGameStatusResult<int32>::Failure(
+        return TGameResult<int32>::Failure(
             Game::ModuleId::Gameplay,
             Game::GameplayCoreErrorCodes::MaxBuffStacksReached,
             TEXT("Max buff stacks reached")
@@ -208,7 +208,7 @@ TGameStatusResult<int32> UGameBuffComponent::ApplyBuff(const FGameBuffSpec& InSp
     const int32 InstanceId = (ExistingIndex != INDEX_NONE)
         ? ApplyToExistingInstance(ActiveBuffs.Items[ExistingIndex], InSpec)
         : CreateNewInstance(InSpec);
-    return TGameStatusResult<int32>::Success(InstanceId);
+    return TGameResult<int32>::Success(InstanceId);
 }
 
 /**
@@ -227,9 +227,9 @@ bool UGameBuffComponent::K2_RemoveBuff(const FGameplayTag& InBuffTag, bool bRemo
  * @param bRemoveAllInstances 是否移除该标签下的全部实例（若为 false 则仅移除一个实例）
  * @return 成功移除返回 Success；参数非法返回 InvalidParameter，非权威返回 NotAuthority，未找到返回 BuffNotFound
  */
-TGameStatusResult<void> UGameBuffComponent::RemoveBuff(const FGameplayTag& InBuffTag, bool bRemoveAllInstances) {
+TGameResult<void> UGameBuffComponent::RemoveBuff(const FGameplayTag& InBuffTag, bool bRemoveAllInstances) {
     if (!InBuffTag.IsValid()) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Gameplay,
             Game::GameplayCoreErrorCodes::InvalidParameter,
             TEXT("Invalid BuffTag")
@@ -244,7 +244,7 @@ TGameStatusResult<void> UGameBuffComponent::RemoveBuff(const FGameplayTag& InBuf
             TEXT("非权威端拒绝移除 Buff: %s"),
             *InBuffTag.ToString()
         );
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Gameplay,
             Game::GameplayCoreErrorCodes::NotAuthority,
             TEXT("Not authority")
@@ -273,7 +273,7 @@ TGameStatusResult<void> UGameBuffComponent::RemoveBuff(const FGameplayTag& InBuf
     }
 
     if (!bRemoved) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Gameplay,
             Game::GameplayCoreErrorCodes::BuffNotFound,
             TEXT("Buff not found")
@@ -292,7 +292,7 @@ TGameStatusResult<void> UGameBuffComponent::RemoveBuff(const FGameplayTag& InBuf
         *InBuffTag.ToString(),
         bRemoveAllInstances ? TEXT("True") : TEXT("False")
     );
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /**
@@ -311,9 +311,9 @@ bool UGameBuffComponent::K2_RemoveBuffStacks(const FGameplayTag& InBuffTag, int3
  * @param StacksToRemove 扣减层数（默认 1 层）
  * @return 成功扣减返回 Success；参数非法返回 InvalidParameter，非权威返回 NotAuthority，未找到返回 BuffNotFound
  */
-TGameStatusResult<void> UGameBuffComponent::RemoveBuffStacks(const FGameplayTag& InBuffTag, int32 StacksToRemove) {
+TGameResult<void> UGameBuffComponent::RemoveBuffStacks(const FGameplayTag& InBuffTag, int32 StacksToRemove) {
     if (!InBuffTag.IsValid() || StacksToRemove <= 0) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Gameplay,
             Game::GameplayCoreErrorCodes::InvalidParameter,
             TEXT("Invalid BuffTag or StacksToRemove")
@@ -328,7 +328,7 @@ TGameStatusResult<void> UGameBuffComponent::RemoveBuffStacks(const FGameplayTag&
             TEXT("非权威端拒绝扣减 Buff 层数: %s"),
             *InBuffTag.ToString()
         );
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Gameplay,
             Game::GameplayCoreErrorCodes::NotAuthority,
             TEXT("Not authority")
@@ -369,7 +369,7 @@ TGameStatusResult<void> UGameBuffComponent::RemoveBuffStacks(const FGameplayTag&
     }
 
     if (!bChanged) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Gameplay,
             Game::GameplayCoreErrorCodes::BuffNotFound,
             TEXT("Buff not found")
@@ -390,7 +390,7 @@ TGameStatusResult<void> UGameBuffComponent::RemoveBuffStacks(const FGameplayTag&
         *InBuffTag.ToString(),
         StacksToRemove
     );
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /**
@@ -407,9 +407,9 @@ bool UGameBuffComponent::K2_RemoveBuffInstance(int32 InInstanceId) {
  * @param InInstanceId 运行实例唯一 ID
  * @return 成功移除返回 Success；参数非法返回 InvalidParameter，非权威返回 NotAuthority，未找到返回 BuffNotFound
  */
-TGameStatusResult<void> UGameBuffComponent::RemoveBuffInstance(int32 InInstanceId) {
+TGameResult<void> UGameBuffComponent::RemoveBuffInstance(int32 InInstanceId) {
     if (InInstanceId <= 0) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Gameplay,
             Game::GameplayCoreErrorCodes::InvalidParameter,
             TEXT("Invalid InstanceId")
@@ -424,7 +424,7 @@ TGameStatusResult<void> UGameBuffComponent::RemoveBuffInstance(int32 InInstanceI
             TEXT("非权威端拒绝移除 Buff 实例: %d"),
             InInstanceId
         );
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Gameplay,
             Game::GameplayCoreErrorCodes::NotAuthority,
             TEXT("Not authority")
@@ -450,10 +450,10 @@ TGameStatusResult<void> UGameBuffComponent::RemoveBuffInstance(int32 InInstanceI
             InInstanceId,
             *RemovedTag.ToString()
         );
-        return TGameStatusResult<void>::Success();
+        return TGameResult<void>::Success();
     }
 
-    return TGameStatusResult<void>::Failure(
+    return TGameResult<void>::Failure(
         Game::ModuleId::Gameplay,
         Game::GameplayCoreErrorCodes::BuffNotFound,
         TEXT("Buff instance not found")
@@ -465,7 +465,7 @@ TGameStatusResult<void> UGameBuffComponent::RemoveBuffInstance(int32 InInstanceI
  * @return 被清除的 Buff 实例总数；非权威被拒时返回 0
  */
 int32 UGameBuffComponent::K2_ClearAllBuffs() {
-    const TGameStatusResult<int32> Result = ClearAllBuffs();
+    const TGameResult<int32> Result = ClearAllBuffs();
     return Result.IsSuccess() ? Result.GetValue() : 0;
 }
 
@@ -473,10 +473,10 @@ int32 UGameBuffComponent::K2_ClearAllBuffs() {
  * @brief 批量清除当前全部活跃 Buff 并逐标签广播移除事件（强类型契约）
  * @return 成功返回被清除的 Buff 实例总数；非权威端返回 NotAuthority
  */
-TGameStatusResult<int32> UGameBuffComponent::ClearAllBuffs() {
+TGameResult<int32> UGameBuffComponent::ClearAllBuffs() {
     if (!IsAuthoritativeWriteAllowed()) {
         GAME_GAMEPLAY_LOG_THROTTLE(LogGameBuff, 1.0, Warning, TEXT("非权威端拒绝批量清空 Buff。"));
-        return TGameStatusResult<int32>::Failure(
+        return TGameResult<int32>::Failure(
             Game::ModuleId::Gameplay,
             Game::GameplayCoreErrorCodes::NotAuthority,
             TEXT("Not authority")
@@ -485,7 +485,7 @@ TGameStatusResult<int32> UGameBuffComponent::ClearAllBuffs() {
 
     const int32 RemovedCount = ActiveBuffs.Items.Num();
     if (RemovedCount == 0) {
-        return TGameStatusResult<int32>::Success(0);
+        return TGameResult<int32>::Success(0);
     }
 
     TArray<FGameplayTag, TInlineAllocator<8>> RemovedTags;
@@ -513,7 +513,7 @@ TGameStatusResult<int32> UGameBuffComponent::ClearAllBuffs() {
         *GetNameSafe(GetOwner()),
         RemovedCount
     );
-    return TGameStatusResult<int32>::Success(RemovedCount);
+    return TGameResult<int32>::Success(RemovedCount);
 }
 
 /**

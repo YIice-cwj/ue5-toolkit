@@ -51,7 +51,7 @@ FGameBuffSpec MakePoisonSpec()
 ## 3. 施加、叠层与移除
 
 ```cpp
-const TGameStatusResult<int32> ApplyRes = BuffComponent->ApplyBuff(MakePoisonSpec());
+const TGameResult<int32> ApplyRes = BuffComponent->ApplyBuff(MakePoisonSpec());
 const int32 InstanceId = ApplyRes.IsSuccess() ? ApplyRes.GetValue() : 0;
 
 const bool bPoisoned = BuffComponent->HasBuff(PoisonTag);

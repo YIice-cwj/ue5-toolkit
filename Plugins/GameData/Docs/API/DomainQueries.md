@@ -1,7 +1,7 @@
 # GameData 领域查询 API 参考
 
 > **一句话**：数据表生成管线产出的强类型行查询 `F{Stem}Query`、域聚合载具 `F{Domain}CompositeData` 与业务门面 `F{Domain}StaticDataInterface`。
-> **头文件**：`Generated/Data/StaticData/{Domain}/{Stem}Query.h` 等生成头文件 · **线程**：查询是只读纯函数，可并发调用；快照需经 `UStaticDataSubsystem::GetSnapshot()` 取得 · **失败语义**：未命中返回空共享指针，装载失败由 `TGameStatusResult` + `Game::DataErrorCodes` 承载
+> **头文件**：`Generated/Data/StaticData/{Domain}/{Stem}Query.h` 等生成头文件 · **线程**：查询是只读纯函数，可并发调用；快照需经 `UStaticDataSubsystem::GetSnapshot()` 取得 · **失败语义**：未命中返回空共享指针，装载失败由 `TGameResult` + `Game::DataErrorCodes` 承载
 
 ## 30 秒速览
 
@@ -85,7 +85,7 @@ public:
 | `InCache` | `FStaticDataCache&` | 挂接于快照的聚合缓存 |
 | `InData` | `const FItemStaticData&` | 该域行表容器 |
 
-- **缓存**：聚合缓存实现为 `FVersionedCache`，按主表全键预热；快照提交前完成预热，发布后只读。
+- **缓存**：聚合缓存实现为 `TVersionedCache`，按主表全键预热；快照提交前完成预热，发布后只读。
 - **线程**：`FindCompositeData` 只读可并发；`WarmUpCompositeCache` 仅在加载/热更提交链路、快照发布前调用。
 - **完整性**：跨表引用完整性由数据校验管线负责，查询阶段不做二次校验。
 

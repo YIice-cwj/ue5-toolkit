@@ -1,13 +1,13 @@
 /**
  * @file FNotificationDispatcher.cpp
- * @brief 全局通知 FIFO 调度器实现
+ * @brief 通知 FIFO 调度器实现
  */
 
 #include "Listener/FNotificationDispatcher.h"
 
 /**
- * @brief 获取进程级唯一调度器
- * @return 调度器单例引用
+ * @brief 获取进程级默认共享调度器
+ * @return 默认调度器引用
  */
 FNotificationDispatcher& FNotificationDispatcher::Get() {
     static FNotificationDispatcher Instance;
@@ -15,16 +15,16 @@ FNotificationDispatcher& FNotificationDispatcher::Get() {
 }
 
 /**
- * @brief 将通知追加到全局 FIFO 并选举唯一 drainer
+ * @brief 将通知追加到 FIFO 队列并选举唯一 Drainer
  * @param InNotification 锁外执行的通知闭包
- * @return 当前线程当选为 drainer 返回 true，调用者释放源状态锁后必须调用 Drain
+ * @return 当前线程当选为 Drainer 返回 true，调用者释放源状态锁后必须调用 Drain()
  */
 bool FNotificationDispatcher::Enqueue(TFunction<void()> InNotification) {
     if (!InNotification) {
         return false;
     }
     FScopeLock Lock(&QueueMutex);
-    Notifications.Enqueue(MoveTemp(InNotification));
+    Notifications.PushLast(MoveTemp(InNotification));
     if (bDispatching) {
         return false;
     }
@@ -33,7 +33,7 @@ bool FNotificationDispatcher::Enqueue(TFunction<void()> InNotification) {
 }
 
 /**
- * @brief 由当选 drainer 按 FIFO 顺序执行通知，重入与并发生产仅追加队列
+ * @brief 由当选 Drainer 按 FIFO 顺序逐条执行通知，重入与并发生产仅追加队列
  */
 void FNotificationDispatcher::Drain() {
     struct FDrainGuard {
@@ -41,7 +41,7 @@ void FNotificationDispatcher::Drain() {
         bool bCleanExit = false;
 
         ~FDrainGuard() {
-            if (!bCleanExit && Self != nullptr) {
+            if (!bCleanExit) {
                 FScopeLock Lock(&Self->QueueMutex);
                 Self->bDispatching = false;
             }
@@ -52,14 +52,14 @@ void FNotificationDispatcher::Drain() {
         TFunction<void()> Notification;
         {
             FScopeLock Lock(&QueueMutex);
-            if (!Notifications.Dequeue(Notification)) {
+            if (Notifications.IsEmpty()) {
                 bDispatching = false;
                 Guard.bCleanExit = true;
                 return;
             }
+            Notification = MoveTemp(Notifications.First());
+            Notifications.PopFirst();
         }
-        if (Notification) {
-            Notification();
-        }
+        Notification();
     }
 }

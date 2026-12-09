@@ -1,9 +1,9 @@
 /**
- * @file FVersionedCacheTest.cpp
+ * @file TVersionedCacheTest.cpp
  * @brief 版本化缓存模块内自动化测试（LRU 淘汰引用计数兜底 / Eager 快照读 / 并发重建），Shipping 构建自动剔除
  */
 
-#include "Cache/FVersionedCache.h"
+#include "Cache/TVersionedCache.h"
 #include "Config/FConfigRegistry.h"
 
 #if WITH_AUTOMATION_TESTS
@@ -59,7 +59,7 @@ bool FGameCacheLruEvictionTest::RunTest([[maybe_unused]] const FString& Paramete
     Registry.SetConfig<FString>(FName(TEXT("Cache.UnitTestCacheLru.Strategy")), TEXT("lru"));
     Registry.SetConfig<int64>(FName(TEXT("Cache.UnitTestCacheLru.LruCapacity")), UnitTestLruCapacity);
 
-    FVersionedCache<FUnitTestCacheValue> Cache(Domain);
+    TVersionedCache<FUnitTestCacheValue> Cache(Domain);
     const TArray<FName> AllKeys = BuildUnitTestKeys();
     Cache.Rebuild(AllKeys, [](FName Key) {
         return FUnitTestCacheValue{Key, 1};
@@ -105,7 +105,7 @@ bool FGameCacheEagerFindSharedTest::RunTest([[maybe_unused]] const FString& Para
     static const FName Domain(TEXT("UnitTestCacheEager"));
     Registry.SetConfig<FString>(FName(TEXT("Cache.UnitTestCacheEager.Strategy")), TEXT("eager"));
 
-    FVersionedCache<FUnitTestCacheValue> Cache(Domain);
+    TVersionedCache<FUnitTestCacheValue> Cache(Domain);
     const TArray<FName> AllKeys = BuildUnitTestKeys();
     Cache.Rebuild(AllKeys, [](FName Key) {
         return FUnitTestCacheValue{Key, 1};
@@ -138,7 +138,7 @@ bool FGameCacheEagerConcurrentRebuildTest::RunTest([[maybe_unused]] const FStrin
     static const FName Domain(TEXT("UnitTestCacheEagerConcurrent"));
     Registry.SetConfig<FString>(FName(TEXT("Cache.UnitTestCacheEagerConcurrent.Strategy")), TEXT("eager"));
 
-    FVersionedCache<FUnitTestCacheValue> Cache(Domain);
+    TVersionedCache<FUnitTestCacheValue> Cache(Domain);
     const TArray<FName> AllKeys = BuildUnitTestKeys();
     Cache.Rebuild(AllKeys, [](FName Key) {
         return FUnitTestCacheValue{Key, 1};
@@ -205,7 +205,7 @@ bool FGameCacheInvalidateTest::RunTest([[maybe_unused]] const FString& Parameter
     static const FName Domain(TEXT("UnitTestCacheInvalidate"));
     Registry.SetConfig<FString>(FName(TEXT("Cache.UnitTestCacheInvalidate.Strategy")), TEXT("eager"));
 
-    FVersionedCache<FUnitTestCacheValue> Cache(Domain);
+    TVersionedCache<FUnitTestCacheValue> Cache(Domain);
     const FName KeyA(TEXT("KeyA"));
     const FName KeyB(TEXT("KeyB"));
     const TArray<FName> Keys = {KeyA, KeyB};
@@ -228,7 +228,7 @@ bool FGameCacheInvalidateTest::RunTest([[maybe_unused]] const FString& Parameter
 
     static const FName LazyDomain(TEXT("UnitTestCacheInvalidateLazy"));
     Registry.SetConfig<FString>(FName(TEXT("Cache.UnitTestCacheInvalidateLazy.Strategy")), TEXT("lazy"));
-    FVersionedCache<FUnitTestCacheValue> LazyCache(LazyDomain);
+    TVersionedCache<FUnitTestCacheValue> LazyCache(LazyDomain);
     int32 LazyBuildCount = 0;
     LazyCache.Rebuild(Keys, [&LazyBuildCount](FName Key) {
         ++LazyBuildCount;
@@ -253,7 +253,7 @@ bool FGameCacheInvalidateTest::RunTest([[maybe_unused]] const FString& Parameter
     Registry.SetConfig<int64>(FName(TEXT("Cache.UnitTestCacheInvalidateLru.LruCapacity")), 2);
     const FName KeyC(TEXT("KeyC"));
     const TArray<FName> LruKeys = {KeyA, KeyB, KeyC};
-    FVersionedCache<FUnitTestCacheValue> LruCache(LruDomain);
+    TVersionedCache<FUnitTestCacheValue> LruCache(LruDomain);
     int32 LruBuildCount = 0;
     LruCache.Rebuild(LruKeys, [&LruBuildCount](FName Key) {
         ++LruBuildCount;
@@ -294,7 +294,7 @@ bool FGameCacheGenerationGuardTest::RunTest([[maybe_unused]] const FString& Para
     static const FName Domain(TEXT("UnitTestCacheGeneration"));
     Registry.SetConfig<FString>(FName(TEXT("Cache.UnitTestCacheGeneration.Strategy")), TEXT("lazy"));
 
-    FVersionedCache<FUnitTestCacheValue> Cache(Domain);
+    TVersionedCache<FUnitTestCacheValue> Cache(Domain);
     const TArray<FName> Keys = {FName(TEXT("Generation.Key"))};
 
     int32 BuildCount = 0;
@@ -318,7 +318,7 @@ bool FGameCacheGenerationGuardTest::RunTest([[maybe_unused]] const FString& Para
 
     static const FName InvalidateGuardDomain(TEXT("UnitTestCacheInvalidateGenGuard"));
     Registry.SetConfig<FString>(FName(TEXT("Cache.UnitTestCacheInvalidateGenGuard.Strategy")), TEXT("lazy"));
-    FVersionedCache<FUnitTestCacheValue> InvalidateCache(InvalidateGuardDomain);
+    TVersionedCache<FUnitTestCacheValue> InvalidateCache(InvalidateGuardDomain);
     int32 SourceVersion = 1;
     int32 InvalidateBuildCount = 0;
     InvalidateCache.Rebuild(Keys, [&InvalidateCache, &SourceVersion, &InvalidateBuildCount](FName Key) {
@@ -389,7 +389,7 @@ bool FGameCachePolicyResolveTest::RunTest([[maybe_unused]] const FString& Parame
 
     const FName LazyRaceDomain(TEXT("UnitTestCacheLazyConcurrentRace"));
     Registry.SetConfig<FString>(FName(TEXT("Cache.UnitTestCacheLazyConcurrentRace.Strategy")), TEXT("lazy"));
-    FVersionedCache<FUnitTestCacheValue> LazyCache(LazyRaceDomain);
+    TVersionedCache<FUnitTestCacheValue> LazyCache(LazyRaceDomain);
     const TArray<FName> RaceKeys = BuildUnitTestKeys();
     LazyCache.Rebuild(RaceKeys, [](FName Key) {
         return FUnitTestCacheValue{Key, 99};
@@ -418,7 +418,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 )
 
 /**
- * @brief 验证 FLruIndexPool 节点复用与二次机会淘汰机制，以及 FVersionedCache::Reset、空闭包与空键安全
+ * @brief 验证 FLruIndexPool 节点复用与二次机会淘汰机制，以及 TVersionedCache::Reset、空闭包与空键安全
  * @param Parameters 自动化测试参数（未使用）
  * @return 全部断言通过返回 true
  */
@@ -431,12 +431,11 @@ bool FGameCacheLruIndexPoolAndResetTest::RunTest([[maybe_unused]] const FString&
     const FName Key2(TEXT("LruKey2"));
     const FName Key3(TEXT("LruKey3"));
 
-    const int32 Node1 = Lru.AllocateNode(Key1);
-    Lru.InsertAtHead(Node1);
-    const int32 Node2 = Lru.AllocateNode(Key2);
-    Lru.InsertAtHead(Node2);
-    const int32 Node3 = Lru.AllocateNode(Key3);
-    Lru.InsertAtHead(Node3);
+    const int32 Node1 = Lru.PushHead(Key1);
+    const int32 Node2 = Lru.PushHead(Key2);
+    const int32 Node3 = Lru.PushHead(Key3);
+    (void)Node1;
+    (void)Node3;
 
     TestEqual(TEXT("插入 3 个节点后条目数为 3"), Lru.Num(), 3);
     TestFalse(TEXT("非空判定准确"), Lru.IsEmpty());
@@ -445,19 +444,19 @@ bool FGameCacheLruIndexPoolAndResetTest::RunTest([[maybe_unused]] const FString&
     TestTrue(TEXT("GetTailKey 返回有效尾部"), !Lru.GetTailKey().IsNone());
     TestTrue(TEXT("GetCapacity 大于等于 3"), Lru.GetCapacity() >= 3);
 
-    const int32 ReallocatedNode2 = Lru.AllocateNode(Key2);
-    TestEqual(TEXT("重复分配既有键复用既有节点索引"), ReallocatedNode2, Node2);
-    Lru.InsertAtHead(ReallocatedNode2);
+    const int32 ReallocatedNode2 = Lru.PushHead(Key2);
+    TestEqual(TEXT("重复 PushHead 既有键复用既有节点索引"), ReallocatedNode2, Node2);
     TestTrue(TEXT("重复分配复用后节点处于头部"), Lru.IsHead(Key2));
 
     Lru.Touch(Key1);
     TestTrue(TEXT("Touch 将 Key1 提升至头部"), Lru.IsHead(Key1));
 
-    TestTrue(TEXT("并发读标记 Key2 热度位成功"), Lru.MarkReferenced(Key2));
+    TestTrue(TEXT("并发读标记 Key3 热度位成功"), Lru.MarkReferenced(Key3));
     TestFalse(TEXT("未注册键标记热度返回 false"), Lru.MarkReferenced(FName(TEXT("NoSuchKey"))));
 
     const FName Evicted = Lru.EvictTail();
-    TestTrue(TEXT("尾部节点持有二次机会晋升后淘汰冷节点"), Evicted == Key3 || Evicted == Key1 || Evicted == Key2);
+    TestEqual(TEXT("尾部 Key3 持有二次机会晋升至头部，冷节点 Key2 被精准淘汰"), Evicted, Key2);
+    TestTrue(TEXT("二次机会晋升后的 Key3 现处于头部"), Lru.IsHead(Key3));
     TestFalse(TEXT("被淘汰节点不再存在于池中"), Lru.Contains(Evicted));
     TestEqual(TEXT("淘汰后条目数减少为 2"), Lru.Num(), 2);
 
@@ -470,7 +469,7 @@ bool FGameCacheLruIndexPoolAndResetTest::RunTest([[maybe_unused]] const FString&
     static const FName Domain(TEXT("UnitTestCacheResetDomain"));
     Registry.SetConfig<FString>(FName(TEXT("Cache.UnitTestCacheResetDomain.Strategy")), TEXT("eager"));
 
-    FVersionedCache<FUnitTestCacheValue> Cache(Domain);
+    TVersionedCache<FUnitTestCacheValue> Cache(Domain);
     const TArray<FName> Keys = {Key1, Key2};
     Cache.Rebuild(Keys, [](FName Key) {
         return FUnitTestCacheValue{Key, 10};
@@ -503,7 +502,7 @@ bool FGameCacheLruIndexPoolAndResetTest::RunTest([[maybe_unused]] const FString&
         Registry.SetConfig<FString>(FName(TEXT("Cache.UnitTestCacheAutoLazy.Strategy")), TEXT("auto"));
         Registry.SetConfig<int64>(FName(TEXT("Cache.UnitTestCacheAutoLazy.LazyMinRows")), 2);
         Registry.SetConfig<int64>(FName(TEXT("Cache.UnitTestCacheAutoLazy.LruMinRows")), 5);
-        FVersionedCache<FUnitTestCacheValue> AutoCache(AutoLazyDomain);
+        TVersionedCache<FUnitTestCacheValue> AutoCache(AutoLazyDomain);
         const TArray<FName> ThreeKeys = {Key1, Key2, Key3};
         AutoCache.Rebuild(ThreeKeys, [](FName Key) {
             return FUnitTestCacheValue{Key, 1};
@@ -518,6 +517,51 @@ bool FGameCacheLruIndexPoolAndResetTest::RunTest([[maybe_unused]] const FString&
             return FUnitTestCacheValue{Key, 2};
         });
         TestEqual(TEXT("Automatic 在行数>=LruMinRows 时解析为 Lru"), AutoCache.GetEffectiveStrategy(), ECacheStrategy::Lru);
+    }
+
+    {
+        static const FName Cap1Domain(TEXT("UnitTestCacheLruCap1"));
+        Registry.SetConfig<FString>(FName(TEXT("Cache.UnitTestCacheLruCap1.Strategy")), TEXT("lru"));
+        Registry.SetConfig<int64>(FName(TEXT("Cache.UnitTestCacheLruCap1.LruCapacity")), 1);
+
+        TVersionedCache<FUnitTestCacheValue> Cap1Cache(Cap1Domain);
+        const TArray<FName> FilteredKeys = {Key1, NAME_None, Key2};
+        Cap1Cache.Rebuild(FilteredKeys, [](FName Key) {
+            return FUnitTestCacheValue{Key, 10};
+        });
+        TestEqual(TEXT("容量为 1 的 LRU 缓存预加载为空并滤除 NAME_None"), Cap1Cache.Num(), 0);
+
+        const TSharedPtr<const FUnitTestCacheValue> Val1 = Cap1Cache.FindShared(Key1);
+        TestTrue(TEXT("首次加载 Key1 命中成功"), Val1.IsValid());
+        TestEqual(TEXT("容量为 1 缓存包含 Key1 后条目数为 1"), Cap1Cache.Num(), 1);
+
+        const TSharedPtr<const FUnitTestCacheValue> Val2 = Cap1Cache.FindShared(Key2);
+        TestTrue(TEXT("加载 Key2 触发自淘汰旧键 Key1 并写入 Key2"), Val2.IsValid());
+        TestEqual(TEXT("容量为 1 自淘汰后条目数严格维持为 1"), Cap1Cache.Num(), 1);
+        TestFalse(TEXT("旧键 Key1 已被单容量 LRU 池安全淘汰"), Cap1Cache.Contains(Key1));
+        TestTrue(TEXT("新键 Key2 保留在缓存中"), Cap1Cache.Contains(Key2));
+    }
+
+    {
+        static const FName RetryDomain(TEXT("UnitTestCacheInvalidationEpochRetry"));
+        Registry.SetConfig<FString>(FName(TEXT("Cache.UnitTestCacheInvalidationEpochRetry.Strategy")), TEXT("lazy"));
+
+        TVersionedCache<FUnitTestCacheValue> RetryCache(RetryDomain);
+        int32 BuildAttempts = 0;
+        RetryCache.Rebuild({Key1}, [&RetryCache, &BuildAttempts, Key1](FName InKey) {
+            ++BuildAttempts;
+            if (BuildAttempts == 1) {
+                RetryCache.Invalidate(Key1);
+            }
+            return FUnitTestCacheValue{InKey, BuildAttempts};
+        });
+
+        const TSharedPtr<const FUnitTestCacheValue> Converged = RetryCache.FindShared(Key1);
+        TestTrue(TEXT("锁外并发 Invalidate 重试后最终成功收敛返回有效值"), Converged.IsValid());
+        TestEqual(TEXT("首次构建发现 KeyInvalidationEpochs 变化后发起第 2 次重建"), BuildAttempts, 2);
+        if (Converged.IsValid()) {
+            TestEqual(TEXT("最终入库值为第 2 次构建的最新世代"), Converged->Generation, 2);
+        }
     }
 
     return true;

@@ -409,6 +409,59 @@ bool FByteSpanStreamBoundsSafetyTest::RunTest([[maybe_unused]] const FString& Pa
         TestEqual(TEXT("Reset 读偏移归零"), SkipReader.GetBytesRead(), 0);
     }
 
+    {
+        const uint8 InvalidBoolBuf[1] = { 2U };
+        FByteSpanReader BoolReader(MakeArrayView(InvalidBoolBuf, 1));
+        bool OutBool = false;
+        TestFalse(TEXT("Peek<bool> 拒绝非法字节值 2"), BoolReader.Peek<bool>(OutBool));
+        TestFalse(TEXT("Peek<bool> 拒绝后不置错误位且游标仍为 0"), BoolReader.HasError());
+        TestFalse(TEXT("Read<bool> 拒绝非法字节值 2"), BoolReader.Read<bool>(OutBool));
+        TestTrue(TEXT("Read<bool> 非法值触发流错误位"), BoolReader.HasError());
+
+        const uint8 OverflowU64Bytes[10] = { 0x80U, 0x80U, 0x80U, 0x80U, 0x80U, 0x80U, 0x80U, 0x80U, 0x80U, 0x02U };
+        FByteSpanReader OverflowU64Reader(MakeArrayView(OverflowU64Bytes, 10));
+        uint64 OutOverflowU64 = 123ULL;
+        TestFalse(TEXT("第 10 字节超 64 位 VarUInt64 溢出被拦截"), OverflowU64Reader.ReadVarUInt64(OutOverflowU64));
+        TestTrue(TEXT("VarUInt64 溢出置错误位"), OverflowU64Reader.HasError());
+        TestEqual(TEXT("VarUInt64 溢出后读偏移原子回滚至 0"), OverflowU64Reader.GetBytesRead(), 0);
+
+        uint8 SmallErrBuf[16]{0};
+        FByteSpanWriter ErrWriter(MakeArrayView(SmallErrBuf, 16));
+        TestFalse(TEXT("负数 WriteBytes 先触发错误位"), ErrWriter.WriteBytes(SmallErrBuf, -1));
+        int32 SampleField = 77;
+        ErrWriter << SampleField;
+        TestEqual(TEXT("bHasError 已置位时 operator<< 短路不前进写偏移"), ErrWriter.GetBytesWritten(), 0);
+
+        int32 ReadSampleField = 999;
+        OverflowU64Reader >> ReadSampleField;
+        TestEqual(TEXT("bHasError 已置位时 operator>> 短路不修改输出变量"), ReadSampleField, 999);
+        TestEqual(TEXT("bHasError 已置位时 operator>> 短路不前进读偏移"), OverflowU64Reader.GetBytesRead(), 0);
+
+        const UTF8CHAR DirectUtf8[] = u8"HelloSpan";
+        TArray<uint8> Utf8Buf;
+        Utf8Buf.SetNumZeroed(64);
+        FByteSpanWriter Utf8Writer(MakeArrayView(Utf8Buf));
+        TestTrue(TEXT("WriteUtf8Span 写入零分配 UTF-8 视图成功"), Utf8Writer.WriteUtf8Span(TConstArrayView<UTF8CHAR>(DirectUtf8, 9)));
+        FByteSpanReader Utf8Reader(Utf8Writer.GetWrittenSpan());
+        TArrayView<const UTF8CHAR> ReadUtf8View;
+        TestTrue(TEXT("ReadUtf8Span 零拷贝还原成功"), Utf8Reader.ReadUtf8Span(ReadUtf8View));
+        TestEqual(TEXT("ReadUtf8Span 长度精确为 9"), ReadUtf8View.Num(), 9);
+        TestEqual(TEXT("ReadUtf8Span 末尾字符一致"), ReadUtf8View[8], DirectUtf8[8]);
+
+        FString LongUnicodeStr;
+        for (int32 CharIdx = 0; CharIdx < 120; ++CharIdx) {
+            LongUnicodeStr.Append(TEXT("中文A"));
+        }
+        TArray<uint8> LongStrBuf;
+        LongStrBuf.SetNumZeroed(1024);
+        FByteSpanWriter LongWriter(MakeArrayView(LongStrBuf));
+        TestTrue(TEXT("超过 256 字节栈缓冲的 UTF-8 长字符串动态回退路径 WriteString 成功"), LongWriter.WriteString(LongUnicodeStr));
+        FByteSpanReader LongReader(LongWriter.GetWrittenSpan());
+        FString RoundTripLongStr;
+        TestTrue(TEXT("超过 256 字节长字符串 ReadString 往返成功"), LongReader.ReadString(RoundTripLongStr));
+        TestEqual(TEXT("超长 UTF-8 字符串往返内容完全一致"), RoundTripLongStr, LongUnicodeStr);
+    }
+
     return true;
 }
 

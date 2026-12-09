@@ -87,7 +87,7 @@ UGameplayMessageSubsystem::Get(this).BroadcastMessage(
 ### 蓝图异步节点与错误契约
 - `UAsyncAction_ListenForGameplayMessage` 用 `FStructOnScope` 按 `GetMinAlignment()` 对齐缓存载荷，覆写 `AddReferencedObjects` 与 `BeginDestroy` 保障 GC 安全。
 - 4 个 `RegisterListener` 重载共用单层 Thunk，无冗余堆分配与间接跳转。
-- 错误统一为 `Game::ModuleId::Message (7)` + `Game::MessageErrorCodes (7001~7004)` 的 `TGameStatusResult<void>`。
+- 错误统一为 `Game::ModuleId::Message (7)` + `Game::MessageErrorCodes (7001~7004)` 的 `TGameResult<void>`。
 
 ## 架构与依赖
 

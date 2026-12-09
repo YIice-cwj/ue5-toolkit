@@ -18,14 +18,14 @@
  * @param OutBytes 目标写入字节数组（复用已有容量，避免重复堆分配）
  * @return 编码成功返回成功态，失败返回对应错误
  */
-TGameStatusResult<void> FJsonNetSerializer::SerializeToBuffer(
+TGameResult<void> FJsonNetSerializer::SerializeToBuffer(
     const void* StructData,
     const UStruct* StructType,
     TArray<uint8>& OutBytes
 ) const {
     if (StructData == nullptr || StructType == nullptr) {
         OutBytes.Reset();
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::SerializationFailed,
             TEXT("StructData or StructType is null")
@@ -41,7 +41,7 @@ TGameStatusResult<void> FJsonNetSerializer::SerializeToBuffer(
     if (!bExported) {
         OutBytes.Reset();
         GAME_LOG_THROTTLE(1.0, Warning, TEXT("[JsonSerializer] UStruct 转 JSON 字符串失败: %s"), *StructType->GetName());
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::SerializationFailed,
             TEXT("Failed to convert UStruct to JSON string")
@@ -51,7 +51,7 @@ TGameStatusResult<void> FJsonNetSerializer::SerializeToBuffer(
     const FTCHARToUTF8 Utf8Converter(*JsonText, JsonText.Len());
     OutBytes.Reset();
     OutBytes.Append(reinterpret_cast<const uint8*>(Utf8Converter.Get()), Utf8Converter.Length());
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /**
@@ -61,13 +61,13 @@ TGameStatusResult<void> FJsonNetSerializer::SerializeToBuffer(
  * @param OutStructData 已初始化的目标结构体内存首地址
  * @return JSON 语法合法且字段转换成功返回成功态，否则返回对应错误
  */
-TGameStatusResult<void> FJsonNetSerializer::Deserialize(
+TGameResult<void> FJsonNetSerializer::Deserialize(
     TConstArrayView<uint8> InBytes,
     const UStruct* StructType,
     void* OutStructData
 ) const {
     if (StructType == nullptr || OutStructData == nullptr) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::SerializationFailed,
             TEXT("StructType or OutStructData is null")
@@ -75,7 +75,7 @@ TGameStatusResult<void> FJsonNetSerializer::Deserialize(
     }
 
     if (InBytes.IsEmpty()) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::SerializationFailed,
             TEXT("Payload bytes view is empty")
@@ -95,7 +95,7 @@ TGameStatusResult<void> FJsonNetSerializer::Deserialize(
             *StructType->GetName(),
             InBytes.Num()
         );
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::SerializationFailed,
             TEXT("Malformed JSON payload syntax")
@@ -118,12 +118,12 @@ TGameStatusResult<void> FJsonNetSerializer::Deserialize(
             *StructType->GetName(),
             bStrictMode ? 1 : 0
         );
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::SerializationFailed,
             TEXT("Failed to map JSON fields to UStruct properties")
         );
     }
 
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }

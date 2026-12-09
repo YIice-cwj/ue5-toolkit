@@ -73,7 +73,7 @@ bool FCancellationState::RequestCancel() {
 
     TArray<FCallbackEntry> PendingCallbacks;
     {
-        FWriteScopeLock WriteLock(Lock);
+        FScopeLock ScopeLock(&Lock);
         PendingCallbacks = MoveTemp(Callbacks);
     }
 
@@ -105,8 +105,8 @@ FCancellationTokenRegistration FCancellationState::RegisterCallback(TFunction<vo
     uint64 AssignedId = 0;
 
     {
-        FWriteScopeLock WriteLock(Lock);
-        if (bCancelled.load(std::memory_order_relaxed)) {
+        FScopeLock ScopeLock(&Lock);
+        if (bCancelled.load(std::memory_order_acquire)) {
             bCallImmediately = true;
         } else {
             AssignedId = NextCallbackId++;
@@ -131,7 +131,7 @@ void FCancellationState::UnregisterCallback(uint64 CallbackId) noexcept {
         return;
     }
 
-    FWriteScopeLock WriteLock(Lock);
+    FScopeLock ScopeLock(&Lock);
     Callbacks.RemoveAllSwap([CallbackId](const FCallbackEntry& Entry) noexcept {
         return Entry.Id == CallbackId;
     });

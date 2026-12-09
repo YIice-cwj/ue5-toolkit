@@ -15,7 +15,7 @@ FScopedPinnedAsset::FScopedPinnedAsset(FSoftObjectPath InPath)
         return;
     }
 
-    const TGameStatusResult<UObject*> PinResult = FGameAssetPinner::PinAsset(PinnedPath);
+    const TGameResult<UObject*> PinResult = FGameAssetPinner::PinAsset(PinnedPath);
     if (PinResult.IsSuccess()) {
         CachedAsset = PinResult.GetValue();
     } else {

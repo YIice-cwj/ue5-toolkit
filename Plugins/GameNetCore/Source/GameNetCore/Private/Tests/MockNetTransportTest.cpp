@@ -47,19 +47,19 @@ bool FGameNetMockTransportTest::RunTest([[maybe_unused]] const FString& Paramete
 
     FNetPacketHeader DummyHeader;
     DummyHeader.MessageId = 10;
-    const TGameStatusResult<void> SendDisconnectedRes = Transport.Send(DummyHeader, {});
+    const TGameResult<void> SendDisconnectedRes = Transport.Send(DummyHeader, {});
     TestTrue(TEXT("未连接时 Send 返回失败态"), SendDisconnectedRes.IsFailure());
     TestEqual(TEXT("未连接错误码为 NotConnected"), SendDisconnectedRes.GetError().ErrorCode, Game::NetErrorCodes::NotConnected);
     TestFalse(TEXT("未连接时 SimulateServerPush 返回 false"), Transport.SimulateServerPush(10, {}));
     Transport.Tick(0.016f);
 
-    const TGameStatusResult<void> EmptyEndpointRes = Transport.Connect(TEXT(""));
+    const TGameResult<void> EmptyEndpointRes = Transport.Connect(TEXT(""));
     TestTrue(TEXT("空端点地址连接被拒绝返回失败态"), EmptyEndpointRes.IsFailure());
     TestEqual(TEXT("空端点错误码为 InvalidEndpoint"), EmptyEndpointRes.GetError().ErrorCode, Game::NetErrorCodes::InvalidEndpoint);
     TestEqual(TEXT("空端点触发一次错误通知"), ObservedErrors.Num(), 1);
 
     Transport.SetAcceptConnections(false);
-    const TGameStatusResult<void> RefusedRes = Transport.Connect(TEXT("mock://rejected"));
+    const TGameResult<void> RefusedRes = Transport.Connect(TEXT("mock://rejected"));
     TestTrue(TEXT("关闭连接许可时 Connect 返回失败态"), RefusedRes.IsFailure());
     TestEqual(TEXT("拒绝连接错误码为 ConnectionRefused"), RefusedRes.GetError().ErrorCode, Game::NetErrorCodes::ConnectionRefused);
     TestEqual(TEXT("拒绝连接经历 Connecting -> Disconnected 两次状态转移"), ObservedStates.Num(), 2);
@@ -69,7 +69,7 @@ bool FGameNetMockTransportTest::RunTest([[maybe_unused]] const FString& Paramete
     ObservedStates.Reset();
     Transport.SetAcceptConnections(true);
     TestTrue(TEXT("开启许可后成功建立虚拟回环连接"), Transport.Connect(TEXT("mock://standalone")).IsSuccess());
-    const TGameStatusResult<void> DuplicateRes = Transport.Connect(TEXT("mock://duplicate"));
+    const TGameResult<void> DuplicateRes = Transport.Connect(TEXT("mock://duplicate"));
     TestTrue(TEXT("已连接状态下重复 Connect 返回失败态"), DuplicateRes.IsFailure());
     TestEqual(TEXT("重复连接错误码为 AlreadyConnected"), DuplicateRes.GetError().ErrorCode, Game::NetErrorCodes::AlreadyConnected);
     TestEqual(TEXT("连接成功后状态为 Connected"), Transport.GetState(), ENetConnectionState::Connected);

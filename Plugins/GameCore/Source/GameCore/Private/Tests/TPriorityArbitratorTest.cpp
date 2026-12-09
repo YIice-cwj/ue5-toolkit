@@ -153,4 +153,43 @@ bool FPriorityArbitratorMoveSemanticsTest::RunTest([[maybe_unused]] const FStrin
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FPriorityArbitratorNonArithmeticAndGuardTest,
+    "Game.Core.State.PriorityArbitrator.NonArithmeticAndGuards",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+/**
+ * @brief 验证非算术类型实例化、无效 NAME_None 通道拦截与右值移动通道写入
+ * @param Parameters 自动化测试参数
+ * @return 全部断言通过返回 true
+ */
+bool FPriorityArbitratorNonArithmeticAndGuardTest::RunTest([[maybe_unused]] const FString& Parameters) {
+    TPriorityArbitrator<FName> NameArbitrator(EPriorityArbitrationMode::OverrideHighestPriority);
+    NameArbitrator.SetChannel(NAME_None, FName(TEXT("ShouldBeIgnored")), 999);
+    TestTrue(TEXT("NAME_None 通道被安全忽略"), NameArbitrator.IsEmpty());
+
+    NameArbitrator.SetChannel(FName(TEXT("LowTag")), FName(TEXT("Walk")), 10);
+    NameArbitrator.SetChannel(FName(TEXT("HighTag")), FName(TEXT("Dash")), 50);
+    TestEqual(TEXT("非算术 FName 类型最高优先级仲裁精确返回 Dash"), NameArbitrator.GetEffectiveValue(FName(TEXT("Idle"))), FName(TEXT("Dash")));
+
+    TestEqual(
+        TEXT("非算术类型请求 Additive 回退为最高优先级裁决"),
+        NameArbitrator.GetEffectiveValue(FName(TEXT("FallbackAdd")), EPriorityArbitrationMode::Additive),
+        FName(TEXT("Dash"))
+    );
+    TestEqual(
+        TEXT("非算术类型请求 Multiplicative 回退为最高优先级裁决"),
+        NameArbitrator.GetEffectiveValue(FName(TEXT("FallbackMul")), EPriorityArbitrationMode::Multiplicative),
+        FName(TEXT("Dash"))
+    );
+
+    TPriorityArbitrator<FString> StringArbitrator;
+    FString DynamicPayload = TEXT("OverrideStateString");
+    StringArbitrator.SetChannel(FName(TEXT("StateOverride")), MoveTemp(DynamicPayload), 5);
+    TestEqual(TEXT("右值 SetChannel 正确移动写入 FString 通道"), StringArbitrator.GetEffectiveValue(TEXT("Default")), FString(TEXT("OverrideStateString")));
+
+    return true;
+}
+
 #endif

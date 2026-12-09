@@ -26,17 +26,17 @@ public:
      * @param InJsonDir JSON 所在根目录，缺省自动使用 [项目目录]/DataTables_Json/Shop
      * @return 全部加载成功返回 Success，任一分表失败透传底层 Game::DataErrorCodes 失败结果
      */
-    [[nodiscard]] TGameStatusResult<void> LoadAllFromJson(const FString& InJsonDir = TEXT("")) {
+    [[nodiscard]] TGameResult<void> LoadAllFromJson(const FString& InJsonDir = TEXT("")) {
         const FString BaseDir = InJsonDir.IsEmpty()
             ? (FPaths::ProjectDir() / TEXT("DataTables_Json") / TEXT("Shop"))
             : InJsonDir;
 
         auto LoadRes_Goods = FDataTableLoaderUtils::LoadTableFromJson<FShopGoodsRow>(BaseDir / TEXT("DT_ShopGoods.json"));
         if (LoadRes_Goods.IsFailure()) {
-            return TGameStatusResult<void>::Failure(LoadRes_Goods.GetError());
+            return TGameResult<void>::Failure(LoadRes_Goods.GetError());
         }
         GoodsMap = LoadRes_Goods.ExtractValue();
-        return TGameStatusResult<void>::Success();
+        return TGameResult<void>::Success();
     }
 
     /**
@@ -44,13 +44,13 @@ public:
      * @param Repository 已登记读写器并完成 .bin 装载的仓库
      * @return 全部提取成功返回 Success，任一分表失败透传底层 Game::DataErrorCodes 失败结果
      */
-    [[nodiscard]] TGameStatusResult<void> LoadAllFromRepository(const FStaticDataRepository& Repository) {
+    [[nodiscard]] TGameResult<void> LoadAllFromRepository(const FStaticDataRepository& Repository) {
         auto ExtractRes_Goods = Repository.ExtractTable<FShopGoodsRow>();
         if (ExtractRes_Goods.IsFailure()) {
-            return TGameStatusResult<void>::Failure(ExtractRes_Goods.GetError());
+            return TGameResult<void>::Failure(ExtractRes_Goods.GetError());
         }
         GoodsMap = ExtractRes_Goods.ExtractValue();
-        return TGameStatusResult<void>::Success();
+        return TGameResult<void>::Success();
     }
 
     /**
@@ -58,11 +58,11 @@ public:
      * @param Repository 目标仓库（须已登记读写器）
      * @return 全部写入成功返回 Success，任一分表失败透传底层 Game::DataErrorCodes 失败结果
      */
-    [[nodiscard]] TGameStatusResult<void> AddAllToRepository(FStaticDataRepository& Repository) const {
-        if (const TGameStatusResult<void> AddRes_Goods = Repository.AddTable(GoodsMap); AddRes_Goods.IsFailure()) {
+    [[nodiscard]] TGameResult<void> AddAllToRepository(FStaticDataRepository& Repository) const {
+        if (const TGameResult<void> AddRes_Goods = Repository.AddTable(GoodsMap); AddRes_Goods.IsFailure()) {
             return AddRes_Goods;
         }
-        return TGameStatusResult<void>::Success();
+        return TGameResult<void>::Success();
     }
 
     /**

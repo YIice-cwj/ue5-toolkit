@@ -72,14 +72,14 @@ FString UNetTravelLibrary::BuildClientTravelUrl(
  * @param ExtraOptions 可选附加查询选项
  * @return URL 合法且触发 ServerTravel 成功返回成功态，否则返回对应错误
  */
-TGameStatusResult<void> UNetTravelLibrary::ExecuteListenServerTravel(
+TGameResult<void> UNetTravelLibrary::ExecuteListenServerTravel(
     UWorld* World,
     const FString& MapPath,
     int32 ListenPort,
     const FString& ExtraOptions
 ) {
     if (World == nullptr) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::TravelInvalidArgument,
             TEXT("World pointer is null")
@@ -88,7 +88,7 @@ TGameStatusResult<void> UNetTravelLibrary::ExecuteListenServerTravel(
 
     const FString TravelUrl = BuildListenServerTravelUrl(MapPath, ListenPort, ExtraOptions);
     if (TravelUrl.IsEmpty()) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::TravelInvalidArgument,
             TEXT("Failed to build valid listen server travel URL")
@@ -97,13 +97,13 @@ TGameStatusResult<void> UNetTravelLibrary::ExecuteListenServerTravel(
 
     if (!World->ServerTravel(TravelUrl, false, false)) {
         GAME_LOG(Warning, TEXT("[Travel] ServerTravel 执行失败: Url=%s"), *TravelUrl);
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::TravelExecutionFailed,
             TEXT("ServerTravel execution returned false")
         );
     }
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /**
@@ -113,7 +113,7 @@ TGameStatusResult<void> UNetTravelLibrary::ExecuteListenServerTravel(
  * @param ExtraOptions 可选附加连接参数
  * @return URL 合法且本地 PlayerController 发起跳转返回成功态，否则返回对应错误
  */
-TGameStatusResult<void> UNetTravelLibrary::ExecuteClientRoomTravel(
+TGameResult<void> UNetTravelLibrary::ExecuteClientRoomTravel(
     UWorld* World,
     const FGameNetRoomDescriptor& Room,
     const FString& ExtraOptions
@@ -128,9 +128,9 @@ TGameStatusResult<void> UNetTravelLibrary::ExecuteClientRoomTravel(
  * @param ConnectString 平台解析出的连接地址字符串
  * @return 地址合法且本地 PlayerController 发起跳转返回成功态，否则返回对应错误
  */
-TGameStatusResult<void> UNetTravelLibrary::ExecuteConnectStringTravel(UWorld* World, const FString& ConnectString) {
+TGameResult<void> UNetTravelLibrary::ExecuteConnectStringTravel(UWorld* World, const FString& ConnectString) {
     if (World == nullptr) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::TravelInvalidArgument,
             TEXT("World pointer is null")
@@ -139,7 +139,7 @@ TGameStatusResult<void> UNetTravelLibrary::ExecuteConnectStringTravel(UWorld* Wo
 
     const FString TrimmedUrl = ConnectString.TrimStartAndEnd();
     if (!IsCleanOptionsToken(TrimmedUrl)) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::TravelInvalidArgument,
             TEXT("ConnectString contains invalid characters or is empty")
@@ -148,7 +148,7 @@ TGameStatusResult<void> UNetTravelLibrary::ExecuteConnectStringTravel(UWorld* Wo
 
     UGameInstance* GameInst = World->GetGameInstance();
     if (GameInst == nullptr) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::TravelInvalidArgument,
             TEXT("GameInstance is null")
@@ -158,7 +158,7 @@ TGameStatusResult<void> UNetTravelLibrary::ExecuteConnectStringTravel(UWorld* Wo
     APlayerController* PrimaryPC = GameInst->GetFirstLocalPlayerController(World);
     if (PrimaryPC == nullptr) {
         GAME_LOG(Warning, TEXT("[Travel] ClientTravel 失败：未找到本地 PlayerController (Url=%s)。"), *TrimmedUrl);
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::TravelExecutionFailed,
             TEXT("FirstLocalPlayerController is null")
@@ -166,7 +166,7 @@ TGameStatusResult<void> UNetTravelLibrary::ExecuteConnectStringTravel(UWorld* Wo
     }
 
     PrimaryPC->ClientTravel(TrimmedUrl, TRAVEL_Absolute);
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /**

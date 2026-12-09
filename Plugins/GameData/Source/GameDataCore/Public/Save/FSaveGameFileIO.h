@@ -51,14 +51,14 @@ public:
      * @param SlotName 存档槽位名称
      * @return 成功删除正式或临时存档返回 Success，未找到正式/临时文件或删除失败返回含 Game::DataErrorCodes 的 Failure
      */
-    [[nodiscard]] static TGameStatusResult<void> DeleteSaveSlot(const FString& SlotName);
+    [[nodiscard]] static TGameResult<void> DeleteSaveSlot(const FString& SlotName);
 
     /**
      * @brief 将 USaveGame 对象序列化为二进制内存字节数组
      * @param SaveGameObject 待序列化的存档对象指针
      * @return 成功返回二进制字节数组，对象无效或序列化异常返回含 Game::DataErrorCodes 的 Failure
      */
-    [[nodiscard]] static TGameStatusResult<TArray<uint8>> SerializeObject(USaveGame* SaveGameObject);
+    [[nodiscard]] static TGameResult<TArray<uint8>> SerializeObject(USaveGame* SaveGameObject);
 
     /**
      * @brief 只读观测指定槽位当前的最高代次水位（Max(Issued, Committed)，不递增也不影响在途本地写盘）
@@ -104,7 +104,7 @@ public:
      * @param bOutSkippedStale 可选输出：因代次落后于已提交高水位或已被更新本地签发超越而跳过物理写盘时置为 true，实际完成写盘置为 false
      * @return 成功或过期安全跳过返回 Success，I/O 失败返回含 Game::DataErrorCodes 的 Failure
      */
-    [[nodiscard]] static TGameStatusResult<void> WriteSlotBytes(
+    [[nodiscard]] static TGameResult<void> WriteSlotBytes(
         const FString& SlotName,
         const TArray<uint8>& Bytes,
         uint64 SaveGeneration = 0,
@@ -119,7 +119,7 @@ public:
      * @param bOutSkippedStale 可选输出：因水位已被更新写入/删槽超越而跳过时置为 true
      * @return 成功返回暂存文件绝对路径（过期跳过时为空串），写盘失败返回含 Game::DataErrorCodes 的 Failure
      */
-    [[nodiscard]] static TGameStatusResult<FString> WriteStagedSlotBytes(
+    [[nodiscard]] static TGameResult<FString> WriteStagedSlotBytes(
         const FString& SlotName,
         const TArray<uint8>& Bytes,
         uint64 ObservedWatermark = MAX_uint64,
@@ -134,7 +134,7 @@ public:
      * @param bOutSkippedStale 可选输出：因水位已被超越而跳过提交时置为 true
      * @return 成功或过期跳过返回 Success，原子移动失败返回含 Game::DataErrorCodes 的 Failure
      */
-    [[nodiscard]] static TGameStatusResult<void> CommitStagedSlotFile(
+    [[nodiscard]] static TGameResult<void> CommitStagedSlotFile(
         const FString& SlotName,
         const FString& StagingPath,
         uint64 ObservedWatermark = MAX_uint64,
@@ -146,7 +146,7 @@ public:
      * @param SlotName 存档槽位名称
      * @return 成功返回包含二进制数组的 StatusResult，失败返回含 Game::DataErrorCodes 的 Failure
      */
-    [[nodiscard]] static TGameStatusResult<TArray<uint8>> ReadSlotBytes(const FString& SlotName);
+    [[nodiscard]] static TGameResult<TArray<uint8>> ReadSlotBytes(const FString& SlotName);
 
     /**
      * @brief 校验二进制前导魔数（0x53415647）与最小头长度（>= 64 字节）是否符合 UE USaveGame 格式

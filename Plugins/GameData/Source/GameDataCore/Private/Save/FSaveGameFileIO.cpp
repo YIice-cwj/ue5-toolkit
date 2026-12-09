@@ -242,7 +242,7 @@ bool FSaveGameFileIO::DoesSaveSlotExist(const FString& SlotName) {
  * @param SlotName 存档槽位名称
  * @return 成功删除返回 Success，未找到对应文件或删除失败返回含 Game::DataErrorCodes 的 Failure
  */
-TGameStatusResult<void> FSaveGameFileIO::DeleteSaveSlot(const FString& SlotName) {
+TGameResult<void> FSaveGameFileIO::DeleteSaveSlot(const FString& SlotName) {
     const TSharedRef<FCriticalSection> SlotMutex = AcquireSlotIoMutex(SlotName);
     FScopeLock SlotIoLock(&SlotMutex.Get());
 
@@ -268,11 +268,11 @@ TGameStatusResult<void> FSaveGameFileIO::DeleteSaveSlot(const FString& SlotName)
 
     if (bFoundAnyFile && !bDeleteFailed) {
         GAME_LOG(Log, TEXT("【存档文件 I/O】删除存档槽位文件成功: %s。"), *SlotName);
-        return TGameStatusResult<void>::Success();
+        return TGameResult<void>::Success();
     }
 
     const int32 ErrorCode = bFoundAnyFile ? Game::DataErrorCodes::DeleteSlotFailed : Game::DataErrorCodes::SaveSlotNotFound;
-    return TGameStatusResult<void>::Failure(
+    return TGameResult<void>::Failure(
         Game::ModuleId::Data,
         ErrorCode,
         FString::Printf(TEXT("删除槽位失败或槽位不存在: %s"), *SlotName)
@@ -284,9 +284,9 @@ TGameStatusResult<void> FSaveGameFileIO::DeleteSaveSlot(const FString& SlotName)
  * @param SaveGameObject 待序列化的存档对象指针
  * @return 成功返回二进制字节数组，对象无效或序列化异常返回含 Game::DataErrorCodes 的 Failure
  */
-TGameStatusResult<TArray<uint8>> FSaveGameFileIO::SerializeObject(USaveGame* SaveGameObject) {
+TGameResult<TArray<uint8>> FSaveGameFileIO::SerializeObject(USaveGame* SaveGameObject) {
     if (SaveGameObject == nullptr) {
-        return TGameStatusResult<TArray<uint8>>::Failure(
+        return TGameResult<TArray<uint8>>::Failure(
             Game::ModuleId::Data,
             Game::DataErrorCodes::InvalidSaveObject,
             TEXT("SaveGameObject 为空")
@@ -294,13 +294,13 @@ TGameStatusResult<TArray<uint8>> FSaveGameFileIO::SerializeObject(USaveGame* Sav
     }
     TArray<uint8> Bytes;
     if (!UGameplayStatics::SaveGameToMemory(SaveGameObject, Bytes)) {
-        return TGameStatusResult<TArray<uint8>>::Failure(
+        return TGameResult<TArray<uint8>>::Failure(
             Game::ModuleId::Data,
             Game::DataErrorCodes::SaveSerializeFailed,
             TEXT("序列化存档数据到内存失败")
         );
     }
-    return TGameStatusResult<TArray<uint8>>::Success(MoveTemp(Bytes));
+    return TGameResult<TArray<uint8>>::Success(MoveTemp(Bytes));
 }
 
 /**
@@ -375,7 +375,7 @@ bool FSaveGameFileIO::IsSlotSaveGenerationSuperseded(const FString& SlotName, ui
  * @param bOutSkippedStale 可选输出：因代次落后于已提交高水位或已被更新本地签发超越而跳过物理写盘时置为 true，实际完成写盘置为 false
  * @return 成功或过期安全跳过返回 Success，I/O 失败返回含 Game::DataErrorCodes 的 Failure
  */
-TGameStatusResult<void> FSaveGameFileIO::WriteSlotBytes(
+TGameResult<void> FSaveGameFileIO::WriteSlotBytes(
     const FString& SlotName,
     const TArray<uint8>& Bytes,
     uint64 SaveGeneration,
@@ -392,7 +392,7 @@ TGameStatusResult<void> FSaveGameFileIO::WriteSlotBytes(
             *bOutSkippedStale = true;
         }
         GAME_LOG(Verbose, TEXT("【存档文件 I/O】已跳过过期代次写入: 槽位=%s, 纪元=%llu。"), *SlotName, SaveGeneration);
-        return TGameStatusResult<void>::Success();
+        return TGameResult<void>::Success();
     }
 
     const FString FinalPath = GetSaveSlotFilePath(SlotName);
@@ -404,7 +404,7 @@ TGameStatusResult<void> FSaveGameFileIO::WriteSlotBytes(
     });
 
     if (!FFileHelper::SaveArrayToFile(Bytes, *TempPath)) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Data,
             Game::DataErrorCodes::WriteTempFileFailed,
             FString::Printf(TEXT("写入临时存档文件失败: %s"), *TempPath)
@@ -415,7 +415,7 @@ TGameStatusResult<void> FSaveGameFileIO::WriteSlotBytes(
 
     if (!IFileManager::Get().Move(*FinalPath, *TempPath, true, true, false, false)) {
         GAME_LOG(Error, TEXT("【存档文件 I/O】原子换入正式档失败，已保留有效临时档供灾备恢复: %s"), *TempPath);
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Data,
             Game::DataErrorCodes::CommitTempFileFailed,
             FString::Printf(TEXT("移动临时存档到正式路径失败: %s"), *FinalPath)
@@ -425,7 +425,7 @@ TGameStatusResult<void> FSaveGameFileIO::WriteSlotBytes(
     AdvanceCommittedGeneration(SlotName, SaveGeneration);
     GAME_LOG(Log, TEXT("【存档文件 I/O】原子写入存档槽位成功: 槽位=%s, 字节数=%d, 纪元=%llu。"),
         *SlotName, Bytes.Num(), SaveGeneration);
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /**
@@ -436,7 +436,7 @@ TGameStatusResult<void> FSaveGameFileIO::WriteSlotBytes(
  * @param bOutSkippedStale 可选输出：因水位已被更新写入/删槽超越而跳过时置为 true
  * @return 成功返回暂存文件绝对路径（过期跳过时为空串），写盘失败返回含 Game::DataErrorCodes 的 Failure
  */
-TGameStatusResult<FString> FSaveGameFileIO::WriteStagedSlotBytes(
+TGameResult<FString> FSaveGameFileIO::WriteStagedSlotBytes(
     const FString& SlotName,
     const TArray<uint8>& Bytes,
     uint64 ObservedWatermark,
@@ -450,7 +450,7 @@ TGameStatusResult<FString> FSaveGameFileIO::WriteStagedSlotBytes(
             *bOutSkippedStale = true;
         }
         GAME_LOG(Verbose, TEXT("【存档文件 I/O】已跳过过期水位暂存写入: 槽位=%s, 基线=%llu。"), *SlotName, ObservedWatermark);
-        return TGameStatusResult<FString>::Success(FString());
+        return TGameResult<FString>::Success(FString());
     }
 
     const FString FinalPath = GetSaveSlotFilePath(SlotName);
@@ -463,7 +463,7 @@ TGameStatusResult<FString> FSaveGameFileIO::WriteStagedSlotBytes(
     });
 
     if (!FFileHelper::SaveArrayToFile(Bytes, *StagingPath)) {
-        return TGameStatusResult<FString>::Failure(
+        return TGameResult<FString>::Failure(
             Game::ModuleId::Data,
             Game::DataErrorCodes::WriteTempFileFailed,
             FString::Printf(TEXT("写入云端暂存存档文件失败: %s"), *StagingPath)
@@ -475,11 +475,11 @@ TGameStatusResult<FString> FSaveGameFileIO::WriteStagedSlotBytes(
             *bOutSkippedStale = true;
         }
         GAME_LOG(Verbose, TEXT("【存档文件 I/O】暂存落盘期间水位已被超越，已立即清理暂存文件: 槽位=%s, 基线=%llu。"), *SlotName, ObservedWatermark);
-        return TGameStatusResult<FString>::Success(FString());
+        return TGameResult<FString>::Success(FString());
     }
 
     StagingCleanupGuard.Dismiss();
-    return TGameStatusResult<FString>::Success(MoveTemp(StagingPath));
+    return TGameResult<FString>::Success(MoveTemp(StagingPath));
 }
 
 /**
@@ -490,7 +490,7 @@ TGameStatusResult<FString> FSaveGameFileIO::WriteStagedSlotBytes(
  * @param bOutSkippedStale 可选输出：因水位已被超越而跳过提交时置为 true
  * @return 成功或过期跳过返回 Success，原子移动失败返回含 Game::DataErrorCodes 的 Failure
  */
-TGameStatusResult<void> FSaveGameFileIO::CommitStagedSlotFile(
+TGameResult<void> FSaveGameFileIO::CommitStagedSlotFile(
     const FString& SlotName,
     const FString& StagingPath,
     uint64 ObservedWatermark,
@@ -508,7 +508,7 @@ TGameStatusResult<void> FSaveGameFileIO::CommitStagedSlotFile(
             *bOutSkippedStale = true;
         }
         GAME_LOG(Verbose, TEXT("【存档文件 I/O】暂存提交前水位已被超越，跳过并清理暂存文件: 槽位=%s, 基线=%llu。"), *SlotName, ObservedWatermark);
-        return TGameStatusResult<void>::Success();
+        return TGameResult<void>::Success();
     }
 
     const TSharedRef<FCriticalSection> SlotMutex = AcquireSlotIoMutex(SlotName);
@@ -522,7 +522,7 @@ TGameStatusResult<void> FSaveGameFileIO::CommitStagedSlotFile(
             *bOutSkippedStale = true;
         }
         GAME_LOG(Verbose, TEXT("【存档文件 I/O】已跳过过期水位暂存提交并清理暂存文件: 槽位=%s, 基线=%llu。"), *SlotName, ObservedWatermark);
-        return TGameStatusResult<void>::Success();
+        return TGameResult<void>::Success();
     }
 
     const FString FinalPath = GetSaveSlotFilePath(SlotName);
@@ -531,7 +531,7 @@ TGameStatusResult<void> FSaveGameFileIO::CommitStagedSlotFile(
             IFileManager::Get().Delete(*StagingPath, false, true);
         }
         GAME_LOG(Error, TEXT("【存档文件 I/O】暂存文件原子换入正式档失败，已清理暂存并保留原正式档: %s"), *FinalPath);
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Data,
             Game::DataErrorCodes::CommitTempFileFailed,
             FString::Printf(TEXT("移动暂存存档到正式路径失败: %s"), *FinalPath)
@@ -543,7 +543,7 @@ TGameStatusResult<void> FSaveGameFileIO::CommitStagedSlotFile(
         InvalidateSlotGenerationLocked(SlotName);
     }
     GAME_LOG(Log, TEXT("【存档文件 I/O】暂存存档原子提交成功: 槽位=%s。"), *SlotName);
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /**
@@ -551,7 +551,7 @@ TGameStatusResult<void> FSaveGameFileIO::CommitStagedSlotFile(
  * @param SlotName 存档槽位名称
  * @return 成功返回包含二进制数组的 StatusResult，失败返回含 Game::DataErrorCodes 的 Failure
  */
-TGameStatusResult<TArray<uint8>> FSaveGameFileIO::ReadSlotBytes(const FString& SlotName) {
+TGameResult<TArray<uint8>> FSaveGameFileIO::ReadSlotBytes(const FString& SlotName) {
     const TSharedRef<FCriticalSection> SlotMutex = AcquireSlotIoMutex(SlotName);
     FScopeLock SlotIoLock(&SlotMutex.Get());
 
@@ -562,7 +562,7 @@ TGameStatusResult<TArray<uint8>> FSaveGameFileIO::ReadSlotBytes(const FString& S
     bool bFinalCorrupted = false;
     if (FPaths::FileExists(FinalPath)) {
         if (FFileHelper::LoadFileToArray(OutBytes, *FinalPath) && HasValidSaveGameHeader(OutBytes, SlotName)) {
-            return TGameStatusResult<TArray<uint8>>::Success(MoveTemp(OutBytes));
+            return TGameResult<TArray<uint8>>::Success(MoveTemp(OutBytes));
         }
         bFinalCorrupted = true;
         OutBytes.Reset();
@@ -570,7 +570,7 @@ TGameStatusResult<TArray<uint8>> FSaveGameFileIO::ReadSlotBytes(const FString& S
     }
 
     if (!FPaths::FileExists(TempPath)) {
-        return TGameStatusResult<TArray<uint8>>::Failure(
+        return TGameResult<TArray<uint8>>::Failure(
             Game::ModuleId::Data,
             bFinalCorrupted ? Game::DataErrorCodes::CorruptedSaveFile : Game::DataErrorCodes::SaveSlotNotFound,
             bFinalCorrupted
@@ -581,7 +581,7 @@ TGameStatusResult<TArray<uint8>> FSaveGameFileIO::ReadSlotBytes(const FString& S
 
     if (!FFileHelper::LoadFileToArray(OutBytes, *TempPath) || !HasValidSaveGameHeader(OutBytes, SlotName)) {
         OutBytes.Reset();
-        return TGameStatusResult<TArray<uint8>>::Failure(
+        return TGameResult<TArray<uint8>>::Failure(
             Game::ModuleId::Data,
             Game::DataErrorCodes::CorruptedSaveFile,
             FString::Printf(TEXT("存档槽位临时文件已损坏: %s"), *SlotName)
@@ -591,13 +591,13 @@ TGameStatusResult<TArray<uint8>> FSaveGameFileIO::ReadSlotBytes(const FString& S
     if (!IFileManager::Get().Move(*FinalPath, *TempPath, true, true, false, false)) {
         OutBytes.Reset();
         GAME_LOG(Error, TEXT("【存档文件 I/O】临时档恢复换入失败: %s"), *FinalPath);
-        return TGameStatusResult<TArray<uint8>>::Failure(
+        return TGameResult<TArray<uint8>>::Failure(
             Game::ModuleId::Data,
             Game::DataErrorCodes::RecoveryMoveFailed,
             FString::Printf(TEXT("恢复临时存档到正式槽位失败: %s"), *FinalPath)
         );
     }
-    return TGameStatusResult<TArray<uint8>>::Success(MoveTemp(OutBytes));
+    return TGameResult<TArray<uint8>>::Success(MoveTemp(OutBytes));
 }
 
 /**

@@ -47,16 +47,16 @@ void FMessageDispatchQueue::Shutdown() {
  * @param BroadcastTask 待执行任务闭包
  * @return 成功入队返回 Success，关闭态或空任务返回 Failure
  */
-TGameStatusResult<void> FMessageDispatchQueue::Enqueue(TUniqueFunction<void()> BroadcastTask) {
+TGameResult<void> FMessageDispatchQueue::Enqueue(TUniqueFunction<void()> BroadcastTask) {
     if (bIsShuttingDown.load(std::memory_order_acquire)) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Message,
             Game::MessageErrorCodes::SubsystemShuttingDown,
             TEXT("子系统正在关闭")
         );
     }
     if (!BroadcastTask) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Message,
             Game::MessageErrorCodes::InvalidPayload,
             TEXT("待入队广播任务为空")
@@ -66,7 +66,7 @@ TGameStatusResult<void> FMessageDispatchQueue::Enqueue(TUniqueFunction<void()> B
     PendingQueue.Enqueue(MoveTemp(BroadcastTask));
 
     if (bIsShuttingDown.load(std::memory_order_seq_cst)) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Message,
             Game::MessageErrorCodes::SubsystemShuttingDown,
             TEXT("子系统正在关闭")
@@ -83,7 +83,7 @@ TGameStatusResult<void> FMessageDispatchQueue::Enqueue(TUniqueFunction<void()> B
         });
     }
 
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /**

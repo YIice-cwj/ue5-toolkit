@@ -1,6 +1,6 @@
 /**
  * @file FGameErrorTest.cpp
- * @brief FGameError 与 TGameStatusResult 单元测试（错误契约、严重性判定与强类型状态流转）
+ * @brief FGameError 与 TGameResult 单元测试（错误契约、严重性判定与强类型状态流转）
  */
 
 #include "Types/FGameError.h"
@@ -81,8 +81,9 @@ bool FGameErrorContractAndSeverityTest::RunTest([[maybe_unused]] const FString& 
     TestTrue(TEXT("Critical 属于错误态"), CriticalErr.IsError());
 
     const FString Formatted = CriticalErr.ToString();
-    TestTrue(TEXT("诊断文本包含 Module"), Formatted.Contains(TEXT("Module:2")));
-    TestTrue(TEXT("诊断文本包含 Code"), Formatted.Contains(TEXT("Code:5000")));
+    TestTrue(TEXT("诊断文本包含模块名称与 ID"), Formatted.Contains(TEXT("模块:网络(2)")));
+    TestTrue(TEXT("诊断文本包含错误码"), Formatted.Contains(TEXT("错误码:5000")));
+    TestTrue(TEXT("诊断文本包含严重级别"), Formatted.Contains(TEXT("级别:严重")));
     TestTrue(TEXT("诊断文本包含 Message"), Formatted.Contains(TEXT("SocketDisconnectedFatal")));
 
     return true;
@@ -95,12 +96,12 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 )
 
 /**
- * @brief 验证 FGameError 与 TGameStatusResult 强类型结果容器深度集成
+ * @brief 验证 FGameError 与 TGameResult 强类型结果容器深度集成
  * @param Parameters 自动化测试参数
  * @return 全部断言通过返回 true
  */
 bool FGameErrorResultIntegrationTest::RunTest([[maybe_unused]] const FString& Parameters) {
-    const auto SuccessResult = TGameStatusResult<int32>::Success(1024);
+    const auto SuccessResult = TGameResult<int32>::Success(1024);
     TestTrue(TEXT("结果容器处于成功态"), SuccessResult.IsSuccess());
     TestFalse(TEXT("结果容器非失败态"), SuccessResult.IsFailure());
     TestEqual(TEXT("成功载荷获取准确"), SuccessResult.GetValue(), 1024);
@@ -111,7 +112,7 @@ bool FGameErrorResultIntegrationTest::RunTest([[maybe_unused]] const FString& Pa
         TEXT("AssetNotFound"),
         EGameErrorSeverity::Error
     );
-    const auto FailureResult = TGameStatusResult<int32>::Failure(ExpectedError);
+    const auto FailureResult = TGameResult<int32>::Failure(ExpectedError);
     TestTrue(TEXT("结果容器处于失败态"), FailureResult.IsFailure());
     TestFalse(TEXT("结果容器非成功态"), FailureResult.IsSuccess());
     TestEqual(TEXT("提取错误对象与预期精确一致"), FailureResult.GetError(), ExpectedError);

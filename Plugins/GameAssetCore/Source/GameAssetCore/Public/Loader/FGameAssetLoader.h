@@ -343,7 +343,7 @@ public:
      * @return 成功返回强类型资产指针，失败返回 InvalidAssetPath / InvalidThread / LoadFailed / TypeMismatch 错误
      */
     template <typename TAsset>
-    static TGameStatusResult<TAsset*> LoadSync(const TSoftObjectPtr<TAsset>& SoftAsset);
+    static TGameResult<TAsset*> LoadSync(const TSoftObjectPtr<TAsset>& SoftAsset);
 
     /**
      * @brief 同步阻塞加载软引用类（强制校验 IsChildOf<TClass>，严格区分加载失败与基类不兼容错误码）
@@ -352,7 +352,7 @@ public:
      * @return 成功返回 TSubclassOf<TClass>，失败返回 InvalidAssetPath / InvalidThread / LoadFailed / TypeMismatch 错误
      */
     template <typename TClass>
-    static TGameStatusResult<TSubclassOf<TClass>> LoadClassSync(const TSoftClassPtr<TClass>& SoftClass);
+    static TGameResult<TSubclassOf<TClass>> LoadClassSync(const TSoftClassPtr<TClass>& SoftClass);
 
 private:
     static FGameAssetLoadHandle LoadRawAsync(
@@ -373,7 +373,7 @@ private:
         EGameAssetPriority Priority
     );
 
-    static TGameStatusResult<UObject*> LoadRawSync(const FSoftObjectPath& TargetPath);
+    static TGameResult<UObject*> LoadRawSync(const FSoftObjectPath& TargetPath);
 
     [[nodiscard]] static UObject* ResolveResidentObject(const FSoftObjectPath& TargetPath);
 
@@ -695,9 +695,9 @@ FGameAssetLoadHandle FGameAssetLoader::LoadBatchAsync(
 }
 
 template <typename TAsset>
-TGameStatusResult<TAsset*> FGameAssetLoader::LoadSync(const TSoftObjectPtr<TAsset>& SoftAsset) {
+TGameResult<TAsset*> FGameAssetLoader::LoadSync(const TSoftObjectPtr<TAsset>& SoftAsset) {
     if (SoftAsset.IsNull()) {
-        return TGameStatusResult<TAsset*>::Failure(
+        return TGameResult<TAsset*>::Failure(
             Game::ModuleId::Asset,
             Game::AssetErrorCodes::InvalidAssetPath,
             TEXT("SoftAsset is null or invalid.")
@@ -705,21 +705,21 @@ TGameStatusResult<TAsset*> FGameAssetLoader::LoadSync(const TSoftObjectPtr<TAsse
     }
 
     if (TAsset* Resident = SoftAsset.Get()) {
-        return TGameStatusResult<TAsset*>::Success(Resident);
+        return TGameResult<TAsset*>::Success(Resident);
     }
 
     const FSoftObjectPath TargetPath = SoftAsset.ToSoftObjectPath();
-    const TGameStatusResult<UObject*> RawResult = LoadRawSync(TargetPath);
+    const TGameResult<UObject*> RawResult = LoadRawSync(TargetPath);
     if (RawResult.IsFailure()) {
-        return TGameStatusResult<TAsset*>::Failure(RawResult.GetError());
+        return TGameResult<TAsset*>::Failure(RawResult.GetError());
     }
 
     UObject* LoadedObject = RawResult.GetValue();
     if (TAsset* TypedAsset = CastCheckedAssetOrLog<TAsset>(TargetPath, LoadedObject)) {
-        return TGameStatusResult<TAsset*>::Success(TypedAsset);
+        return TGameResult<TAsset*>::Success(TypedAsset);
     }
 
-    return TGameStatusResult<TAsset*>::Failure(
+    return TGameResult<TAsset*>::Failure(
         Game::ModuleId::Asset,
         Game::AssetErrorCodes::TypeMismatch,
         FString::Printf(
@@ -732,9 +732,9 @@ TGameStatusResult<TAsset*> FGameAssetLoader::LoadSync(const TSoftObjectPtr<TAsse
 }
 
 template <typename TClass>
-TGameStatusResult<TSubclassOf<TClass>> FGameAssetLoader::LoadClassSync(const TSoftClassPtr<TClass>& SoftClass) {
+TGameResult<TSubclassOf<TClass>> FGameAssetLoader::LoadClassSync(const TSoftClassPtr<TClass>& SoftClass) {
     if (SoftClass.IsNull()) {
-        return TGameStatusResult<TSubclassOf<TClass>>::Failure(
+        return TGameResult<TSubclassOf<TClass>>::Failure(
             Game::ModuleId::Asset,
             Game::AssetErrorCodes::InvalidAssetPath,
             TEXT("SoftClass is null or invalid.")
@@ -742,22 +742,22 @@ TGameStatusResult<TSubclassOf<TClass>> FGameAssetLoader::LoadClassSync(const TSo
     }
 
     if (UClass* ResidentClass = SoftClass.Get()) {
-        return TGameStatusResult<TSubclassOf<TClass>>::Success(TSubclassOf<TClass>(ResidentClass));
+        return TGameResult<TSubclassOf<TClass>>::Success(TSubclassOf<TClass>(ResidentClass));
     }
 
     const FSoftObjectPath TargetPath = SoftClass.ToSoftObjectPath();
-    const TGameStatusResult<UObject*> RawResult = LoadRawSync(TargetPath);
+    const TGameResult<UObject*> RawResult = LoadRawSync(TargetPath);
     if (RawResult.IsFailure()) {
-        return TGameStatusResult<TSubclassOf<TClass>>::Failure(RawResult.GetError());
+        return TGameResult<TSubclassOf<TClass>>::Failure(RawResult.GetError());
     }
 
     UObject* LoadedObject = RawResult.GetValue();
     if (TSubclassOf<TClass> CompatibleClass = CastCheckedClassOrLog<TClass>(TargetPath, LoadedObject)) {
-        return TGameStatusResult<TSubclassOf<TClass>>::Success(CompatibleClass);
+        return TGameResult<TSubclassOf<TClass>>::Success(CompatibleClass);
     }
 
     const UClass* ActualClass = Cast<UClass>(LoadedObject);
-    return TGameStatusResult<TSubclassOf<TClass>>::Failure(
+    return TGameResult<TSubclassOf<TClass>>::Failure(
         Game::ModuleId::Asset,
         Game::AssetErrorCodes::TypeMismatch,
         FString::Printf(

@@ -16,10 +16,9 @@ class GAMECORE_API FGameDistIdGenerator {
 public:
     using FClockSource = TFunction<int64()>;
 
-    static constexpr int64 DEFAULT_CUSTOM_EPOCH = 1735689600000LL;
-    static constexpr int32 MAX_WAIT_SPINS = 1000;
+    static constexpr int64 DefaultCustomEpoch = 1735689600000LL;
+    static constexpr int32 MaxWaitSpins = 1000;
 
-public:
     FGameDistIdGenerator() = default;
 
     /**
@@ -27,14 +26,19 @@ public:
      * @param InNodeId 节点编号 [0, 1023]
      * @param InCustomEpoch 自定义基准纪元 Unix 毫秒时间戳
      */
-    explicit FGameDistIdGenerator(uint16 InNodeId, int64 InCustomEpoch = DEFAULT_CUSTOM_EPOCH) noexcept;
+    explicit FGameDistIdGenerator(uint16 InNodeId, int64 InCustomEpoch = DefaultCustomEpoch) noexcept;
+
+    FGameDistIdGenerator(const FGameDistIdGenerator&) = delete;
+    FGameDistIdGenerator& operator=(const FGameDistIdGenerator&) = delete;
+    FGameDistIdGenerator(FGameDistIdGenerator&&) = delete;
+    FGameDistIdGenerator& operator=(FGameDistIdGenerator&&) = delete;
 
     /**
      * @brief 初始化或重新配置生成器节点与基准纪元
      * @param InNodeId 节点编号 [0, 1023]
      * @param InCustomEpoch 自定义基准纪元 Unix 毫秒时间戳
      */
-    void Initialize(uint16 InNodeId, int64 InCustomEpoch = DEFAULT_CUSTOM_EPOCH) noexcept;
+    void Initialize(uint16 InNodeId, int64 InCustomEpoch = DefaultCustomEpoch) noexcept;
 
     /**
      * @brief 注入自定义毫秒时钟源（供确定性测试覆盖序号溢出与时钟回拨分支，传空闭包恢复系统 UTC 时钟）
@@ -43,7 +47,7 @@ public:
     void SetClockSource(FClockSource InClockSource);
 
     /**
-     * @brief 线程安全生成下一个全局单调递增唯一 ID（时钟停滞/大幅回拨且单毫秒序号溢出时自动推进逻辑毫秒，绝不死锁）
+     * @brief 线程安全生成下一个全局单调递增唯一 ID（时钟停滞/回拨且单毫秒序号溢出时推进逻辑毫秒，绝不死锁）
      * @return 分布式唯一 ID（若时间戳为负或超出 41 位上限返回无效 ID）
      */
     [[nodiscard]] FGameDistId NextId();
@@ -74,7 +78,7 @@ private:
     [[nodiscard]] int64 GetCurrentTimeMs() const;
 
     /**
-     * @brief 自旋等待直至平台毫秒时钟推进到下一毫秒（超过最大自旋次数时自动推进逻辑毫秒防死锁）
+     * @brief 等待平台或测试时钟推进至下一毫秒（物理时钟超时未推进时自动递增逻辑毫秒防死锁）
      * @param InLastTimestamp 上一次已分配的相对毫秒时间戳
      * @return 推进后的相对毫秒时间戳
      */
@@ -83,7 +87,7 @@ private:
 private:
     mutable FCriticalSection GeneratorLock;
     FClockSource CustomClockSource;
-    int64 CustomEpoch = DEFAULT_CUSTOM_EPOCH;
+    int64 CustomEpoch = DefaultCustomEpoch;
     int64 LastTimestampDelta = -1;
     uint16 NodeId = 0;
     uint16 Sequence = 0;

@@ -11,18 +11,18 @@
  * @param Endpoint 非空虚拟端点标识
  * @return 连接成功返回成功态，端点为空或拒绝连接时返回对应错误
  */
-TGameStatusResult<void> FMockNetTransport::Connect(const FString& Endpoint) {
+TGameResult<void> FMockNetTransport::Connect(const FString& Endpoint) {
     if (Endpoint.IsEmpty()) {
         GAME_LOG(Warning, TEXT("[MockTransport] 拒绝空端点连接请求。"));
         TransportErrorEvent.Broadcast(TEXT("MockNetTransport rejected empty endpoint."));
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::InvalidEndpoint,
             TEXT("MockNetTransport rejected empty endpoint")
         );
     }
     if (CurrentState == ENetConnectionState::Connected || CurrentState == ENetConnectionState::Connecting) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::AlreadyConnected,
             TEXT("Connection already established or in progress")
@@ -35,7 +35,7 @@ TGameStatusResult<void> FMockNetTransport::Connect(const FString& Endpoint) {
         const FString ErrorMsg = FString::Printf(TEXT("MockNetTransport refused connection to '%s'"), *Endpoint);
         GAME_LOG(Warning, TEXT("[MockTransport] 模拟端点拒绝连接: %s"), *Endpoint);
         TransportErrorEvent.Broadcast(ErrorMsg);
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::ConnectionRefused,
             ErrorMsg
@@ -45,7 +45,7 @@ TGameStatusResult<void> FMockNetTransport::Connect(const FString& Endpoint) {
     ConnectedEndpoint = Endpoint;
     TransitionState(ENetConnectionState::Connected);
     GAME_LOG(Verbose, TEXT("[MockTransport] 已建立内存回环连接: %s"), *Endpoint);
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /**
@@ -70,9 +70,9 @@ void FMockNetTransport::Disconnect([[maybe_unused]] int32 ReasonCode, [[maybe_un
  * @param Payload 负载字节切片
  * @return 已连接且报文头合法时返回成功态，否则返回对应错误
  */
-TGameStatusResult<void> FMockNetTransport::Send(const FNetPacketHeader& Header, TConstArrayView<uint8> Payload) {
+TGameResult<void> FMockNetTransport::Send(const FNetPacketHeader& Header, TConstArrayView<uint8> Payload) {
     if (CurrentState != ENetConnectionState::Connected) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::NotConnected,
             TEXT("Transport is not connected")
@@ -89,7 +89,7 @@ TGameStatusResult<void> FMockNetTransport::Send(const FNetPacketHeader& Header, 
             OutboundHeader.Magic,
             OutboundHeader.PayloadLength
         );
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::InvalidPacketHeader,
             TEXT("Invalid packet header")
@@ -99,14 +99,14 @@ TGameStatusResult<void> FMockNetTransport::Send(const FNetPacketHeader& Header, 
     ++SentPacketCount;
 
     if (TryDispatchMockRoute(OutboundHeader, Payload)) {
-        return TGameStatusResult<void>::Success();
+        return TGameResult<void>::Success();
     }
 
     if (bEchoUnregistered) {
         FNetPacket EchoPacket(OutboundHeader, Payload);
         PendingInboundQueue.Enqueue(MoveTemp(EchoPacket));
     }
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /**

@@ -52,7 +52,7 @@ public:
      * @param Location 空间三维坐标
      * @return 成功态或携带模块错误码（6002 重复 / 6003 非法坐标）的失败态
      */
-    TGameStatusResult<void> Insert(const TElement& Element, const FVector& Location) {
+    TGameResult<void> Insert(const TElement& Element, const FVector& Location) {
         return Container.Insert(Element, Location);
     }
 
@@ -62,7 +62,7 @@ public:
      * @param NewLocation 新三维坐标
      * @return 成功态或携带模块错误码（6001 未找到 / 6003 非法坐标）的失败态
      */
-    TGameStatusResult<void> Update(const TElement& Element, const FVector& NewLocation) {
+    TGameResult<void> Update(const TElement& Element, const FVector& NewLocation) {
         return Container.Update(Element, NewLocation);
     }
 
@@ -71,7 +71,7 @@ public:
      * @param Element 待移除的元素标识
      * @return 成功态或携带 6001 未找到错误码的失败态
      */
-    TGameStatusResult<void> Remove(const TElement& Element) {
+    TGameResult<void> Remove(const TElement& Element) {
         return Container.Remove(Element);
     }
 

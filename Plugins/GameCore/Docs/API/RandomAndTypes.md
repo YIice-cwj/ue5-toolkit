@@ -5,7 +5,7 @@
 
 ## 30 秒速览
 
-- **结果与错误**：`TGameResult<TSuccess, TError = FGameError>` 提供 `Map` / `AndThen` / `MapError` / `OrElse` 管线；`GAME_TRY` / `GAME_TRY_CTX` 跨函数传播错误，`TGameStatusResult<T>` 是 `TGameResult<T, FGameError>` 的官方别名。
+- **结果与错误**：`TGameResult<TSuccess, TError = FGameError>` 提供 `Map` / `AndThen` / `MapError` / `OrElse` 管线；`GAME_TRY` / `GAME_TRY_CTX` 跨函数传播错误，`TGameResult<T>` 是 `TGameResult<T, FGameError>` 的官方别名。
 - **句柄与容器**：`TGameHandle<TTag>` 是 64 位代际句柄；`TSlotMap<TValue, TTag>` 以密集数组 + 稀疏槽位实现 O(1) 插入、删除与查找。
 - **唯一 ID**：`FGameDistId` 为雪花布局，`FGameLocalId` 为原子自增；两者都支持雪崩哈希、字符串互转与归档序列化。
 - **位集合与守卫**：`TBitMask<TEnum>` 以枚举值作为位索引；`TCancelableScopeGuard` 支持动态 `Dismiss()` 与移动转移。
@@ -76,7 +76,7 @@ public:
 };
 
 template <typename TSuccess>
-using TGameStatusResult = TGameResult<TSuccess, FGameError>;
+using TGameResult = TGameResult<TSuccess, FGameError>;
 
 #define GAME_TRY(ResultExpr)
 #define GAME_TRY_CTX(ResultExpr, ContextText)
@@ -512,7 +512,7 @@ USTRUCT(BlueprintType)
 struct GAMECORE_API FGameRandomStream {
     GENERATED_BODY()
 
-    static constexpr uint64 DEFAULT_SEED = 0x853C49E6748FEA9BULL;
+    static constexpr uint64 DefaultSeed = 0x853C49E6748FEA9BULL;
 
     FGameRandomStream() noexcept;
     explicit FGameRandomStream(uint64 InSeed) noexcept;

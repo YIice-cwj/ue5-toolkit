@@ -97,7 +97,7 @@ void AMyWeapon::SpawnTransientHitBox() {
     UObjectPoolSubsystem& Pool = UObjectPoolSubsystem::Get(this);
 
     const FProjectileLaunchPayload Payload{2000.0f, 60.0f};
-    TGameStatusResult<TScopedPoolRental<AMyProjectile>> RentalRes =
+    TGameResult<TScopedPoolRental<AMyProjectile>> RentalRes =
         Pool.AcquireScopedActorWithPayload<AMyProjectile>(AMyProjectile::StaticClass(), GetActorTransform(), Payload);
     if (RentalRes.IsSuccess()) {
         TScopedPoolRental<AMyProjectile> Rental = RentalRes.ExtractValue();
@@ -111,7 +111,7 @@ void AMyWeapon::SpawnTransientHitBox() {
 void AMyWeapon::FireAsync() {
     UObjectPoolSubsystem& Pool = UObjectPoolSubsystem::Get(this);
 
-    TGameStatusResult<TPooledObjectHandle<AMyProjectile>> HandleRes =
+    TGameResult<TPooledObjectHandle<AMyProjectile>> HandleRes =
         Pool.AcquireActorHandle<AMyProjectile>(AMyProjectile::StaticClass(), GetMuzzleTransform());
     if (HandleRes.IsSuccess()) {
         TPooledObjectHandle<AMyProjectile> BulletHandle = HandleRes.GetValue();
@@ -133,7 +133,7 @@ void AMyWeapon::FireAsync() {
 void AMyWeapon::FireDirect() {
     UObjectPoolSubsystem& Pool = UObjectPoolSubsystem::Get(this);
 
-    TGameStatusResult<AMyProjectile*> BulletRes =
+    TGameResult<AMyProjectile*> BulletRes =
         Pool.AcquireActor<AMyProjectile>(AMyProjectile::StaticClass(), GetMuzzleTransform());
     if (BulletRes.IsSuccess()) {
         AMyProjectile* Bullet = BulletRes.GetValue();
@@ -179,7 +179,7 @@ TGameCoroTask<void> AMyCombatManager::PrewarmContextsAsync(
 
 ```cpp
 // 工作线程：无锁压入环形缓冲（1024 槽位；ReleaseObjectDeferred 自动拒绝 AActor 实例）
-const TGameStatusResult<void> EnqueueRes = Pool.ReleaseActorDeferred(ActorToReturn);
+const TGameResult<void> EnqueueRes = Pool.ReleaseActorDeferred(ActorToReturn);
 if (EnqueueRes.IsFailure() && EnqueueRes.GetError().ErrorCode == Game::PoolErrorCodes::DeferredQueueFull) {
     // 队列满时可记录告警或交由主线程优先收割
 }

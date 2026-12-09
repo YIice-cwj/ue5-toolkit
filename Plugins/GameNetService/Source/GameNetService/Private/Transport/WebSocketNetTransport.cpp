@@ -59,18 +59,18 @@ FWebSocketNetTransport::~FWebSocketNetTransport() {
  * @param Endpoint WebSocket 目标 URL
  * @return 成功创建底层实例并发起连接返回成功态，否则返回对应错误
  */
-TGameStatusResult<void> FWebSocketNetTransport::Connect(const FString& Endpoint) {
+TGameResult<void> FWebSocketNetTransport::Connect(const FString& Endpoint) {
     if (Endpoint.IsEmpty()) {
         GAME_LOG(Warning, TEXT("[WebSocket] 拒绝空端点地址的连接请求。"));
         TransportErrorEvent.Broadcast(TEXT("WebSocketNetTransport rejected empty endpoint."));
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::InvalidEndpoint,
             TEXT("WebSocketNetTransport rejected empty endpoint")
         );
     }
     if (CurrentState == ENetConnectionState::Connected || CurrentState == ENetConnectionState::Connecting) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::AlreadyConnected,
             TEXT("Connection already established or connecting")
@@ -86,7 +86,7 @@ TGameStatusResult<void> FWebSocketNetTransport::Connect(const FString& Endpoint)
     if (!CreatedSocket.IsValid()) {
         GAME_LOG(Warning, TEXT("[WebSocket] 创建底层 IWebSocket 实例失败: %s"), *Endpoint);
         TransportErrorEvent.Broadcast(TEXT("Failed to instantiate underlying IWebSocket instance."));
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::TransportUnavailable,
             TEXT("Failed to instantiate underlying IWebSocket instance")
@@ -98,7 +98,7 @@ TGameStatusResult<void> FWebSocketNetTransport::Connect(const FString& Endpoint)
     TransitionState(ENetConnectionState::Connecting);
     GAME_LOG(Log, TEXT("[WebSocket] 发起异步握手连接: %s (Gen=%llu)"), *Endpoint, ActiveGeneration);
     CreatedSocket->Connect();
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /**
@@ -127,9 +127,9 @@ void FWebSocketNetTransport::Disconnect(int32 ReasonCode, const FString& ReasonD
  * @param Payload 负载二进制切片
  * @return 已连接且帧合法时成功写入返回成功态，否则返回对应错误
  */
-TGameStatusResult<void> FWebSocketNetTransport::Send(const FNetPacketHeader& Header, TConstArrayView<uint8> Payload) {
+TGameResult<void> FWebSocketNetTransport::Send(const FNetPacketHeader& Header, TConstArrayView<uint8> Payload) {
     if (CurrentState != ENetConnectionState::Connected || !ActiveSocket.IsValid()) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::NotConnected,
             TEXT("WebSocket is not connected")
@@ -147,7 +147,7 @@ TGameStatusResult<void> FWebSocketNetTransport::Send(const FNetPacketHeader& Hea
             OutboundHeader.PayloadLength,
             ReceiveRingBuffer.GetMaxPayloadBytes()
         );
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::InvalidPacketHeader,
             TEXT("Invalid packet header or payload exceeds max allowed limit")
@@ -156,7 +156,7 @@ TGameStatusResult<void> FWebSocketNetTransport::Send(const FNetPacketHeader& Hea
 
     FNetPacketCodec::EncodeFrameTo(OutboundHeader, Payload, OutboundScratchBuffer);
     ActiveSocket->Send(OutboundScratchBuffer.GetData(), static_cast<SIZE_T>(OutboundScratchBuffer.Num()), true);
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /**

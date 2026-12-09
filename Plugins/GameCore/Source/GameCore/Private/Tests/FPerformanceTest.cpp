@@ -6,7 +6,7 @@
  * 预算用于防御数量级性能退化。
  */
 
-#include "Cache/FVersionedCache.h"
+#include "Cache/TVersionedCache.h"
 #include "Config/FConfigRegistry.h"
 #include "Config/TCachedConfigHandle.h"
 #include "Containers/TLockFreeRingBuffer.h"
@@ -23,6 +23,9 @@
 #include "Random/FGameRandomStream.h"
 #include "Random/TWeightedPicker.h"
 #include "State/TPriorityArbitrator.h"
+#include "Types/FGameDistIdGenerator.h"
+#include "Types/TBitMask.h"
+#include "Types/TGameResult.h"
 
 #if WITH_AUTOMATION_TESTS
 
@@ -73,6 +76,40 @@ constexpr double PriorityArbitratorBudgetNsPerOp = 500.0;
 
 constexpr int32 RewindSnapshotIterations = 100000;
 constexpr double RewindSnapshotBudgetNsPerOp = 300.0;
+
+constexpr int32 TypesAndIdGenIterations = 100000;
+constexpr double TypesAndIdGenBudgetNsPerOp = 500.0;
+
+enum class EPerfMaskFlag : uint8 {
+    Ready = 0,
+    Active = 1,
+    Dirty = 2,
+    Replicated = 3
+};
+
+const TCHAR* GetPerfBuildMeta() noexcept {
+#if UE_BUILD_SHIPPING
+    return TEXT("Shipping");
+#elif UE_BUILD_TEST
+    return TEXT("Test");
+#elif UE_BUILD_DEVELOPMENT
+    return TEXT("Development");
+#else
+    return TEXT("Debug");
+#endif
+}
+
+const TCHAR* GetPerfPlatformMeta() noexcept {
+#if PLATFORM_MAC
+    return TEXT("Mac");
+#elif PLATFORM_WINDOWS
+    return TEXT("Win64");
+#elif PLATFORM_LINUX
+    return TEXT("Linux");
+#else
+    return TEXT("Other");
+#endif
+}
 
 struct FPerfSlotMapTag {};
 
@@ -162,7 +199,7 @@ FBenchmarkMetrics RunBenchmark(
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FGameCacheFindPerfTest,
     "Game.Core.Perf.VersionedCacheFind",
-    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::PerfFilter
 )
 
 /**
@@ -171,7 +208,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
  * @return 预算内且结果正确返回 true
  */
 bool FGameCacheFindPerfTest::RunTest([[maybe_unused]] const FString& Parameters) {
-    FVersionedCache<FPerfCacheValue> Cache(FName(TEXT("PerfCache")));
+    TVersionedCache<FPerfCacheValue> Cache(FName(TEXT("PerfCache")));
 
     TArray<FName> Keys;
     Keys.Reserve(PerfCacheKeyCount);
@@ -208,7 +245,9 @@ bool FGameCacheFindPerfTest::RunTest([[maybe_unused]] const FString& Parameters)
     );
 
     AddInfo(FString::Printf(
-        TEXT("PerfCacheFind: %.1f ns/op (CV: %.2f%%, %.1f Mops/s)"),
+        TEXT("[%s/%s] PerfCacheFind: %.1f ns/op (CV: %.2f%%, %.1f Mops/s)"),
+        GetPerfBuildMeta(),
+        GetPerfPlatformMeta(),
         Metrics.MedianNs,
         Metrics.CvPercent,
         Metrics.OpsPerSec / 1.0e6
@@ -219,7 +258,7 @@ bool FGameCacheFindPerfTest::RunTest([[maybe_unused]] const FString& Parameters)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FGameListenerHubPerfTest,
     "Game.Core.Perf.ListenerHubThroughput",
-    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::PerfFilter
 )
 
 /**
@@ -256,7 +295,9 @@ bool FGameListenerHubPerfTest::RunTest([[maybe_unused]] const FString& Parameter
     );
 
     AddInfo(FString::Printf(
-        TEXT("ListenerHubThroughput: %.1f ns/op (CV: %.2f%%, %.1f Mops/s)"),
+        TEXT("[%s/%s] ListenerHubThroughput: %.1f ns/op (CV: %.2f%%, %.1f Mops/s)"),
+        GetPerfBuildMeta(),
+        GetPerfPlatformMeta(),
         Metrics.MedianNs,
         Metrics.CvPercent,
         Metrics.OpsPerSec / 1.0e6
@@ -267,7 +308,7 @@ bool FGameListenerHubPerfTest::RunTest([[maybe_unused]] const FString& Parameter
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FGameFixedSizePoolPerfTest,
     "Game.Core.Perf.FixedSizePoolVsMalloc",
-    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::PerfFilter
 )
 
 /**
@@ -285,12 +326,14 @@ bool FGameFixedSizePoolPerfTest::RunTest([[maybe_unused]] const FString& Paramet
         DefaultSampleRounds,
         FixedSizePoolIterations,
         [&Pool, &Sink](const int32 Iterations) {
+            uint64 LocalAcc = 0;
             for (int32 Index = 0; Index < Iterations; ++Index) {
                 FPerfTestPayload* Item = Pool.New();
                 Item->FieldA = static_cast<uint64>(Index);
-                Sink = Sink + Item->FieldA;
+                LocalAcc += Item->FieldA;
                 Pool.Free(Item);
             }
+            Sink = Sink + LocalAcc;
         }
     );
 
@@ -299,13 +342,15 @@ bool FGameFixedSizePoolPerfTest::RunTest([[maybe_unused]] const FString& Paramet
         DefaultSampleRounds,
         FixedSizePoolIterations,
         [&Sink](const int32 Iterations) {
+            uint64 LocalAcc = 0;
             for (int32 Index = 0; Index < Iterations; ++Index) {
                 void* Ptr = FMemory::Malloc(sizeof(FPerfTestPayload));
                 FPerfTestPayload* Item = static_cast<FPerfTestPayload*>(Ptr);
                 Item->FieldA = static_cast<uint64>(Index);
-                Sink = Sink + Item->FieldA;
+                LocalAcc += Item->FieldA;
                 FMemory::Free(Ptr);
             }
+            Sink = Sink + LocalAcc;
         }
     );
 
@@ -317,7 +362,9 @@ bool FGameFixedSizePoolPerfTest::RunTest([[maybe_unused]] const FString& Paramet
     );
 
     AddInfo(FString::Printf(
-        TEXT("TFixedSizePool: %.1f ns/op (CV: %.2f%%, %.1f Mops/s) | Malloc/Free: %.1f ns/op (CV: %.2f%%) | Speedup: %.2fx"),
+        TEXT("[%s/%s] TFixedSizePool: %.1f ns/op (CV: %.2f%%, %.1f Mops/s) | Malloc/Free: %.1f ns/op (CV: %.2f%%) | Speedup: %.2fx"),
+        GetPerfBuildMeta(),
+        GetPerfPlatformMeta(),
         PoolMetrics.MedianNs,
         PoolMetrics.CvPercent,
         PoolMetrics.OpsPerSec / 1.0e6,
@@ -331,7 +378,7 @@ bool FGameFixedSizePoolPerfTest::RunTest([[maybe_unused]] const FString& Paramet
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FGameScratchpadPerfTest,
     "Game.Core.Perf.ScratchpadVsHeapArray",
-    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::PerfFilter
 )
 
 /**
@@ -347,14 +394,16 @@ bool FGameScratchpadPerfTest::RunTest([[maybe_unused]] const FString& Parameters
         DefaultSampleRounds,
         ScratchpadIterations,
         [&Sink](const int32 Iterations) {
+            int32 LocalAcc = 0;
             for (int32 Index = 0; Index < Iterations; ++Index) {
                 FScopedFrameScratchpad FrameGuard;
                 TScratchArray<int32> ScratchArray(FrameGuard, 128);
                 for (int32 ItemIdx = 0; ItemIdx < 128; ++ItemIdx) {
                     ScratchArray.Add(ItemIdx);
                 }
-                Sink = Sink + ScratchArray[64];
+                LocalAcc += ScratchArray[64];
             }
+            Sink = Sink + LocalAcc;
         }
     );
 
@@ -363,14 +412,16 @@ bool FGameScratchpadPerfTest::RunTest([[maybe_unused]] const FString& Parameters
         DefaultSampleRounds,
         ScratchpadIterations,
         [&Sink](const int32 Iterations) {
+            int32 LocalAcc = 0;
             for (int32 Index = 0; Index < Iterations; ++Index) {
                 TArray<int32> HeapArray;
                 HeapArray.Reserve(128);
                 for (int32 ItemIdx = 0; ItemIdx < 128; ++ItemIdx) {
                     HeapArray.Add(ItemIdx);
                 }
-                Sink = Sink + HeapArray[64];
+                LocalAcc += HeapArray[64];
             }
+            Sink = Sink + LocalAcc;
         }
     );
 
@@ -382,7 +433,9 @@ bool FGameScratchpadPerfTest::RunTest([[maybe_unused]] const FString& Parameters
     );
 
     AddInfo(FString::Printf(
-        TEXT("TScratchArray: %.1f ns/op (CV: %.2f%%, %.1f Kops/s) | Heap TArray: %.1f ns/op (CV: %.2f%%) | Speedup: %.2fx"),
+        TEXT("[%s/%s] TScratchArray: %.1f ns/op (CV: %.2f%%, %.1f Kops/s) | Heap TArray: %.1f ns/op (CV: %.2f%%) | Speedup: %.2fx"),
+        GetPerfBuildMeta(),
+        GetPerfPlatformMeta(),
         ScratchMetrics.MedianNs,
         ScratchMetrics.CvPercent,
         ScratchMetrics.OpsPerSec / 1.0e3,
@@ -396,7 +449,7 @@ bool FGameScratchpadPerfTest::RunTest([[maybe_unused]] const FString& Parameters
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FGameByteSpanPerfTest,
     "Game.Core.Perf.ByteSpanWriterReader",
-    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::PerfFilter
 )
 
 /**
@@ -406,15 +459,16 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
  */
 bool FGameByteSpanPerfTest::RunTest([[maybe_unused]] const FString& Parameters) {
     volatile int64 Sink = 0;
-    uint8* RawBuffer = static_cast<uint8*>(FMemory::Malloc(256));
+    uint8 RawBuffer[256]{};
 
     const FBenchmarkMetrics Metrics = RunBenchmark(
         DefaultWarmupRounds,
         DefaultSampleRounds,
         ByteSpanIterations,
-        [RawBuffer, &Sink](const int32 Iterations) {
+        [&RawBuffer, &Sink](const int32 Iterations) {
+            int64 LocalAcc = 0;
             for (int32 Index = 0; Index < Iterations; ++Index) {
-                FByteSpanWriter Writer(MakeArrayView(RawBuffer, 256));
+                FByteSpanWriter Writer(MakeArrayView(RawBuffer, UE_ARRAY_COUNT(RawBuffer)));
                 Writer.Write<int32>(Index);
                 Writer.Write<float>(1.234f);
                 Writer.Write<int64>(9876543210LL);
@@ -434,12 +488,11 @@ bool FGameByteSpanPerfTest::RunTest([[maybe_unused]] const FString& Parameters) 
                 Reader.Read(ValDouble);
                 Reader.Read(ValBool);
 
-                Sink = Sink + ValInt32 + static_cast<int64>(ValFloat) + ValInt64 + static_cast<int64>(ValDouble) + (ValBool ? 1 : 0);
+                LocalAcc += ValInt32 + static_cast<int64>(ValFloat) + ValInt64 + static_cast<int64>(ValDouble) + (ValBool ? 1 : 0);
             }
+            Sink = Sink + LocalAcc;
         }
     );
-
-    FMemory::Free(RawBuffer);
 
     constexpr double BytesPerOp = sizeof(int32) + sizeof(float) + sizeof(int64) + sizeof(double) + sizeof(bool);
     const double ThroughputMBs = (Metrics.MedianNs > 0.0) ? ((BytesPerOp / Metrics.MedianNs) * 1000.0) : 0.0;
@@ -450,7 +503,9 @@ bool FGameByteSpanPerfTest::RunTest([[maybe_unused]] const FString& Parameters) 
     );
 
     AddInfo(FString::Printf(
-        TEXT("ByteSpanWriterReader: %.1f ns/op (CV: %.2f%%, %.1f Mops/s, %.1f MB/s)"),
+        TEXT("[%s/%s] ByteSpanWriterReader: %.1f ns/op (CV: %.2f%%, %.1f Mops/s, %.1f MB/s)"),
+        GetPerfBuildMeta(),
+        GetPerfPlatformMeta(),
         Metrics.MedianNs,
         Metrics.CvPercent,
         Metrics.OpsPerSec / 1.0e6,
@@ -462,7 +517,7 @@ bool FGameByteSpanPerfTest::RunTest([[maybe_unused]] const FString& Parameters) 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FGameStateChecksumPerfTest,
     "Game.Core.Perf.StateChecksumMix64",
-    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::PerfFilter
 )
 
 /**
@@ -479,6 +534,7 @@ bool FGameStateChecksumPerfTest::RunTest([[maybe_unused]] const FString& Paramet
         DefaultSampleRounds,
         ChecksumIterations,
         [&SampleName, &Sink](const int32 Iterations) {
+            uint64 LocalAcc = 0;
             for (int32 Index = 0; Index < Iterations; ++Index) {
                 FStateChecksumBuilder Builder;
                 Builder.AddInt32(Index);
@@ -488,8 +544,9 @@ bool FGameStateChecksumPerfTest::RunTest([[maybe_unused]] const FString& Paramet
                 Builder.AddName(SampleName);
                 Builder.AddVectorQuantized(FVector(10.0, 20.0, 30.0));
                 const uint64 Hash = Builder.Finalize();
-                Sink = Sink + Hash;
+                LocalAcc ^= Hash;
             }
+            Sink = Sink + LocalAcc;
         }
     );
 
@@ -499,7 +556,9 @@ bool FGameStateChecksumPerfTest::RunTest([[maybe_unused]] const FString& Paramet
     );
 
     AddInfo(FString::Printf(
-        TEXT("StateChecksumMix64: %.1f ns/op (CV: %.2f%%, %.1f Mops/s)"),
+        TEXT("[%s/%s] StateChecksumMix64: %.1f ns/op (CV: %.2f%%, %.1f Mops/s)"),
+        GetPerfBuildMeta(),
+        GetPerfPlatformMeta(),
         Metrics.MedianNs,
         Metrics.CvPercent,
         Metrics.OpsPerSec / 1.0e6
@@ -510,7 +569,7 @@ bool FGameStateChecksumPerfTest::RunTest([[maybe_unused]] const FString& Paramet
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FGameSlotMapPerfTest,
     "Game.Core.Perf.SlotMapFindAndIterate",
-    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::PerfFilter
 )
 
 /**
@@ -537,11 +596,13 @@ bool FGameSlotMapPerfTest::RunTest([[maybe_unused]] const FString& Parameters) {
         DefaultSampleRounds,
         SlotMapFindIterations,
         [&SlotMap, &Handles, &Sink](const int32 Iterations) {
+            int64 LocalAcc = 0;
             for (int32 Index = 0; Index < Iterations; ++Index) {
                 if (const int32* Val = SlotMap.Find(Handles[Index & (EntryCount - 1)])) {
-                    Sink = Sink + *Val;
+                    LocalAcc += *Val;
                 }
             }
+            Sink = Sink + LocalAcc;
         }
     );
 
@@ -550,7 +611,9 @@ bool FGameSlotMapPerfTest::RunTest([[maybe_unused]] const FString& Parameters) {
         Metrics.MedianNs < SlotMapFindBudgetNsPerOp
     );
     AddInfo(FString::Printf(
-        TEXT("TSlotMapFind: %.1f ns/op (CV: %.2f%%, %.1f Mops/s)"),
+        TEXT("[%s/%s] TSlotMapFind: %.1f ns/op (CV: %.2f%%, %.1f Mops/s)"),
+        GetPerfBuildMeta(),
+        GetPerfPlatformMeta(),
         Metrics.MedianNs,
         Metrics.CvPercent,
         Metrics.OpsPerSec / 1.0e6
@@ -561,7 +624,7 @@ bool FGameSlotMapPerfTest::RunTest([[maybe_unused]] const FString& Parameters) {
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FGameSortedVectorMapPerfTest,
     "Game.Core.Perf.SortedVectorMapFind",
-    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::PerfFilter
 )
 
 /**
@@ -581,11 +644,13 @@ bool FGameSortedVectorMapPerfTest::RunTest([[maybe_unused]] const FString& Param
         DefaultSampleRounds,
         SortedVectorMapIterations,
         [&Map, &Sink](const int32 Iterations) {
+            double LocalAcc = 0.0;
             for (int32 Index = 0; Index < Iterations; ++Index) {
                 if (const float* Found = Map.Find((Index & 15) * 2)) {
-                    Sink = Sink + *Found;
+                    LocalAcc += *Found;
                 }
             }
+            Sink = Sink + LocalAcc;
         }
     );
 
@@ -594,7 +659,9 @@ bool FGameSortedVectorMapPerfTest::RunTest([[maybe_unused]] const FString& Param
         Metrics.MedianNs < SortedVectorMapBudgetNsPerOp
     );
     AddInfo(FString::Printf(
-        TEXT("TSortedVectorMapFind: %.1f ns/op (CV: %.2f%%, %.1f Mops/s)"),
+        TEXT("[%s/%s] TSortedVectorMapFind: %.1f ns/op (CV: %.2f%%, %.1f Mops/s)"),
+        GetPerfBuildMeta(),
+        GetPerfPlatformMeta(),
         Metrics.MedianNs,
         Metrics.CvPercent,
         Metrics.OpsPerSec / 1.0e6
@@ -605,7 +672,7 @@ bool FGameSortedVectorMapPerfTest::RunTest([[maybe_unused]] const FString& Param
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FGameLockFreeRingBufferPerfTest,
     "Game.Core.Perf.LockFreeRingBufferThroughput",
-    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::PerfFilter
 )
 
 /**
@@ -622,13 +689,15 @@ bool FGameLockFreeRingBufferPerfTest::RunTest([[maybe_unused]] const FString& Pa
         DefaultSampleRounds,
         LockFreeRingBufferIterations,
         [&Ring, &Sink](const int32 Iterations) {
+            uint64 LocalAcc = 0;
             uint64 OutValue = 0;
             for (int32 Index = 0; Index < Iterations; ++Index) {
                 Ring->Enqueue(static_cast<uint64>(Index));
                 if (Ring->Dequeue(OutValue)) {
-                    Sink = Sink + OutValue;
+                    LocalAcc += OutValue;
                 }
             }
+            Sink = Sink + LocalAcc;
         }
     );
 
@@ -637,7 +706,9 @@ bool FGameLockFreeRingBufferPerfTest::RunTest([[maybe_unused]] const FString& Pa
         Metrics.MedianNs < LockFreeRingBufferBudgetNsPerOp
     );
     AddInfo(FString::Printf(
-        TEXT("TLockFreeRingBuffer: %.1f ns/op (CV: %.2f%%, %.1f Mops/s)"),
+        TEXT("[%s/%s] TLockFreeRingBuffer: %.1f ns/op (CV: %.2f%%, %.1f Mops/s)"),
+        GetPerfBuildMeta(),
+        GetPerfPlatformMeta(),
         Metrics.MedianNs,
         Metrics.CvPercent,
         Metrics.OpsPerSec / 1.0e6
@@ -648,7 +719,7 @@ bool FGameLockFreeRingBufferPerfTest::RunTest([[maybe_unused]] const FString& Pa
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FGameCachedConfigHandlePerfTest,
     "Game.Core.Perf.CachedConfigHandleVsRegistry",
-    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::PerfFilter
 )
 
 /**
@@ -668,9 +739,11 @@ bool FGameCachedConfigHandlePerfTest::RunTest([[maybe_unused]] const FString& Pa
         DefaultSampleRounds,
         CachedConfigIterations,
         [&CachedHandle, &Sink](const int32 Iterations) {
+            double LocalAcc = 0.0;
             for (int32 Index = 0; Index < Iterations; ++Index) {
-                Sink = Sink + CachedHandle.Get();
+                LocalAcc += CachedHandle.Get();
             }
+            Sink = Sink + LocalAcc;
         }
     );
 
@@ -679,9 +752,11 @@ bool FGameCachedConfigHandlePerfTest::RunTest([[maybe_unused]] const FString& Pa
         DefaultSampleRounds,
         CachedConfigIterations,
         [&Registry, &Sink](const int32 Iterations) {
+            double LocalAcc = 0.0;
             for (int32 Index = 0; Index < Iterations; ++Index) {
-                Sink = Sink + Registry.GetConfig<float>(PerfKey, 300.0f);
+                LocalAcc += Registry.GetConfig<float>(PerfKey, 300.0f);
             }
+            Sink = Sink + LocalAcc;
         }
     );
 
@@ -691,7 +766,9 @@ bool FGameCachedConfigHandlePerfTest::RunTest([[maybe_unused]] const FString& Pa
         HandleMetrics.MedianNs < CachedConfigBudgetNsPerOp
     );
     AddInfo(FString::Printf(
-        TEXT("TCachedConfigHandle: %.1f ns/op (CV: %.2f%%) | FConfigRegistry: %.1f ns/op (CV: %.2f%%) | Speedup: %.2fx"),
+        TEXT("[%s/%s] TCachedConfigHandle: %.1f ns/op (CV: %.2f%%) | FConfigRegistry: %.1f ns/op (CV: %.2f%%) | Speedup: %.2fx"),
+        GetPerfBuildMeta(),
+        GetPerfPlatformMeta(),
         HandleMetrics.MedianNs,
         HandleMetrics.CvPercent,
         RegistryMetrics.MedianNs,
@@ -704,7 +781,7 @@ bool FGameCachedConfigHandlePerfTest::RunTest([[maybe_unused]] const FString& Pa
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FGameRandomAndWeightedPickerPerfTest,
     "Game.Core.Perf.RandomAndWeightedPicker",
-    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::PerfFilter
 )
 
 /**
@@ -726,9 +803,11 @@ bool FGameRandomAndWeightedPickerPerfTest::RunTest([[maybe_unused]] const FStrin
         DefaultSampleRounds,
         WeightedPickerIterations,
         [&Picker, &Stream, &Sink](const int32 Iterations) {
+            int64 LocalAcc = 0;
             for (int32 Index = 0; Index < Iterations; ++Index) {
-                Sink = Sink + Picker.Pick(Stream);
+                LocalAcc += Picker.Pick(Stream);
             }
+            Sink = Sink + LocalAcc;
         }
     );
 
@@ -737,7 +816,9 @@ bool FGameRandomAndWeightedPickerPerfTest::RunTest([[maybe_unused]] const FStrin
         Metrics.MedianNs < WeightedPickerBudgetNsPerOp
     );
     AddInfo(FString::Printf(
-        TEXT("TWeightedPickerPick(32): %.1f ns/op (CV: %.2f%%, %.1f Mops/s)"),
+        TEXT("[%s/%s] TWeightedPickerPick(32): %.1f ns/op (CV: %.2f%%, %.1f Mops/s)"),
+        GetPerfBuildMeta(),
+        GetPerfPlatformMeta(),
         Metrics.MedianNs,
         Metrics.CvPercent,
         Metrics.OpsPerSec / 1.0e6
@@ -748,7 +829,7 @@ bool FGameRandomAndWeightedPickerPerfTest::RunTest([[maybe_unused]] const FStrin
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FGamePriorityArbitratorPerfTest,
     "Game.Core.Perf.PriorityArbitratorEval",
-    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::PerfFilter
 )
 
 /**
@@ -773,10 +854,12 @@ bool FGamePriorityArbitratorPerfTest::RunTest([[maybe_unused]] const FString& Pa
         DefaultSampleRounds,
         PriorityArbitratorIterations,
         [&Arbitrator, &Channels, &Sink](const int32 Iterations) {
+            double LocalAcc = 0.0;
             for (int32 Index = 0; Index < Iterations; ++Index) {
                 Arbitrator.SetChannel(Channels[Index & 7], static_cast<float>(Index & 31), Index & 7);
-                Sink = Sink + Arbitrator.GetEffectiveValue(100.0f);
+                LocalAcc += Arbitrator.GetEffectiveValue(100.0f);
             }
+            Sink = Sink + LocalAcc;
         }
     );
 
@@ -785,7 +868,9 @@ bool FGamePriorityArbitratorPerfTest::RunTest([[maybe_unused]] const FString& Pa
         Metrics.MedianNs < PriorityArbitratorBudgetNsPerOp
     );
     AddInfo(FString::Printf(
-        TEXT("TPriorityArbitratorUpdateEval(8ch): %.1f ns/op (CV: %.2f%%, %.1f Mops/s)"),
+        TEXT("[%s/%s] TPriorityArbitratorUpdateEval(8ch): %.1f ns/op (CV: %.2f%%, %.1f Mops/s)"),
+        GetPerfBuildMeta(),
+        GetPerfPlatformMeta(),
         Metrics.MedianNs,
         Metrics.CvPercent,
         Metrics.OpsPerSec / 1.0e6
@@ -796,7 +881,7 @@ bool FGamePriorityArbitratorPerfTest::RunTest([[maybe_unused]] const FString& Pa
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FGameRewindSnapshotPerfTest,
     "Game.Core.Perf.RewindSnapshotInterpolation",
-    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::PerfFilter
 )
 
 /**
@@ -828,13 +913,15 @@ bool FGameRewindSnapshotPerfTest::RunTest([[maybe_unused]] const FString& Parame
         DefaultSampleRounds,
         RewindSnapshotIterations,
         [&Buffer, &Interpolator, &Sink](const int32 Iterations) {
+            double LocalAcc = 0.0;
             FPerfRewindState OutState;
             for (int32 Index = 0; Index < Iterations; ++Index) {
                 const double QueryTime = static_cast<double>(Index & 127) * 0.016 + 0.008;
                 if (Buffer.GetInterpolatedSnapshot(QueryTime, OutState, Interpolator)) {
-                    Sink = Sink + OutState.X;
+                    LocalAcc += OutState.X;
                 }
             }
+            Sink = Sink + LocalAcc;
         }
     );
 
@@ -843,7 +930,61 @@ bool FGameRewindSnapshotPerfTest::RunTest([[maybe_unused]] const FString& Parame
         Metrics.MedianNs < RewindSnapshotBudgetNsPerOp
     );
     AddInfo(FString::Printf(
-        TEXT("TRewindSnapshotInterp(128): %.1f ns/op (CV: %.2f%%, %.1f Mops/s)"),
+        TEXT("[%s/%s] TRewindSnapshotInterp(128): %.1f ns/op (CV: %.2f%%, %.1f Mops/s)"),
+        GetPerfBuildMeta(),
+        GetPerfPlatformMeta(),
+        Metrics.MedianNs,
+        Metrics.CvPercent,
+        Metrics.OpsPerSec / 1.0e6
+    ));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FGameTypesPerfTest,
+    "Game.Core.Perf.TypesAndIdGen",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::PerfFilter
+)
+
+/**
+ * @brief FGameDistIdGenerator、TBitMask 与 TGameResult 热路径吞吐基准
+ * @param Parameters 自动化框架参数（未使用）
+ * @return 预算内且结果正确返回 true
+ */
+bool FGameTypesPerfTest::RunTest([[maybe_unused]] const FString& Parameters) {
+    FGameDistIdGenerator Generator(7);
+    int64 ClockMs = FGameDistIdGenerator::DefaultCustomEpoch + 1000LL;
+    Generator.SetClockSource([&ClockMs]() {
+        return ++ClockMs;
+    });
+
+    volatile uint64 Sink = 0;
+    const FBenchmarkMetrics Metrics = RunBenchmark(
+        DefaultWarmupRounds,
+        DefaultSampleRounds,
+        TypesAndIdGenIterations,
+        [&Generator, &Sink](const int32 Iterations) {
+            uint64 LocalAcc = 0;
+            TBitMask<EPerfMaskFlag> Mask(EPerfMaskFlag::Ready);
+            Mask.Set(EPerfMaskFlag::Active);
+            for (int32 Index = 0; Index < Iterations; ++Index) {
+                const TGameResult<FGameDistId> IdResult = TGameResult<FGameDistId>::Success(Generator.NextId());
+                if (IdResult.IsSuccess() && Mask.Has(EPerfMaskFlag::Active)) {
+                    LocalAcc ^= IdResult.GetValue().GetValue();
+                }
+            }
+            Sink = Sink + LocalAcc;
+        }
+    );
+
+    TestTrue(
+        FString::Printf(TEXT("TypesAndIdGen 热路径耗时 %.1f ns/op 应低于预算 %.0f ns/op"), Metrics.MedianNs, TypesAndIdGenBudgetNsPerOp),
+        Metrics.MedianNs < TypesAndIdGenBudgetNsPerOp
+    );
+    AddInfo(FString::Printf(
+        TEXT("[%s/%s] TypesAndIdGen: %.1f ns/op (CV: %.2f%%, %.1f Mops/s)"),
+        GetPerfBuildMeta(),
+        GetPerfPlatformMeta(),
         Metrics.MedianNs,
         Metrics.CvPercent,
         Metrics.OpsPerSec / 1.0e6

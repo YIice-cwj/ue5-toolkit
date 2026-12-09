@@ -217,7 +217,7 @@ bool FLanBeaconBroadcaster::EncodeHostedRoomPayload(
     const FGameNetRoomDescriptor& Room,
     TArray<uint8>& OutPayload
 ) const {
-    const TGameStatusResult<void> SerializeResult = JsonSerializer.SerializeStructTo(Room, OutPayload);
+    const TGameResult<void> SerializeResult = JsonSerializer.SerializeStructTo(Room, OutPayload);
     if (SerializeResult.IsFailure()) {
         OutPayload.Reset();
         GAME_LOG(Warning, TEXT("[LAN/Beacon] 房主房间元数据 JSON 编码失败: %s"), *SerializeResult.GetError().ToString());

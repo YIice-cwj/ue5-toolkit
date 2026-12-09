@@ -7,7 +7,7 @@
 
 #include "CoreMinimal.h"
 #include "Containers/StringView.h"
-#include "Types/FGameTypeFingerprint.h"
+#include "Types/GameHashUtils.h"
 
 /**
  * @brief 64 位紧凑分布式全局唯一标识符（雪花算法原语）
@@ -15,16 +15,16 @@
  */
 struct GAMECORE_API FGameDistId {
 public:
-    static constexpr uint8 SEQUENCE_BITS = 12;
-    static constexpr uint8 NODE_ID_BITS = 10;
-    static constexpr uint8 TIMESTAMP_BITS = 41;
+    static constexpr uint8 SequenceBits = 12;
+    static constexpr uint8 NodeIdBits = 10;
+    static constexpr uint8 TimestampBits = 41;
 
-    static constexpr uint16 MAX_SEQUENCE = (1U << SEQUENCE_BITS) - 1U;
-    static constexpr uint16 MAX_NODE_ID = (1U << NODE_ID_BITS) - 1U;
-    static constexpr uint64 MAX_TIMESTAMP_DELTA = (1ULL << TIMESTAMP_BITS) - 1ULL;
+    static constexpr uint16 MaxSequence = (1U << SequenceBits) - 1U;
+    static constexpr uint16 MaxNodeId = (1U << NodeIdBits) - 1U;
+    static constexpr uint64 MaxTimestampDelta = (1ULL << TimestampBits) - 1ULL;
 
-    static constexpr uint8 NODE_ID_SHIFT = SEQUENCE_BITS;
-    static constexpr uint8 TIMESTAMP_SHIFT = SEQUENCE_BITS + NODE_ID_BITS;
+    static constexpr uint8 NodeIdShift = SequenceBits;
+    static constexpr uint8 TimestampShift = SequenceBits + NodeIdBits;
 
 public:
     uint64 RawValue = 0;
@@ -69,7 +69,7 @@ public:
      * @return 10 位节点编号 [0, 1023]
      */
     [[nodiscard]] constexpr uint16 GetNodeId() const noexcept {
-        return static_cast<uint16>((RawValue >> NODE_ID_SHIFT) & MAX_NODE_ID);
+        return static_cast<uint16>((RawValue >> NodeIdShift) & MaxNodeId);
     }
 
     /**
@@ -77,7 +77,7 @@ public:
      * @return 12 位序号 [0, 4095]
      */
     [[nodiscard]] constexpr uint16 GetSequence() const noexcept {
-        return static_cast<uint16>(RawValue & MAX_SEQUENCE);
+        return static_cast<uint16>(RawValue & MaxSequence);
     }
 
     /**
@@ -85,7 +85,7 @@ public:
      * @return 41 位相对毫秒数
      */
     [[nodiscard]] constexpr int64 GetTimestampDelta() const noexcept {
-        return static_cast<int64>((RawValue >> TIMESTAMP_SHIFT) & MAX_TIMESTAMP_DELTA);
+        return static_cast<int64>((RawValue >> TimestampShift) & MaxTimestampDelta);
     }
 
     /**
@@ -131,17 +131,17 @@ public:
     /**
      * @brief 从各组成位段合成标识符（若 TimestampDelta 为负或超出 41 位上限则返回无效 ID）
      * @param TimestampDelta 相对纪元的毫秒数 [0, 2^41 - 1]
-     * @param NodeId 节点编号
-     * @param Sequence 毫秒内序号
+     * @param NodeId 节点编号 [0, 1023]
+     * @param Sequence 毫秒内序号 [0, 4095]
      * @return 构造出的分布式标识符
      */
     [[nodiscard]] static constexpr FGameDistId FromParts(int64 TimestampDelta, uint16 NodeId, uint16 Sequence) noexcept {
-        if (TimestampDelta < 0 || static_cast<uint64>(TimestampDelta) > MAX_TIMESTAMP_DELTA) {
+        if (TimestampDelta < 0 || static_cast<uint64>(TimestampDelta) > MaxTimestampDelta) {
             return FGameDistId(0ULL);
         }
-        const uint64 T = (static_cast<uint64>(TimestampDelta) & MAX_TIMESTAMP_DELTA) << TIMESTAMP_SHIFT;
-        const uint64 N = static_cast<uint64>(NodeId & MAX_NODE_ID) << NODE_ID_SHIFT;
-        const uint64 S = static_cast<uint64>(Sequence & MAX_SEQUENCE);
+        const uint64 T = (static_cast<uint64>(TimestampDelta) & MaxTimestampDelta) << TimestampShift;
+        const uint64 N = static_cast<uint64>(NodeId & MaxNodeId) << NodeIdShift;
+        const uint64 S = static_cast<uint64>(Sequence & MaxSequence);
         return FGameDistId(T | N | S);
     }
 

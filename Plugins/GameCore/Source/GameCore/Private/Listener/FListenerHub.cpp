@@ -5,8 +5,6 @@
 
 #include "Listener/FListenerHub.h"
 
-DEFINE_LOG_CATEGORY(LogGameListenerHub);
-
 /**
  * @brief 获取全局单例
  * @return 单例引用
@@ -17,11 +15,21 @@ FListenerHub& FListenerHub::Get() {
 }
 
 /**
- * @brief 清空重置所有已注册事件与监听器
+ * @brief 清空重置所有已注册事件与监听器（先在锁外清空并释放全部通道，防止回调析构重入自死锁）
  */
 void FListenerHub::Reset() {
-    FWriteScopeLock WriteLock(EventsLock);
-    Events.Reset();
+    TMap<FName, TSharedPtr<FEventBase>> RetiredEvents;
+    {
+        FWriteScopeLock WriteLock(EventsLock);
+        RetiredEvents = MoveTemp(Events);
+        Events.Reset();
+    }
+    for (const TPair<FName, TSharedPtr<FEventBase>>& Pair : RetiredEvents) {
+        if (Pair.Value.IsValid()) {
+            Pair.Value->ResetAll();
+        }
+    }
+    GAMECORE_LOG(LogGameCoreListener, Verbose, TEXT("【事件总线】已清空全部 %d 个事件通道及订阅。"), RetiredEvents.Num());
 }
 
 /**
@@ -81,4 +89,21 @@ int32 FListenerHub::NumListeners(const FName& EventName) const {
         }
     }
     return FoundEvent.IsValid() ? FoundEvent->NumListeners() : 0;
+}
+
+/**
+ * @brief 尝试回收已空事件通道（写锁下二次校验是否为空，锁外释放通道对象）
+ * @param EventName 事件名
+ * @param TargetEvent 触发回收检查的事件指针
+ */
+void FListenerHub::TryPruneEmptyEvent(const FName& EventName, const FEventBase* TargetEvent) {
+    TSharedPtr<FEventBase> RetiredEvent;
+    {
+        FWriteScopeLock WriteLock(EventsLock);
+        TSharedPtr<FEventBase>* Found = Events.Find(EventName);
+        if (Found != nullptr && Found->Get() == TargetEvent && (*Found)->NumListeners() == 0) {
+            RetiredEvent = MoveTemp(*Found);
+            Events.Remove(EventName);
+        }
+    }
 }

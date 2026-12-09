@@ -83,7 +83,7 @@ bool FGameNetTravelLibraryTest::RunTest([[maybe_unused]] const FString& Paramete
     BadTravelRoom.HostAddress = TEXT("192.168.1.25\\EvilMap");
     TestTrue(TEXT("含 '\\\\' 路径注入字符的主机地址被拒绝"), UNetTravelLibrary::BuildClientTravelUrl(BadTravelRoom).IsEmpty());
 
-    const TGameStatusResult<void> MissingWorldRes =
+    const TGameResult<void> MissingWorldRes =
         UNetTravelLibrary::ExecuteListenServerTravel(nullptr, TEXT("/Game/Maps/Lobby"), 7777);
     TestTrue(TEXT("空世界指针调用 ExecuteListenServerTravel 安全返回失败态"), MissingWorldRes.IsFailure());
     TestEqual(TEXT("错误归属 Game::ModuleId::Net"), MissingWorldRes.GetError().ModuleId, Game::ModuleId::Net);
@@ -93,7 +93,7 @@ bool FGameNetTravelLibraryTest::RunTest([[maybe_unused]] const FString& Paramete
         Game::NetErrorCodes::TravelInvalidArgument
     );
 
-    const TGameStatusResult<void> MissingClientWorldRes =
+    const TGameResult<void> MissingClientWorldRes =
         UNetTravelLibrary::ExecuteClientRoomTravel(nullptr, TravelRoom);
     TestTrue(TEXT("空世界指针调用 ExecuteClientRoomTravel 安全返回失败态"), MissingClientWorldRes.IsFailure());
     TestEqual(
@@ -102,7 +102,7 @@ bool FGameNetTravelLibraryTest::RunTest([[maybe_unused]] const FString& Paramete
         Game::NetErrorCodes::TravelInvalidArgument
     );
 
-    const TGameStatusResult<void> EmptyConnectRes =
+    const TGameResult<void> EmptyConnectRes =
         UNetTravelLibrary::ExecuteConnectStringTravel(nullptr, TEXT(""));
     TestTrue(TEXT("空连接串调用 ExecuteConnectStringTravel 安全返回失败态"), EmptyConnectRes.IsFailure());
     TestEqual(
@@ -135,7 +135,7 @@ bool FGameNetTravelLibraryTest::RunTest([[maybe_unused]] const FString& Paramete
             UNetTravelLibrary::ExecuteClientRoomTravel(TravelWorld, BadTravelRoom).IsFailure()
         );
 
-        const TGameStatusResult<void> MissingPcClientRes =
+        const TGameResult<void> MissingPcClientRes =
             UNetTravelLibrary::ExecuteClientRoomTravel(TravelWorld, TravelRoom);
         TestTrue(TEXT("无本地 PC 时 ExecuteClientRoomTravel 返回 TravelExecutionFailed"), MissingPcClientRes.IsFailure());
         if (MissingPcClientRes.IsFailure()) {
@@ -146,11 +146,11 @@ bool FGameNetTravelLibraryTest::RunTest([[maybe_unused]] const FString& Paramete
             );
         }
 
-        const TGameStatusResult<void> BadConnectStrRes =
+        const TGameResult<void> BadConnectStrRes =
             UNetTravelLibrary::ExecuteConnectStringTravel(TravelWorld, TEXT("127.0.0.1:7777?inject=1"));
         TestTrue(TEXT("带注入字符 ConnectString 被安全拒绝"), BadConnectStrRes.IsFailure());
 
-        const TGameStatusResult<void> MissingPcConnectRes =
+        const TGameResult<void> MissingPcConnectRes =
             UNetTravelLibrary::ExecuteConnectStringTravel(TravelWorld, TEXT("127.0.0.1:7777"));
         TestTrue(TEXT("无本地 PC 时 ExecuteConnectStringTravel 返回 TravelMissingLocalController"), MissingPcConnectRes.IsFailure());
 

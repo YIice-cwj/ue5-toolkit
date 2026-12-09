@@ -16,13 +16,13 @@
 | `Game.Core.Perf.FixedSizePoolVsMalloc` | `TFixedSizePool` New/Free 对比原生堆分配 | 200,000 次 | < 200 ns/op | **~5.1 ns/op** (194 Mops/s) |
 | `Game.Core.Perf.RandomAndWeightedPicker` | `TWeightedPicker` (32 项 Vose 别名表) | 200,000 次 | < 150 ns/op | **~6.7 ns/op** (150 Mops/s) |
 | `Game.Core.Perf.PriorityArbitratorEval` | `TPriorityArbitrator` (8 通道更新与累加仲裁) | 100,000 次 | < 500 ns/op | **~7.3 ns/op** (137 Mops/s) |
-| `Game.Core.Perf.VersionedCacheFind` | `FVersionedCache::FindShared` (Eager 快照) | 4096 键 / 200,000 次 | < 2000 ns/op | **~8.9 ns/op** (112 Mops/s) |
+| `Game.Core.Perf.VersionedCacheFind` | `TVersionedCache::FindShared` (Eager 快照) | 4096 键 / 200,000 次 | < 2000 ns/op | **~8.9 ns/op** (112 Mops/s) |
 | `Game.Core.Perf.RewindSnapshotInterpolation` | `TRewindSnapshotBuffer` (128 帧二分插值) | 100,000 次 | < 300 ns/op | **~9.3 ns/op** (108 Mops/s) |
 | `Game.Core.Perf.ListenerHubThroughput` | `FListenerHub::Emit` (COW 零锁派发) | 100,000 次单订阅广播 | < 5000 ns/op | **~13.9 ns/op** (72 Mops/s) |
 | `Game.Core.Perf.StateChecksumMix64` | `FStateChecksumBuilder` (8 字节小端定序块混入) | 100,000 次综合状态 | < 500 ns/op | **~25.8 ns/op** (38.8 Mops/s) |
 | `Game.Core.Perf.ScratchpadVsHeapArray` | `TScratchArray` (128 元素全周期 vs 堆 `TArray`) | 20,000 次 | < 2000 ns/op | **~79.9 ns/op** (**2.96×** vs Heap 236.5 ns) |
 | `Game.Core.Service.ServiceLocator.Concurrency` | `FGameServiceLocator::Resolve` (多线程高频读) | 5000 次 ParallelFor 并发 | 零数据撕裂与死锁 | **100% 成功** |
-| `Game.Core.Profiling.CpuTimer.MovingAverageSampler` | `FMovingAverageSampler` (滑动平均采样) | 窗口滑动与极值回绕 | 纯栈计算零堆分配 | **< 1 ns/op** |
+| `Game.Core.Profiling.CpuTimer.MovingAverageSampler` | `TMovingAverageSampler` (滑动平均采样) | 窗口滑动与极值回绕 | 纯栈计算零堆分配 | **< 1 ns/op** |
 
 ---
 
@@ -31,7 +31,7 @@
 `GameCore` 提供了面向微观性能分析的高精度工具库：
 - **`FScopedCpuTimer`**：基于 `FPlatformTime::Cycles64()`，纳秒/微秒级精度，析构自动回调传出。
 - **`GAME_SCOPED_CPU_TIMER` 宏**：在 `GAME_ENABLE_CPU_PROFILER`（默认 `UE_BUILD_SHIPPING == 0`）关闭时完全宏擦除，零汇编开销。
-- **`FMovingAverageSampler<WindowSize>`**：固定数组栈上滑动平均，单次推进 O(1)（每写满一窗做一次 O(WindowSize) 重算以校正浮点误差）。
+- **`TMovingAverageSampler<WindowSize>`**：固定数组栈上滑动平均，单次推进 O(1)（每写满一窗做一次 O(WindowSize) 重算以校正浮点误差）。
 
 ```cpp
 #include "Profiling/FScopedCpuTimer.h"

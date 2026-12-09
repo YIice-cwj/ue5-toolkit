@@ -4,7 +4,7 @@
 静态数据快照/缓存层生成器 (static_data_snapshot_generator.py)
 
 - FStaticDataSnapshot.h：数据版本号 + 各域复合缓存 + 各域行表（符合 15 层接口优先布局）
-- FStaticDataCache.h/.cpp：各域 FVersionedCache 持有者 + 各域访问器（随快照生命周期只读，无冗余 Reset）
+- FStaticDataCache.h/.cpp：各域 TVersionedCache 持有者 + 各域访问器（随快照生命周期只读，无冗余 Reset）
 - FStaticDataSnapshotStore.h：薄类型别名，直接复用 GameDataCore::TStaticDataSnapshotStore<FStaticDataSnapshot>
 """
 
@@ -72,7 +72,7 @@ def build_snapshot_header(cfg: Any, domain_list: list) -> str:
 
 def build_cache_header(cfg: Any, domain_list: list) -> str:
     """
-    生成 FStaticDataCache.h（各域 FVersionedCache 持有者 + 访问器）
+    生成 FStaticDataCache.h（各域 TVersionedCache 持有者 + 访问器）
     @param cfg 运行配置
     @param domain_list 域目录名列表（已排序）
     @return 头文件内容
@@ -87,7 +87,7 @@ def build_cache_header(cfg: Any, domain_list: list) -> str:
         "",
         '#include "CoreMinimal.h"',
         "",
-        '#include "Cache/FVersionedCache.h"',
+        '#include "Cache/TVersionedCache.h"',
         f'#include "{types_include}"',
         "",
         "/**",
@@ -109,13 +109,13 @@ def build_cache_header(cfg: Any, domain_list: list) -> str:
             f"     * @brief 获取 {domain} 域聚合缓存（可变访问，供暂存构建阶段 Rebuild 使用）",
             "     * @return 可变缓存引用",
             "     */",
-            f"    [[nodiscard]] FVersionedCache<F{domain}CompositeData>& {domain}Composites();",
+            f"    [[nodiscard]] TVersionedCache<F{domain}CompositeData>& {domain}Composites();",
             "",
             "    /**",
             f"     * @brief 获取 {domain} 域聚合缓存（只读访问，const 快照仅允许查找 FindShared）",
             "     * @return 只读缓存常引用",
             "     */",
-            f"    [[nodiscard]] const FVersionedCache<F{domain}CompositeData>& {domain}Composites() const;",
+            f"    [[nodiscard]] const TVersionedCache<F{domain}CompositeData>& {domain}Composites() const;",
         ])
     lines.extend([
         "",
@@ -123,7 +123,7 @@ def build_cache_header(cfg: Any, domain_list: list) -> str:
     ])
     for domain in domain_list:
         lines.extend(doxygen_brief(f"{domain} 域聚合缓存"))
-        lines.append(f'    FVersionedCache<F{domain}CompositeData> {domain}CompositesCache{{FName(TEXT("{domain}"))}};')
+        lines.append(f'    TVersionedCache<F{domain}CompositeData> {domain}CompositesCache{{FName(TEXT("{domain}"))}};')
     lines.extend([
         "};",
         "",
@@ -153,7 +153,7 @@ def build_cache_source(cfg: Any, domain_list: list) -> str:
             f" * @brief 获取 {domain} 域聚合缓存（可变访问）",
             " * @return 可变缓存引用",
             " */",
-            f"FVersionedCache<F{domain}CompositeData>& FStaticDataCache::{domain}Composites() {{",
+            f"TVersionedCache<F{domain}CompositeData>& FStaticDataCache::{domain}Composites() {{",
             f"    return {domain}CompositesCache;",
             "}",
             "",
@@ -161,7 +161,7 @@ def build_cache_source(cfg: Any, domain_list: list) -> str:
             f" * @brief 获取 {domain} 域聚合缓存（只读访问）",
             " * @return 只读缓存常引用",
             " */",
-            f"const FVersionedCache<F{domain}CompositeData>& FStaticDataCache::{domain}Composites() const {{",
+            f"const TVersionedCache<F{domain}CompositeData>& FStaticDataCache::{domain}Composites() const {{",
             f"    return {domain}CompositesCache;",
             "}",
         ])

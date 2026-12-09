@@ -43,7 +43,7 @@ public:
      * @param ObjectClass 目标类
      * @return 成功生成并入池返回 Success，失败返回带 Game::ModuleId::Pool 的 Failure
      */
-    TGameStatusResult<void> SpawnIdleObjectToPool(TSubclassOf<UObject> ObjectClass);
+    TGameResult<void> SpawnIdleObjectToPool(TSubclassOf<UObject> ObjectClass);
 
     /**
      * @brief 设置指定 UObject 类的最大空闲缓存容量（超出部分按冷端优先立即裁剪回收）
@@ -95,7 +95,7 @@ public:
      * @param Payload 可选业务载荷视图
      * @return 成功返回 UObject 指针，失败返回带 Game::ModuleId::Pool 的 Failure
      */
-    TGameStatusResult<UObject*> AcquireObject(
+    TGameResult<UObject*> AcquireObject(
         TSubclassOf<UObject> ObjectClass,
         FPoolAcquirePayload Payload = FPoolAcquirePayload()
     );
@@ -105,7 +105,7 @@ public:
      * @param Object 待归还的实例
      * @return 成功归还返回 Success，未借出或已销毁返回 Failure
      */
-    TGameStatusResult<void> ReleaseObject(UObject* Object);
+    TGameResult<void> ReleaseObject(UObject* Object);
 
     /**
      * @brief 清空并回收指定纯 UObject 类别的所有空闲实例

@@ -11,7 +11,7 @@
 /**
  * @brief 纯数值量化与紧凑数据打包算法集合
  */
-class GAMECORE_API FGameQuantization {
+class FGameQuantization {
 public:
     FGameQuantization() = delete;
 
@@ -133,8 +133,8 @@ public:
     }
 
     /**
-     * @brief 将偏航角与俯仰角压缩打包为 16 位紧凑整数（各占 8 位）
-     * @param InYawDegrees 偏航角（度，[-180, 180)）
+     * @brief 将偏航角与俯仰角压缩打包为 16 位紧凑整数（偏航角采用 256 桶循环环绕映射，俯仰角占 8 位）
+     * @param InYawDegrees 偏航角（度，[-180, 180) 循环语义）
      * @param InPitchDegrees 俯仰角（度，[-90, 90]）
      * @return 16 位打包整数
      */
@@ -142,7 +142,9 @@ public:
         const float SafeYaw = FMath::IsFinite(InYawDegrees) ? InYawDegrees : 0.0f;
         const float SafePitch = FMath::IsFinite(InPitchDegrees) ? InPitchDegrees : 0.0f;
         const float NormalizedYaw = FRotator::NormalizeAxis(SafeYaw);
-        const uint8 PackedYaw = static_cast<uint8>(FMath::RoundToInt(((NormalizedYaw + 180.0f) / 360.0f) * 255.0f));
+        const uint8 PackedYaw = static_cast<uint8>(
+            FMath::RoundToInt(((NormalizedYaw + 180.0f) / 360.0f) * 256.0f) & 0xFF
+        );
 
         const float ClampedPitch = FMath::Clamp(SafePitch, -90.0f, 90.0f);
         const uint8 PackedPitch = static_cast<uint8>(FMath::RoundToInt(((ClampedPitch + 90.0f) / 180.0f) * 255.0f));
@@ -160,13 +162,13 @@ public:
         const uint8 PackedYaw = static_cast<uint8>((InPacked >> 8) & 0xFF);
         const uint8 PackedPitch = static_cast<uint8>(InPacked & 0xFF);
 
-        OutYawDegrees = (static_cast<float>(PackedYaw) / 255.0f * 360.0f) - 180.0f;
+        OutYawDegrees = (static_cast<float>(PackedYaw) / 256.0f * 360.0f) - 180.0f;
         OutPitchDegrees = (static_cast<float>(PackedPitch) / 255.0f * 180.0f) - 90.0f;
     }
 
 private:
     /**
-     * @brief 将指定闭区间内的浮点数量化映射到无符号整数值域 [0, MaxScale]
+     * @brief 将指定闭区间内的浮点数量化映射到无符号整数值域 [0, MaxScale]（双精度计算跨度防上溢）
      * @tparam TUInt 目标无符号整数类型
      * @tparam MaxScale 最大量化刻度值
      * @param InValue 输入浮点值
@@ -179,13 +181,15 @@ private:
         if (!FMath::IsFinite(InValue) || !FMath::IsFinite(InMinValue) || !FMath::IsFinite(InMaxValue) || InMaxValue <= InMinValue) {
             return 0;
         }
-        const float Clamped = FMath::Clamp(InValue, InMinValue, InMaxValue);
-        const float Normalized = (Clamped - InMinValue) / (InMaxValue - InMinValue);
-        return static_cast<TUInt>(FMath::RoundToInt(Normalized * static_cast<float>(MaxScale)));
+        const double Clamped = static_cast<double>(FMath::Clamp(InValue, InMinValue, InMaxValue));
+        const double MinVal = static_cast<double>(InMinValue);
+        const double Span = static_cast<double>(InMaxValue) - MinVal;
+        const double Normalized = FMath::Clamp((Clamped - MinVal) / Span, 0.0, 1.0);
+        return static_cast<TUInt>(FMath::RoundToInt(Normalized * static_cast<double>(MaxScale)));
     }
 
     /**
-     * @brief 将 [0, MaxScale] 范围内的无符号量化整数线性还原为闭区间浮点数
+     * @brief 将 [0, MaxScale] 范围内的无符号量化整数线性还原为闭区间浮点数（双精度计算跨度防上溢）
      * @tparam TUInt 源无符号整数类型
      * @tparam MaxScale 最大量化刻度值
      * @param InQuantized 量化整数
@@ -198,7 +202,9 @@ private:
         if (!FMath::IsFinite(InMinValue) || !FMath::IsFinite(InMaxValue) || InMaxValue <= InMinValue) {
             return FMath::IsFinite(InMinValue) ? InMinValue : 0.0f;
         }
-        const float Normalized = static_cast<float>(InQuantized) / static_cast<float>(MaxScale);
-        return InMinValue + Normalized * (InMaxValue - InMinValue);
+        const double MinVal = static_cast<double>(InMinValue);
+        const double Span = static_cast<double>(InMaxValue) - MinVal;
+        const double Normalized = static_cast<double>(InQuantized) / static_cast<double>(MaxScale);
+        return static_cast<float>(MinVal + Normalized * Span);
     }
 };

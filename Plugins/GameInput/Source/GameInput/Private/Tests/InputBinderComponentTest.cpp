@@ -132,13 +132,13 @@ bool FGameInputConfigAndBinderTest::RunTest([[maybe_unused]] const FString& Para
     UGameInputTestReceiver* Receiver = NewObject<UGameInputTestReceiver>(TestWorld.GetGameInstance());
     Binder->OnTagActionEvent.AddDynamic(Receiver, &UGameInputTestReceiver::HandleTagAction);
 
-    const TGameStatusResult<int32> BindRes1 = Binder->BindToInputComponent(EnhancedInputComp, Config);
+    const TGameResult<int32> BindRes1 = Binder->BindToInputComponent(EnhancedInputComp, Config);
     TestTrue(TEXT("首次 BindToInputComponent 成功"), BindRes1.IsSuccess());
     TestEqual(TEXT("绑定有效条目数为 2"), BindRes1.GetValue(), 2);
     TestEqual(TEXT("2 个条目共产生 6 个事件句柄"), Binder->GetBoundHandleCount(), 6);
     TestEqual(TEXT("EnhancedInputComponent 上共有 6 条事件绑定"), EnhancedInputComp->GetActionEventBindings().Num(), 6);
 
-    const TGameStatusResult<int32> BindRes2 = Binder->BindToInputComponent(EnhancedInputComp, Config);
+    const TGameResult<int32> BindRes2 = Binder->BindToInputComponent(EnhancedInputComp, Config);
     TestTrue(TEXT("二次重绑 BindToInputComponent 成功"), BindRes2.IsSuccess());
     TestEqual(TEXT("重绑前自动移除旧句柄，绑定数不翻倍"), EnhancedInputComp->GetActionEventBindings().Num(), 6);
 
@@ -228,7 +228,7 @@ bool FGameInputConfigAndBinderTest::RunTest([[maybe_unused]] const FString& Para
             LibHandle
         ).IsFailure()
     );
-    const TGameStatusResult<void> LibRes = FGameInputBindingUtils::BindActionByTag(
+    const TGameResult<void> LibRes = FGameInputBindingUtils::BindActionByTag(
         EnhancedInputComp,
         Config,
         AttackTag,
@@ -287,7 +287,7 @@ bool FGameInputConfigAndBinderTest::RunTest([[maybe_unused]] const FString& Para
     ExtraBufferConfig->ActionEntries.Add(CompletedBufferEntry);
     ExtraBufferConfig->ActionEntries.Add(CanceledBufferEntry);
 
-    const TGameStatusResult<int32> ExtraBindRes = ExtraBinder->BindToInputComponent(ExtraInputComp, ExtraBufferConfig);
+    const TGameResult<int32> ExtraBindRes = ExtraBinder->BindToInputComponent(ExtraInputComp, ExtraBufferConfig);
     TestTrue(TEXT("含无效条目与空掩码条目的配置绑定成功"), ExtraBindRes.IsSuccess());
     TestEqual(TEXT("无效条目与空掩码条目不计入 BoundEntryCount（应为 2）"), ExtraBindRes.GetValue(), 2);
     TestEqual(TEXT("Started|Completed(2句柄) + Started|Ongoing|Canceled(3句柄) = 5句柄"), ExtraBinder->GetBoundHandleCount(), 5);

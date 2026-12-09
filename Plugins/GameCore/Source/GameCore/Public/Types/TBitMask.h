@@ -7,15 +7,16 @@
 
 #include "CoreMinimal.h"
 
+#include <bit>
 #include <type_traits>
 
 /**
  * @brief 强类型枚举紧凑位掩码集合（基于 0 起始的位索引映射至底层二进制比特位）
  *
  * 契约约定：
- * - 构造函数与 Set/Has/Toggle 接收的 TEnum 实参代表【位索引（Bit Index，如 0, 1, 2...）】；
+ * - 构造函数与 Set/Clear/Has/Toggle 接收的 TEnum 实参代表【位索引（Bit Index，如 0, 1, 2...）】；
  * - 内部自动将位索引映射为 (1 << BitIndex) 单比特掩码；
- * - 若需直接从原生二进制掩码（Bit Pattern，如 0x01, 0x02, 0x04）初始化，请使用 FromRawMask 工厂方法或 explicit TBitMask(FUnderlying)。
+ * - 若需直接从原生二进制掩码（Bit Pattern，如 0x01, 0x02, 0x04）初始化，请统一使用 FromRawMask 工厂方法。
  *
  * @tparam TEnum 枚举类型
  */
@@ -27,7 +28,7 @@ public:
     using FUnderlying = std::underlying_type_t<TEnum>;
     using FUnsignedUnderlying = std::make_unsigned_t<FUnderlying>;
 
-    static constexpr size_t BIT_WIDTH = sizeof(FUnderlying) * 8;
+    static constexpr size_t BitWidth = sizeof(FUnderlying) * 8;
 
 public:
     /**
@@ -38,19 +39,11 @@ public:
     }
 
     /**
-     * @brief 构造函数：基于单枚举位初始化（越界位自动忽略为 0）
-     * @param InBit 初始枚举标记
+     * @brief 构造函数：基于单枚举位索引初始化（越界位自动忽略为 0）
+     * @param InBit 初始枚举位索引
      */
     constexpr explicit TBitMask(TEnum InBit) noexcept
         : RawMask(MakeSingleBitMask(InBit)) {
-    }
-
-    /**
-     * @brief 构造函数：基于原始掩码初始化
-     * @param InRawMask 原始数值掩码
-     */
-    constexpr explicit TBitMask(FUnderlying InRawMask) noexcept
-        : RawMask(InRawMask) {
     }
 
     /**
@@ -59,46 +52,45 @@ public:
      * @return 构造出的强类型位掩码实例
      */
     [[nodiscard]] static constexpr TBitMask FromRawMask(FUnderlying InRawMask) noexcept {
-        return TBitMask(InRawMask);
+        return TBitMask(InRawMask, ERawMaskTag::Tag);
     }
 
     /**
      * @brief 检查是否包含指定枚举标记位
-     * @param InBit 目标枚举位
+     * @param InBit 目标枚举位索引
      * @return 包含返回 true；枚举位越界时返回 false
      */
     [[nodiscard]] constexpr bool Has(TEnum InBit) const noexcept {
-        const FUnderlying BitVal = MakeSingleBitMask(InBit);
-        return BitVal != 0 && (RawMask & BitVal) != 0;
+        return (RawMask & MakeSingleBitMask(InBit)) != 0;
     }
 
     /**
      * @brief 启用指定枚举标记位（越界位安全忽略）
-     * @param InBit 目标枚举位
+     * @param InBit 目标枚举位索引
      * @return 自身引用
      */
     constexpr TBitMask& Set(TEnum InBit) noexcept {
-        RawMask |= MakeSingleBitMask(InBit);
+        RawMask = static_cast<FUnderlying>(RawMask | MakeSingleBitMask(InBit));
         return *this;
     }
 
     /**
      * @brief 清除指定枚举标记位（越界位安全忽略）
-     * @param InBit 目标枚举位
+     * @param InBit 目标枚举位索引
      * @return 自身引用
      */
     constexpr TBitMask& Clear(TEnum InBit) noexcept {
-        RawMask &= ~MakeSingleBitMask(InBit);
+        RawMask = static_cast<FUnderlying>(RawMask & static_cast<FUnderlying>(~MakeSingleBitMask(InBit)));
         return *this;
     }
 
     /**
      * @brief 翻转指定枚举标记位（越界位安全忽略）
-     * @param InBit 目标枚举位
+     * @param InBit 目标枚举位索引
      * @return 自身引用
      */
     constexpr TBitMask& Toggle(TEnum InBit) noexcept {
-        RawMask ^= MakeSingleBitMask(InBit);
+        RawMask = static_cast<FUnderlying>(RawMask ^ MakeSingleBitMask(InBit));
         return *this;
     }
 
@@ -130,11 +122,27 @@ public:
     }
 
     /**
+     * @brief 统计当前已启用的比特位数量（POPCNT）
+     * @return 已置位比特数
+     */
+    [[nodiscard]] constexpr int32 CountBits() const noexcept {
+        return std::popcount(static_cast<FUnsignedUnderlying>(RawMask));
+    }
+
+    /**
      * @brief 检查掩码是否全空
      * @return 全空返回 true
      */
     [[nodiscard]] constexpr bool IsEmpty() const noexcept {
         return RawMask == 0;
+    }
+
+    /**
+     * @brief 布尔显式转换操作符（至少包含一位返回 true）
+     * @return 非空返回 true
+     */
+    [[nodiscard]] constexpr explicit operator bool() const noexcept {
+        return !IsEmpty();
     }
 
     /**
@@ -152,15 +160,15 @@ public:
         return RawMask;
     }
 
-    constexpr bool operator==(const TBitMask& Other) const noexcept = default;
+    [[nodiscard]] constexpr bool operator==(const TBitMask& Other) const noexcept = default;
 
     /**
      * @brief 按位并集运算符
      * @param Other 另一掩码
      * @return 并集掩码
      */
-    constexpr TBitMask operator|(const TBitMask& Other) const noexcept {
-        return TBitMask(RawMask | Other.RawMask);
+    [[nodiscard]] constexpr TBitMask operator|(const TBitMask& Other) const noexcept {
+        return FromRawMask(static_cast<FUnderlying>(RawMask | Other.RawMask));
     }
 
     /**
@@ -168,8 +176,8 @@ public:
      * @param Other 另一掩码
      * @return 交集掩码
      */
-    constexpr TBitMask operator&(const TBitMask& Other) const noexcept {
-        return TBitMask(RawMask & Other.RawMask);
+    [[nodiscard]] constexpr TBitMask operator&(const TBitMask& Other) const noexcept {
+        return FromRawMask(static_cast<FUnderlying>(RawMask & Other.RawMask));
     }
 
     /**
@@ -177,8 +185,19 @@ public:
      * @param Other 另一掩码
      * @return 异或掩码
      */
-    constexpr TBitMask operator^(const TBitMask& Other) const noexcept {
-        return TBitMask(RawMask ^ Other.RawMask);
+    [[nodiscard]] constexpr TBitMask operator^(const TBitMask& Other) const noexcept {
+        return FromRawMask(static_cast<FUnderlying>(RawMask ^ Other.RawMask));
+    }
+
+    /**
+     * @brief 按位差集运算符（从当前掩码中剔除 Other 中的所有比特位）
+     * @param Other 待剔除的掩码
+     * @return 差集掩码
+     */
+    [[nodiscard]] constexpr TBitMask operator-(const TBitMask& Other) const noexcept {
+        return FromRawMask(static_cast<FUnderlying>(
+            static_cast<FUnsignedUnderlying>(RawMask) & static_cast<FUnsignedUnderlying>(~static_cast<FUnsignedUnderlying>(Other.RawMask))
+        ));
     }
 
     /**
@@ -187,7 +206,7 @@ public:
      * @return 自身引用
      */
     constexpr TBitMask& operator|=(const TBitMask& Other) noexcept {
-        RawMask |= Other.RawMask;
+        RawMask = static_cast<FUnderlying>(RawMask | Other.RawMask);
         return *this;
     }
 
@@ -197,7 +216,7 @@ public:
      * @return 自身引用
      */
     constexpr TBitMask& operator&=(const TBitMask& Other) noexcept {
-        RawMask &= Other.RawMask;
+        RawMask = static_cast<FUnderlying>(RawMask & Other.RawMask);
         return *this;
     }
 
@@ -207,7 +226,17 @@ public:
      * @return 自身引用
      */
     constexpr TBitMask& operator^=(const TBitMask& Other) noexcept {
-        RawMask ^= Other.RawMask;
+        RawMask = static_cast<FUnderlying>(RawMask ^ Other.RawMask);
+        return *this;
+    }
+
+    /**
+     * @brief 复合按位差集赋值运算符
+     * @param Other 待剔除的掩码
+     * @return 自身引用
+     */
+    constexpr TBitMask& operator-=(const TBitMask& Other) noexcept {
+        *this = (*this - Other);
         return *this;
     }
 
@@ -215,15 +244,32 @@ public:
      * @brief 按位取反运算符
      * @return 取反掩码
      */
-    constexpr TBitMask operator~() const noexcept {
-        return TBitMask(static_cast<FUnderlying>(~static_cast<FUnsignedUnderlying>(RawMask)));
+    [[nodiscard]] constexpr TBitMask operator~() const noexcept {
+        return FromRawMask(static_cast<FUnderlying>(~static_cast<FUnsignedUnderlying>(RawMask)));
+    }
+
+    /**
+     * @brief 序列化至归档流
+     * @param Ar 归档流引用
+     * @param Mask 目标位掩码引用
+     * @return 归档流引用
+     */
+    friend FArchive& operator<<(FArchive& Ar, TBitMask& Mask) {
+        Ar << Mask.RawMask;
+        return Ar;
     }
 
 private:
+    enum class ERawMaskTag : uint8 { Tag };
+
+    constexpr TBitMask(FUnderlying InRawMask, ERawMaskTag) noexcept
+        : RawMask(InRawMask) {
+    }
+
     /**
      * @brief 将单个枚举位索引安全转换为底层单比特掩码（防止超过位宽的未定义移位行为）
      * @param InBit 枚举位索引
-     * @return 有效位返回 (1 << InBit)，负数或 >= BIT_WIDTH 返回 0
+     * @return 有效位返回 (1 << InBit)，负数或 >= BitWidth 返回 0
      */
     [[nodiscard]] static constexpr FUnderlying MakeSingleBitMask(TEnum InBit) noexcept {
         const FUnderlying RawIndex = static_cast<FUnderlying>(InBit);
@@ -233,7 +279,7 @@ private:
             }
         }
         const size_t BitIndex = static_cast<size_t>(RawIndex);
-        if (BitIndex >= BIT_WIDTH) {
+        if (BitIndex >= BitWidth) {
             return 0;
         }
         return static_cast<FUnderlying>(static_cast<FUnsignedUnderlying>(1) << BitIndex);

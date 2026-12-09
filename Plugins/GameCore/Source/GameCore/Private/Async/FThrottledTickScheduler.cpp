@@ -4,6 +4,7 @@
  */
 
 #include "Async/FThrottledTickScheduler.h"
+#include "Logging/GameCoreLog.h"
 
 /**
  * @brief 推进单条心跳任务并在到期时触发回调
@@ -15,7 +16,7 @@ void FThrottledTickScheduler::TickSingleEntry(FThrottledEntry& Entry, float Delt
         return;
     }
 
-    if (Entry.bHasOwner && Entry.OwnerValidator && !Entry.OwnerValidator()) {
+    if (Entry.OwnerValidator && !Entry.OwnerValidator()) {
         Entry.bPendingRemoval = true;
         return;
     }
@@ -24,15 +25,23 @@ void FThrottledTickScheduler::TickSingleEntry(FThrottledEntry& Entry, float Delt
         if (Entry.Callback) {
             Entry.Callback(DeltaTime);
         }
+        if (!Entry.bPendingRemoval && Entry.OwnerValidator && !Entry.OwnerValidator()) {
+            Entry.bPendingRemoval = true;
+        }
         return;
     }
 
-    Entry.Elapsed += DeltaTime;
-    if (Entry.Elapsed >= Entry.Interval) {
-        const float ActualElapsed = Entry.Elapsed;
-        Entry.Elapsed = FMath::Fmod(Entry.Elapsed, Entry.Interval);
+    Entry.StaggerAccumulator += DeltaTime;
+    Entry.CallbackElapsed += DeltaTime;
+    if (Entry.StaggerAccumulator >= Entry.Interval) {
+        const float ActualElapsed = Entry.CallbackElapsed;
+        Entry.CallbackElapsed = 0.0f;
+        Entry.StaggerAccumulator = FMath::Fmod(Entry.StaggerAccumulator, Entry.Interval);
         if (Entry.Callback) {
             Entry.Callback(ActualElapsed);
+        }
+        if (!Entry.bPendingRemoval && Entry.OwnerValidator && !Entry.OwnerValidator()) {
+            Entry.bPendingRemoval = true;
         }
     }
 }
@@ -48,9 +57,10 @@ void FThrottledTickScheduler::ApplyIntervalToEntry(FThrottledEntry& Entry, float
     }
     Entry.Interval = NormalizedInterval;
     if (NormalizedInterval <= 0.0f) {
-        Entry.Elapsed = 0.0f;
-    } else if (Entry.Elapsed >= NormalizedInterval) {
-        Entry.Elapsed = NormalizedInterval;
+        Entry.StaggerAccumulator = 0.0f;
+        Entry.CallbackElapsed = 0.0f;
+    } else if (Entry.StaggerAccumulator >= NormalizedInterval) {
+        Entry.StaggerAccumulator = NormalizedInterval;
     }
 }
 
@@ -59,7 +69,7 @@ void FThrottledTickScheduler::ApplyIntervalToEntry(FThrottledEntry& Entry, float
  * @param DeltaTime 帧流逝时间
  */
 void FThrottledTickScheduler::Tick(float DeltaTime) {
-    checkf(IsInGameThread(), TEXT("FThrottledTickScheduler::Tick must be called on GameThread"));
+    checkf(IsInGameThread(), TEXT("【Async】FThrottledTickScheduler::Tick 必须在 GameThread 调用"));
 
     if ((Entries.IsEmpty() && PendingAdditions.IsEmpty()) || bIsIterating) {
         return;
@@ -91,7 +101,7 @@ void FThrottledTickScheduler::Tick(float DeltaTime) {
 uint64 FThrottledTickScheduler::RegisterIntervalTick(
     float IntervalSeconds,
     FThrottledTickCallback Callback) {
-    checkf(IsInGameThread(), TEXT("FThrottledTickScheduler::RegisterIntervalTick must be called on GameThread"));
+    checkf(IsInGameThread(), TEXT("【Async】FThrottledTickScheduler::RegisterIntervalTick 必须在 GameThread 调用"));
     return RegisterIntervalTick(FOwnerValidator(nullptr), IntervalSeconds, MoveTemp(Callback));
 }
 
@@ -106,12 +116,14 @@ uint64 FThrottledTickScheduler::RegisterIntervalTick(
     FOwnerValidator InValidator,
     float IntervalSeconds,
     FThrottledTickCallback Callback) {
-    checkf(IsInGameThread(), TEXT("FThrottledTickScheduler::RegisterIntervalTick must be called on GameThread"));
+    checkf(IsInGameThread(), TEXT("【Async】FThrottledTickScheduler::RegisterIntervalTick 必须在 GameThread 调用"));
 
     if (!Callback) {
+        GAMECORE_LOG(LogGameCoreAsync, Warning, TEXT("【Async】注册节流心跳失败：回调闭包为空。"));
         return 0ULL;
     }
     if (InValidator && !InValidator()) {
+        GAMECORE_LOG(LogGameCoreAsync, Verbose, TEXT("【Async】跳过注册节流心跳：宿主校验器已失效。"));
         return 0ULL;
     }
 
@@ -121,13 +133,13 @@ uint64 FThrottledTickScheduler::RegisterIntervalTick(
     NewEntry.OwnerValidator = MoveTemp(InValidator);
     NewEntry.Callback = MoveTemp(Callback);
     NewEntry.Interval = IntervalSeconds > 0.0f ? IntervalSeconds : 0.0f;
-    NewEntry.bHasOwner = (NewEntry.OwnerValidator != nullptr);
+    NewEntry.CallbackElapsed = 0.0f;
     NewEntry.bPendingRemoval = false;
 
     if (NewEntry.Interval > 0.0f) {
-        NewEntry.Elapsed = static_cast<float>(AllocatedId % 8ULL) * (NewEntry.Interval / 8.0f);
+        NewEntry.StaggerAccumulator = static_cast<float>(AllocatedId % 8ULL) * (NewEntry.Interval / 8.0f);
     } else {
-        NewEntry.Elapsed = 0.0f;
+        NewEntry.StaggerAccumulator = 0.0f;
     }
 
     if (bIsIterating) {
@@ -149,15 +161,17 @@ uint64 FThrottledTickScheduler::RegisterIntervalTick(
     TWeakObjectPtr<UObject> Owner,
     float IntervalSeconds,
     FThrottledTickCallback Callback) {
-    checkf(IsInGameThread(), TEXT("FThrottledTickScheduler::RegisterIntervalTick must be called on GameThread"));
+    checkf(IsInGameThread(), TEXT("【Async】FThrottledTickScheduler::RegisterIntervalTick 必须在 GameThread 调用"));
 
     if (!Callback) {
+        GAMECORE_LOG(LogGameCoreAsync, Warning, TEXT("【Async】注册节流心跳失败：回调闭包为空。"));
         return 0ULL;
     }
     if (Owner.IsExplicitlyNull()) {
         return RegisterIntervalTick(IntervalSeconds, MoveTemp(Callback));
     }
     if (!Owner.IsValid()) {
+        GAMECORE_LOG(LogGameCoreAsync, Verbose, TEXT("【Async】跳过注册节流心跳：宿主 UObject 已失效。"));
         return 0ULL;
     }
     return RegisterIntervalTick(
@@ -175,19 +189,18 @@ uint64 FThrottledTickScheduler::RegisterIntervalTick(
  * @return 存在有效任务并成功标记注销返回 true
  */
 bool FThrottledTickScheduler::UnregisterTick(uint64 HandleId) {
-    checkf(IsInGameThread(), TEXT("FThrottledTickScheduler::UnregisterTick must be called on GameThread"));
+    checkf(IsInGameThread(), TEXT("【Async】FThrottledTickScheduler::UnregisterTick 必须在 GameThread 调用"));
 
     if (HandleId == 0ULL) {
         return false;
     }
 
-    for (FThrottledEntry& Entry : Entries) {
-        if (Entry.HandleId == HandleId && !Entry.bPendingRemoval) {
-            Entry.bPendingRemoval = true;
-            if (!bIsIterating) {
-                Entries.RemoveAll([](const FThrottledEntry& E) {
-                    return E.bPendingRemoval;
-                });
+    for (int32 Index = 0; Index < Entries.Num(); ++Index) {
+        if (Entries[Index].HandleId == HandleId && !Entries[Index].bPendingRemoval) {
+            if (bIsIterating) {
+                Entries[Index].bPendingRemoval = true;
+            } else {
+                Entries.RemoveAtSwap(Index, EAllowShrinking::No);
             }
             return true;
         }
@@ -210,7 +223,7 @@ bool FThrottledTickScheduler::UnregisterTick(uint64 HandleId) {
  * @return 调整成功返回 true
  */
 bool FThrottledTickScheduler::SetTickInterval(uint64 HandleId, float NewIntervalSeconds) {
-    checkf(IsInGameThread(), TEXT("FThrottledTickScheduler::SetTickInterval must be called on GameThread"));
+    checkf(IsInGameThread(), TEXT("【Async】FThrottledTickScheduler::SetTickInterval 必须在 GameThread 调用"));
 
     if (HandleId == 0ULL) {
         return false;
@@ -238,7 +251,7 @@ bool FThrottledTickScheduler::SetTickInterval(uint64 HandleId, float NewInterval
  * @return 活跃态返回 true
  */
 bool FThrottledTickScheduler::IsTickActive(uint64 HandleId) const {
-    checkf(IsInGameThread(), TEXT("FThrottledTickScheduler::IsTickActive must be called on GameThread"));
+    checkf(IsInGameThread(), TEXT("【Async】FThrottledTickScheduler::IsTickActive 必须在 GameThread 调用"));
 
     if (HandleId == 0ULL) {
         return false;
@@ -246,19 +259,13 @@ bool FThrottledTickScheduler::IsTickActive(uint64 HandleId) const {
 
     for (const FThrottledEntry& Entry : Entries) {
         if (Entry.HandleId == HandleId && !Entry.bPendingRemoval) {
-            if (Entry.bHasOwner && Entry.OwnerValidator && !Entry.OwnerValidator()) {
-                return false;
-            }
-            return true;
+            return !Entry.OwnerValidator || Entry.OwnerValidator();
         }
     }
 
     for (const FThrottledEntry& Entry : PendingAdditions) {
         if (Entry.HandleId == HandleId && !Entry.bPendingRemoval) {
-            if (Entry.bHasOwner && Entry.OwnerValidator && !Entry.OwnerValidator()) {
-                return false;
-            }
-            return true;
+            return !Entry.OwnerValidator || Entry.OwnerValidator();
         }
     }
 
@@ -270,7 +277,7 @@ bool FThrottledTickScheduler::IsTickActive(uint64 HandleId) const {
  * @return 任务总数
  */
 int32 FThrottledTickScheduler::GetRegisteredCount() const {
-    checkf(IsInGameThread(), TEXT("FThrottledTickScheduler::GetRegisteredCount must be called on GameThread"));
+    checkf(IsInGameThread(), TEXT("【Async】FThrottledTickScheduler::GetRegisteredCount 必须在 GameThread 调用"));
 
     int32 ActiveCount = 0;
     for (const FThrottledEntry& Entry : Entries) {
@@ -290,7 +297,7 @@ int32 FThrottledTickScheduler::GetRegisteredCount() const {
  * @brief 清空全部已注册心跳任务
  */
 void FThrottledTickScheduler::ClearAll() {
-    checkf(IsInGameThread(), TEXT("FThrottledTickScheduler::ClearAll must be called on GameThread"));
+    checkf(IsInGameThread(), TEXT("【Async】FThrottledTickScheduler::ClearAll 必须在 GameThread 调用"));
 
     PendingAdditions.Empty();
     if (bIsIterating) {
@@ -325,7 +332,7 @@ bool FThrottledTickScheduler::IsEmpty() const noexcept {
  * @param Rate 预定义频率枚举
  * @return 对应秒数
  */
-float FThrottledTickScheduler::RateToIntervalSeconds(EThrottledRate Rate) noexcept {
+float FThrottledTickScheduler::RateToIntervalSeconds(EThrottledRate Rate) {
     switch (Rate) {
         case EThrottledRate::EveryFrame:
             return 0.0f;
@@ -338,6 +345,7 @@ float FThrottledTickScheduler::RateToIntervalSeconds(EThrottledRate Rate) noexce
         case EThrottledRate::Rate1Hz:
             return 1.0f;
         default:
+            GAMECORE_LOG(LogGameCoreAsync, Warning, TEXT("【Async】未知 EThrottledRate 枚举值 %u，回退为 EveryFrame。"), static_cast<uint32>(Rate));
             return 0.0f;
     }
 }

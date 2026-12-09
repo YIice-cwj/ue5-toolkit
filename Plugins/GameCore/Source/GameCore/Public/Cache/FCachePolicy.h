@@ -1,6 +1,6 @@
 /**
  * @file FCachePolicy.h
- * @brief 缓存策略枚举与域策略配置（单一职责 · 负责策略枚举与配置驱动解析）
+ * @brief 缓存策略枚举与域策略配置（单一职责 · 负责策略枚举、配置驱动解析与域默认键注册）
  */
 
 #pragma once
@@ -41,13 +41,18 @@ public:
     static constexpr int64 MaxLruCapacity = 1000000;
     static constexpr int64 DefaultLruCapacity = 10000;
 
-public:
     /**
-     * @brief 从 FConfigRegistry 按命名约定键解析指定域的缓存策略（自动将 LruCapacity 钳制到 [MinLruCapacity, MaxLruCapacity] 安全区间）
+     * @brief 从 FConfigRegistry 按命名约定键解析指定域的缓存策略（自动钳制负阈值与容量至安全区间）
      * @param Domain 缓存业务域名称（对应配置键前缀 Cache.{Domain}.）
-     * @return 解析后的域策略配置实例；若对应配置键未注册则回退为默认配置
+     * @return 解析后的域策略配置实例；若对应配置键未注册或域名无效则回退为默认配置
      */
-    static FCachePolicy Resolve(const FName& Domain);
+    [[nodiscard]] static FCachePolicy Resolve(const FName& Domain);
+
+    /**
+     * @brief 向全局 FConfigRegistry 幂等注册指定业务域的缓存策略默认键（Cache.{Domain}.*）
+     * @param Domain 缓存业务域名称（为 NAME_None 时输出告警并忽略）
+     */
+    static void RegisterDomainDefaults(const FName& Domain);
 
     /**
      * @brief 获取经安全区间 [MinLruCapacity, MaxLruCapacity] 钳制后的 32 位 LRU 容量

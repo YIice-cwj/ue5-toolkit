@@ -80,9 +80,9 @@ namespace Game::Spatial::Detail {
          * @param Location 空间坐标
          * @return 插入成功返回成功态；坐标含 NaN/Inf 返回 6003，已存在返回 6002
          */
-        TGameStatusResult<void> Insert(const TElement& Element, const FVectorType& Location) {
+        TGameResult<void> Insert(const TElement& Element, const FVectorType& Location) {
             if (!Game::Spatial::Private::IsFiniteVector(Location)) {
-                return TGameStatusResult<void>::Failure(
+                return TGameResult<void>::Failure(
                     Game::ModuleId::Spatial,
                     Game::SpatialErrorCodes::InvalidCoordinate,
                     TCoordPolicy::InvalidCoordinateMessage
@@ -91,7 +91,7 @@ namespace Game::Spatial::Detail {
 
             FElementRecord& Record = Elements.FindOrAdd(Element);
             if (Record.BucketIndex != INDEX_NONE) {
-                return TGameStatusResult<void>::Failure(
+                return TGameResult<void>::Failure(
                     Game::ModuleId::Spatial,
                     Game::SpatialErrorCodes::ElementAlreadyExists,
                     TCoordPolicy::AlreadyExistsMessage
@@ -103,7 +103,7 @@ namespace Game::Spatial::Detail {
             Record.CellKey = CellKey;
             Record.BucketIndex = BucketIndex;
             Record.Location = Location;
-            return TGameStatusResult<void>::Success();
+            return TGameResult<void>::Success();
         }
 
         /**
@@ -112,9 +112,9 @@ namespace Game::Spatial::Detail {
          * @param NewLocation 新空间坐标
          * @return 更新成功返回成功态；坐标含 NaN/Inf 返回 6003，元素不存在返回 6001
          */
-        TGameStatusResult<void> Update(const TElement& Element, const FVectorType& NewLocation) {
+        TGameResult<void> Update(const TElement& Element, const FVectorType& NewLocation) {
             if (!Game::Spatial::Private::IsFiniteVector(NewLocation)) {
-                return TGameStatusResult<void>::Failure(
+                return TGameResult<void>::Failure(
                     Game::ModuleId::Spatial,
                     Game::SpatialErrorCodes::InvalidCoordinate,
                     TCoordPolicy::InvalidCoordinateMessage
@@ -123,7 +123,7 @@ namespace Game::Spatial::Detail {
 
             FElementRecord* Record = Elements.Find(Element);
             if (Record == nullptr) {
-                return TGameStatusResult<void>::Failure(
+                return TGameResult<void>::Failure(
                     Game::ModuleId::Spatial,
                     Game::SpatialErrorCodes::ElementNotFound,
                     TCoordPolicy::NotFoundMessage
@@ -131,7 +131,7 @@ namespace Game::Spatial::Detail {
             }
 
             if (Record->Location == NewLocation) {
-                return TGameStatusResult<void>::Success();
+                return TGameResult<void>::Success();
             }
 
             const uint64 NewCellKey = ComputeCellKey(NewLocation);
@@ -145,7 +145,7 @@ namespace Game::Spatial::Detail {
             }
 
             Record->Location = NewLocation;
-            return TGameStatusResult<void>::Success();
+            return TGameResult<void>::Success();
         }
 
         /**
@@ -153,10 +153,10 @@ namespace Game::Spatial::Detail {
          * @param Element 待移除的元素标识
          * @return 移除成功返回成功态，元素不存在返回携带 6001 错误码的失败态
          */
-        TGameStatusResult<void> Remove(const TElement& Element) {
+        TGameResult<void> Remove(const TElement& Element) {
             FElementRecord RemovedRecord;
             if (!Elements.RemoveAndCopyValue(Element, RemovedRecord)) {
-                return TGameStatusResult<void>::Failure(
+                return TGameResult<void>::Failure(
                     Game::ModuleId::Spatial,
                     Game::SpatialErrorCodes::ElementNotFound,
                     TCoordPolicy::NotFoundMessage
@@ -164,7 +164,7 @@ namespace Game::Spatial::Detail {
             }
 
             RemoveFromBucket(RemovedRecord.CellKey, RemovedRecord.BucketIndex);
-            return TGameStatusResult<void>::Success();
+            return TGameResult<void>::Success();
         }
 
         /**

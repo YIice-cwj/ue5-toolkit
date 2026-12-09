@@ -99,9 +99,9 @@ void FGameAssetPinner::Shutdown() {
     ReleaseStreamableHandlesOnGameThread(MoveTemp(HandlesToRelease));
 }
 
-TGameStatusResult<UObject*> FGameAssetPinner::PinAsset(const FSoftObjectPath& AssetPath) {
+TGameResult<UObject*> FGameAssetPinner::PinAsset(const FSoftObjectPath& AssetPath) {
     if (!AssetPath.IsValid()) {
-        return TGameStatusResult<UObject*>::Failure(
+        return TGameResult<UObject*>::Failure(
             Game::ModuleId::Asset,
             Game::AssetErrorCodes::InvalidAssetPath,
             TEXT("AssetPath is null or invalid.")
@@ -116,7 +116,7 @@ TGameStatusResult<UObject*> FGameAssetPinner::PinAsset(const FSoftObjectPath& As
             UObject* ExistingAsset = ::GetValid(Existing->Asset.Get());
             if (ExistingAsset != nullptr) {
                 ++Existing->RefCount;
-                return TGameStatusResult<UObject*>::Success(ExistingAsset);
+                return TGameResult<UObject*>::Success(ExistingAsset);
             }
             StaleHandle = MoveTemp(Existing->Handle);
             Storage.PinnedAssets.Remove(AssetPath);
@@ -127,7 +127,7 @@ TGameStatusResult<UObject*> FGameAssetPinner::PinAsset(const FSoftObjectPath& As
     if (!IsInGameThread()) {
         const FString PathText = AssetPath.ToString();
         GAME_LOG(Warning, TEXT("【资产常驻】拒绝在非游戏线程为未常驻资产首次建立 Pin 条目: %s"), *PathText);
-        return TGameStatusResult<UObject*>::Failure(
+        return TGameResult<UObject*>::Failure(
             Game::ModuleId::Asset,
             Game::AssetErrorCodes::InvalidThread,
             FString::Printf(TEXT("Cannot create new pin entry for asset '%s' off the GameThread."), *PathText)
@@ -152,7 +152,7 @@ TGameStatusResult<UObject*> FGameAssetPinner::PinAsset(const FSoftObjectPath& As
             ReleaseStreamableHandleOnGameThread(MoveTemp(SyncHandle));
             const FString PathText = AssetPath.ToString();
             GAME_LOG(Warning, TEXT("【资产常驻】同步加载目标资产失败，路径不存在或包体损坏: %s"), *PathText);
-            return TGameStatusResult<UObject*>::Failure(
+            return TGameResult<UObject*>::Failure(
                 Game::ModuleId::Asset,
                 Game::AssetErrorCodes::LoadFailed,
                 FString::Printf(TEXT("Failed to load asset '%s' for memory pinning."), *PathText)
@@ -195,12 +195,12 @@ TGameStatusResult<UObject*> FGameAssetPinner::PinAsset(const FSoftObjectPath& As
     if (bNewlyPinned) {
         GAME_LOG(Verbose, TEXT("【资产常驻】首次建立资产常驻保活: %s"), *AssetPath.ToString());
     }
-    return TGameStatusResult<UObject*>::Success(FinalPinnedAsset);
+    return TGameResult<UObject*>::Success(FinalPinnedAsset);
 }
 
-TGameStatusResult<void> FGameAssetPinner::UnpinAsset(const FSoftObjectPath& AssetPath) {
+TGameResult<void> FGameAssetPinner::UnpinAsset(const FSoftObjectPath& AssetPath) {
     if (!AssetPath.IsValid()) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Asset,
             Game::AssetErrorCodes::InvalidAssetPath,
             TEXT("AssetPath is null or invalid.")
@@ -225,7 +225,7 @@ TGameStatusResult<void> FGameAssetPinner::UnpinAsset(const FSoftObjectPath& Asse
     }
 
     if (!bFound) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Asset,
             Game::AssetErrorCodes::AssetNotPinned,
             FString::Printf(TEXT("Asset '%s' is not currently pinned."), *AssetPath.ToString())
@@ -236,7 +236,7 @@ TGameStatusResult<void> FGameAssetPinner::UnpinAsset(const FSoftObjectPath& Asse
         ReleaseStreamableHandleOnGameThread(MoveTemp(ReleasedHandle));
         GAME_LOG(Verbose, TEXT("【资产常驻】引用计数归零，解除资产常驻保活: %s"), *AssetPath.ToString());
     }
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 bool FGameAssetPinner::IsAssetPinned(const FSoftObjectPath& AssetPath) {

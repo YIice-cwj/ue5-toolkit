@@ -46,7 +46,7 @@ public:
      * @param ActorClass 目标 Actor 类
      * @return 成功生成并入池返回 Success，失败返回带 Game::ModuleId::Pool 的 Failure
      */
-    TGameStatusResult<void> SpawnIdleActorToPool(TSubclassOf<AActor> ActorClass);
+    TGameResult<void> SpawnIdleActorToPool(TSubclassOf<AActor> ActorClass);
 
     /**
      * @brief 设置指定 Actor 类的最大空闲缓存容量（超出部分按冷端优先立即裁剪销毁）
@@ -113,7 +113,7 @@ public:
      * @param Payload 可选业务载荷视图
      * @return 成功返回 Actor 原生指针，失败返回带 Game::ModuleId::Pool 的 Failure
      */
-    TGameStatusResult<AActor*> AcquireActor(
+    TGameResult<AActor*> AcquireActor(
         TSubclassOf<AActor> ActorClass,
         const FTransform& SpawnTransform,
         FPoolAcquirePayload Payload = FPoolAcquirePayload()
@@ -124,7 +124,7 @@ public:
      * @param Actor 待归还的实例
      * @return 成功归还返回 Success，未借出或已销毁返回 Failure
      */
-    TGameStatusResult<void> ReleaseActor(AActor* Actor);
+    TGameResult<void> ReleaseActor(AActor* Actor);
 
     /**
      * @brief 清空并销毁指定 Actor 类别的所有空闲实例

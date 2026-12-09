@@ -126,7 +126,7 @@ public:
      * @param InSpec Buff 完整描述配置（Duration 须为有限浮点）
      * @return 成功返回实例 ID；参数非法返回 InvalidParameter，非权威返回 NotAuthority，达叠层上限返回 MaxBuffStacksReached
      */
-    TGameStatusResult<int32> ApplyBuff(const FGameBuffSpec& InSpec);
+    TGameResult<int32> ApplyBuff(const FGameBuffSpec& InSpec);
 
     /**
      * @brief 按 Buff 身份标签移除实例（蓝图轻量门面）
@@ -143,7 +143,7 @@ public:
      * @param bRemoveAllInstances 是否移除该标签下的全部实例（若为 false 则仅移除一个实例）
      * @return 成功移除返回 Success；参数非法返回 InvalidParameter，非权威返回 NotAuthority，未找到返回 BuffNotFound
      */
-    TGameStatusResult<void> RemoveBuff(const FGameplayTag& InBuffTag, bool bRemoveAllInstances = true);
+    TGameResult<void> RemoveBuff(const FGameplayTag& InBuffTag, bool bRemoveAllInstances = true);
 
     /**
      * @brief 按 Buff 身份标签扣减指定层数（蓝图轻量门面）
@@ -160,7 +160,7 @@ public:
      * @param StacksToRemove 扣减层数（默认 1 层）
      * @return 成功扣减返回 Success；参数非法返回 InvalidParameter，非权威返回 NotAuthority，未找到返回 BuffNotFound
      */
-    TGameStatusResult<void> RemoveBuffStacks(const FGameplayTag& InBuffTag, int32 StacksToRemove = 1);
+    TGameResult<void> RemoveBuffStacks(const FGameplayTag& InBuffTag, int32 StacksToRemove = 1);
 
     /**
      * @brief 按运行实例 ID 精确移除单个 Buff 实例（蓝图轻量门面）
@@ -175,7 +175,7 @@ public:
      * @param InInstanceId 运行实例唯一 ID
      * @return 成功移除返回 Success；参数非法返回 InvalidParameter，非权威返回 NotAuthority，未找到返回 BuffNotFound
      */
-    TGameStatusResult<void> RemoveBuffInstance(int32 InInstanceId);
+    TGameResult<void> RemoveBuffInstance(int32 InInstanceId);
 
     /**
      * @brief 批量清除当前全部活跃 Buff 并逐标签广播移除事件（蓝图轻量门面）
@@ -188,7 +188,7 @@ public:
      * @brief 批量清除当前全部活跃 Buff 并逐标签广播移除事件（强类型契约）
      * @return 成功返回被清除的 Buff 实例总数；非权威端返回 NotAuthority
      */
-    TGameStatusResult<int32> ClearAllBuffs();
+    TGameResult<int32> ClearAllBuffs();
 
     /**
      * @brief 查询当前是否存在指定标签的 Buff 实例

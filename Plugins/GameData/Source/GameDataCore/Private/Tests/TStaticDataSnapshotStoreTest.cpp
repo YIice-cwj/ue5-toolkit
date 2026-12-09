@@ -49,11 +49,11 @@ bool FTStaticDataSnapshotStoreTest::RunTest([[maybe_unused]] const FString& Para
     TestEqual(TEXT("初始版本号应为 0"), Store.GetVersion(), 0u);
     TestFalse(TEXT("初始重载门闩应处于空闲态"), Store.IsReloadInProgress());
 
-    const TGameStatusResult<void> FirstLatch = Store.TryBeginReload();
+    const TGameResult<void> FirstLatch = Store.TryBeginReload();
     TestTrue(TEXT("首次抢占重载门闩应成功"), FirstLatch.IsSuccess());
     TestTrue(TEXT("抢占后 IsReloadInProgress 应为 true"), Store.IsReloadInProgress());
 
-    const TGameStatusResult<void> SecondLatch = Store.TryBeginReload();
+    const TGameResult<void> SecondLatch = Store.TryBeginReload();
     if (TestTrue(TEXT("重入抢占门闩应失败"), SecondLatch.IsFailure())) {
         TestEqual(TEXT("重入失败模块归属应为 Game::ModuleId::Data"), SecondLatch.GetError().ModuleId, Game::ModuleId::Data);
         TestEqual(TEXT("重入失败错误码应为 ReloadInProgress"), SecondLatch.GetError().ErrorCode, Game::DataErrorCodes::ReloadInProgress);

@@ -23,7 +23,7 @@ public:
      * @param OutBytes 目标写入字节数组（就地清空并复用已有容量；失败时保持清空）
      * @return 写入成功且无归档错误时返回成功态，失败返回对应错误
      */
-    [[nodiscard]] TGameStatusResult<void> SerializeToBuffer(
+    [[nodiscard]] TGameResult<void> SerializeToBuffer(
         const void* StructData,
         const UStruct* StructType,
         TArray<uint8>& OutBytes
@@ -36,7 +36,7 @@ public:
      * @param OutStructData 已初始化的目标结构体内存首地址
      * @return 完整精确消费输入字节且无归档错误时返回成功态，否则返回对应错误
      */
-    [[nodiscard]] TGameStatusResult<void> Deserialize(
+    [[nodiscard]] TGameResult<void> Deserialize(
         TConstArrayView<uint8> InBytes,
         const UStruct* StructType,
         void* OutStructData

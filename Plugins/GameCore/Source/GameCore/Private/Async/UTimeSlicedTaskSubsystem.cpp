@@ -7,11 +7,13 @@
 
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "Logging/GameCoreLog.h"
 
 /**
  * @brief 世界注销生命周期回调：清空并中断全部挂起与执行中的切片任务
  */
 void UTimeSlicedTaskSubsystem::Deinitialize() {
+    GAMECORE_LOG(LogGameCoreAsync, Verbose, TEXT("【Async】UTimeSlicedTaskSubsystem 正在注销并清空 %d 个时间切片任务。"), Scheduler.GetPendingTaskCount());
     ClearAllTasks();
     Super::Deinitialize();
 }
@@ -44,7 +46,7 @@ bool UTimeSlicedTaskSubsystem::IsTickable() const {
  * @brief 动态调整单帧最大切片时间预算（毫秒）
  * @param BudgetMilliseconds 单帧允许消耗的最大毫秒数
  */
-void UTimeSlicedTaskSubsystem::SetFrameBudgetMilliseconds(double BudgetMilliseconds) noexcept {
+void UTimeSlicedTaskSubsystem::SetFrameBudgetMilliseconds(double BudgetMilliseconds) {
     Scheduler.SetFrameBudgetMilliseconds(BudgetMilliseconds);
 }
 
@@ -107,7 +109,7 @@ int32 UTimeSlicedTaskSubsystem::GetPendingTaskCount() const noexcept {
  * @return 子系统实例引用
  */
 UTimeSlicedTaskSubsystem& UTimeSlicedTaskSubsystem::Get(const UObject* WorldContextObject) {
-    checkf(WorldContextObject != nullptr, TEXT("UTimeSlicedTaskSubsystem::Get requires a valid WorldContextObject"));
+    checkf(WorldContextObject != nullptr, TEXT("【Async】UTimeSlicedTaskSubsystem::Get 需要有效的 WorldContextObject。"));
     UTimeSlicedTaskSubsystem* Subsystem = GetPtr(WorldContextObject);
     check(Subsystem != nullptr);
     return *Subsystem;

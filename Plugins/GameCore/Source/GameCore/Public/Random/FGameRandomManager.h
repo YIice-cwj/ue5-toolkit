@@ -13,9 +13,9 @@
  */
 class GAMECORE_API FGameRandomManager {
 public:
-    static constexpr uint32 ARCHIVE_MAGIC = 0x47524E47u;
-    static constexpr uint32 ARCHIVE_VERSION = 1u;
-    static constexpr int32 MAX_IMPORT_STREAMS = 4096;
+    static constexpr uint32 ArchiveMagic = 0x47524E47u;
+    static constexpr uint32 ArchiveVersion = 1u;
+    static constexpr int32 MaxImportStreams = 4096;
 
 public:
     FGameRandomManager() = default;

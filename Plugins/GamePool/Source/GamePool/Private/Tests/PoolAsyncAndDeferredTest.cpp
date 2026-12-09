@@ -160,7 +160,7 @@ bool FGameObjectPoolPrewarmAsyncTest::RunTest([[maybe_unused]] const FString& Pa
     TestTrue(TEXT("中途取消任务终态为 Cancelled"), MidCancelTask.IsCancelled());
     TestEqual(TEXT("中途取消后不再继续生成剩余实例"), Pool->GetPoolStats(ActorClass).IdleCount, 2);
 
-    TaskSubsystem->SetFrameBudgetMilliseconds(FTimeSliceScheduler::DEFAULT_FRAME_BUDGET_MS);
+    TaskSubsystem->SetFrameBudgetMilliseconds(FTimeSliceScheduler::DefaultFrameBudgetMs);
     Pool->ClearPool(ActorClass);
     return true;
 }
@@ -312,7 +312,7 @@ bool FGameObjectPoolDeferredReleaseTest::RunTest([[maybe_unused]] const FString&
         return false;
     }
 
-    const TGameStatusResult<void> RejectActorAsObj = Pool->ReleaseObjectDeferred(Actor);
+    const TGameResult<void> RejectActorAsObj = Pool->ReleaseObjectDeferred(Actor);
     TestTrue(TEXT("ReleaseObjectDeferred 拒绝 AActor 实例"), RejectActorAsObj.IsFailure());
     TestEqual(TEXT("拒绝错误码为 InvalidClass"), RejectActorAsObj.GetError().ErrorCode, Game::PoolErrorCodes::InvalidClass);
 
@@ -368,7 +368,7 @@ bool FGameObjectPoolDeferredReleaseTest::RunTest([[maybe_unused]] const FString&
     UGamePoolableTestObject* OverflowObj = Pool->AcquireObject<UGamePoolableTestObject>(ObjClass).GetValue();
     TestNotNull(TEXT("满队列溢出测试对象有效"), OverflowObj);
     int32 EnqueuedUntilFull = 0;
-    TGameStatusResult<void> OverflowRes = TGameStatusResult<void>::Success();
+    TGameResult<void> OverflowRes = TGameResult<void>::Success();
     for (int32 Index = 0; Index < 1100; ++Index) {
         OverflowRes = Pool->ReleaseObjectDeferred(OverflowObj);
         if (OverflowRes.IsFailure()) {
@@ -386,7 +386,7 @@ bool FGameObjectPoolDeferredReleaseTest::RunTest([[maybe_unused]] const FString&
     AGamePoolableTestActor* OverflowActor = Pool->AcquireActor<AGamePoolableTestActor>(ActorClass).GetValue();
     if (TestNotNull(TEXT("Actor 满队测试借出成功"), OverflowActor)) {
         int32 ActorEnqueuedUntilFull = 0;
-        TGameStatusResult<void> ActorOverflowRes = TGameStatusResult<void>::Success();
+        TGameResult<void> ActorOverflowRes = TGameResult<void>::Success();
         for (int32 Index = 0; Index < 1100; ++Index) {
             ActorOverflowRes = Pool->ReleaseActorDeferred(OverflowActor);
             if (ActorOverflowRes.IsFailure()) {

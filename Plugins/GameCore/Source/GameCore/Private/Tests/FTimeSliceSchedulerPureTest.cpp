@@ -23,15 +23,17 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
  */
 bool FTimeSliceSchedulerPureTest::RunTest([[maybe_unused]] const FString& Parameters) {
     FTimeSliceScheduler Scheduler;
+    double VirtualClock = 0.0;
+    Scheduler.SetClockSource([&VirtualClock]() {
+        return VirtualClock;
+    });
     TestTrue(TEXT("初始状态为空"), Scheduler.IsEmpty());
     TestEqual(TEXT("初始待处理任务数为 0"), Scheduler.GetPendingTaskCount(), 0);
 
     int32 StepCounter = 0;
-    const uint64 TaskId = Scheduler.EnqueueTask([&StepCounter]() -> bool {
+    const uint64 TaskId = Scheduler.EnqueueTask([&StepCounter, &VirtualClock]() -> bool {
         ++StepCounter;
-        const double EndTime = FPlatformTime::Seconds() + 0.0002;
-        while (FPlatformTime::Seconds() < EndTime) {
-        }
+        VirtualClock += 0.0002;
         return StepCounter < 3;
     });
 

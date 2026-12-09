@@ -86,25 +86,25 @@ void FUObjectPoolManager::Prewarm(TSubclassOf<UObject> ObjectClass, const int32 
  * @param ObjectClass 目标类
  * @return 成功生成并入池返回 Success，失败返回带 Game::ModuleId::Pool 的 Failure
  */
-TGameStatusResult<void> FUObjectPoolManager::SpawnIdleObjectToPool(TSubclassOf<UObject> ObjectClass) {
+TGameResult<void> FUObjectPoolManager::SpawnIdleObjectToPool(TSubclassOf<UObject> ObjectClass) {
     UClass* RawClass = ObjectClass.Get();
     TPoolBucket<UObject>& Bucket = FindOrCreateBucket(RawClass);
     if (Bucket.MaxIdleCount > 0 && Bucket.GetIdleCount() >= Bucket.MaxIdleCount) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::CapacityLimitReached, TEXT("UObject pool reached MaxIdleCount limit"))
         );
     }
 
     UObject* NewInstance = NewObject<UObject>(OuterObject.Get(), RawClass);
     if (NewInstance == nullptr) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::SpawnFailed, TEXT("Failed to instantiate idle UObject"))
         );
     }
 
     Bucket.PushIdle(NewInstance, FPlatformTime::Seconds());
     INC_DWORD_STAT(STAT_GamePool_IdleObjects);
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /**
@@ -257,7 +257,7 @@ FPoolStats FUObjectPoolManager::GetPoolStats(TSubclassOf<UObject> ObjectClass) c
  * @param Payload 可选业务载荷视图
  * @return 成功返回 UObject 指针，失败返回带 Game::ModuleId::Pool 的 Failure
  */
-TGameStatusResult<UObject*> FUObjectPoolManager::AcquireObject(
+TGameResult<UObject*> FUObjectPoolManager::AcquireObject(
     TSubclassOf<UObject> ObjectClass,
     const FPoolAcquirePayload Payload
 ) {
@@ -267,12 +267,12 @@ TGameStatusResult<UObject*> FUObjectPoolManager::AcquireObject(
     UClass* RawClass = ObjectClass.Get();
     if (!IsValidPoolableUObjectClass(RawClass)) {
         GAME_LOG(Warning, TEXT("【UObject对象池】借出 UObject 失败：ObjectClass 无效或属于 AActor 派生类。"));
-        return TGameStatusResult<UObject*>::Failure(
+        return TGameResult<UObject*>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::InvalidClass, TEXT("ObjectClass is null, abstract, or derives from AActor"))
         );
     }
     if (OuterObject == nullptr) {
-        return TGameStatusResult<UObject*>::Failure(
+        return TGameResult<UObject*>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::InvalidContext, TEXT("OuterObject context is null"))
         );
     }
@@ -297,7 +297,7 @@ TGameStatusResult<UObject*> FUObjectPoolManager::AcquireObject(
     if (!bReused) {
         ResultObject = NewObject<UObject>(OuterObject.Get(), RawClass);
         if (ResultObject == nullptr) {
-            return TGameStatusResult<UObject*>::Failure(
+            return TGameResult<UObject*>::Failure(
                 FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::SpawnFailed, TEXT("Failed to instantiate UObject"))
             );
         }
@@ -335,7 +335,7 @@ TGameStatusResult<UObject*> FUObjectPoolManager::AcquireObject(
         if (!IsValid(ResultObject) && GenerationTracker != nullptr) {
             GenerationTracker->RemoveGeneration(ResultObject);
         }
-        return TGameStatusResult<UObject*>::Failure(
+        return TGameResult<UObject*>::Failure(
             FGameError::Make(
                 Game::ModuleId::Pool,
                 Game::PoolErrorCodes::InvalidatedDuringAcquire,
@@ -344,7 +344,7 @@ TGameStatusResult<UObject*> FUObjectPoolManager::AcquireObject(
         );
     }
 
-    return TGameStatusResult<UObject*>::Success(ResultObject);
+    return TGameResult<UObject*>::Success(ResultObject);
 }
 
 /**
@@ -352,12 +352,12 @@ TGameStatusResult<UObject*> FUObjectPoolManager::AcquireObject(
  * @param Object 待归还的实例
  * @return 成功归还返回 Success，未借出或已销毁返回 Failure
  */
-TGameStatusResult<void> FUObjectPoolManager::ReleaseObject(UObject* Object) {
+TGameResult<void> FUObjectPoolManager::ReleaseObject(UObject* Object) {
     SCOPE_CYCLE_COUNTER(STAT_GamePool_ReleaseObject);
     TRACE_CPUPROFILER_EVENT_SCOPE(GamePool_ReleaseObject);
 
     if (!IsValid(Object)) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::InvalidInstance, TEXT("UObject is null or marked as garbage"))
         );
     }
@@ -371,7 +371,7 @@ TGameStatusResult<void> FUObjectPoolManager::ReleaseObject(UObject* Object) {
             TEXT("【UObject对象池】归还警告：UObject [%s] 不是当前活跃池属实例，已忽略归还。"),
             *GetNameSafe(Object)
         );
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::NotOwnedActiveInstance, TEXT("UObject is not an active member of this pool"))
         );
     }
@@ -386,7 +386,7 @@ TGameStatusResult<void> FUObjectPoolManager::ReleaseObject(UObject* Object) {
         if (GenerationTracker != nullptr) {
             GenerationTracker->RemoveGeneration(Object);
         }
-        return TGameStatusResult<void>::Success();
+        return TGameResult<void>::Success();
     }
 
     TPoolBucket<UObject>* PostReleaseBucket = FindBucket(RawClass);
@@ -397,7 +397,7 @@ TGameStatusResult<void> FUObjectPoolManager::ReleaseObject(UObject* Object) {
         PostReleaseBucket->PushIdle(Object, FPlatformTime::Seconds());
         INC_DWORD_STAT(STAT_GamePool_IdleObjects);
     }
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /**

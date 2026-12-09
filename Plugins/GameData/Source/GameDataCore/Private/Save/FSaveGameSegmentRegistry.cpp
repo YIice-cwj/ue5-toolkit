@@ -15,17 +15,17 @@
  * @param Segment 待注册的存档段契约
  * @return 注册成功返回 Success，段名/版本/委托非法返回 InvalidSegment 失败
  */
-TGameStatusResult<void> FSaveGameSegmentRegistry::RegisterSegment(const FGameSaveSegment& Segment) {
+TGameResult<void> FSaveGameSegmentRegistry::RegisterSegment(const FGameSaveSegment& Segment) {
     if (Segment.SegmentName.IsNone() || Segment.SegmentVersion <= 0 || !Segment.Save || !Segment.Load) {
         GAME_LOG(Error, TEXT("【存档子系统】存档段注册被拒：段名、正整数版本号、保存委托与加载委托缺一不可。"));
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Data,
             Game::DataErrorCodes::InvalidSegment,
             TEXT("存档段注册参数无效：段名、正整数版本号与读写委托均须有效")
         );
     }
     Segments.Add(Segment.SegmentName, Segment);
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /**
@@ -33,11 +33,11 @@ TGameStatusResult<void> FSaveGameSegmentRegistry::RegisterSegment(const FGameSav
  * @param SegmentName 目标存档段名称
  * @return 成功注销返回 Success，未找到指定段返回 SegmentNotFound 失败
  */
-TGameStatusResult<void> FSaveGameSegmentRegistry::UnregisterSegment(FName SegmentName) {
+TGameResult<void> FSaveGameSegmentRegistry::UnregisterSegment(FName SegmentName) {
     if (Segments.Remove(SegmentName) > 0) {
-        return TGameStatusResult<void>::Success();
+        return TGameResult<void>::Success();
     }
-    return TGameStatusResult<void>::Failure(
+    return TGameResult<void>::Failure(
         Game::ModuleId::Data,
         Game::DataErrorCodes::SegmentNotFound,
         FString::Printf(TEXT("未找到指定的存档段: %s"), *SegmentName.ToString())
@@ -59,7 +59,7 @@ bool FSaveGameSegmentRegistry::HasSegment(FName SegmentName) const {
  * @param OutArchive 输出的归档对象引用
  * @return 组装成功返回 Success，任一段序列化失败返回 SegmentSaveFailed 失败
  */
-TGameStatusResult<void> FSaveGameSegmentRegistry::BuildArchive(const FString& SlotName, UGameSaveArchive& OutArchive) const {
+TGameResult<void> FSaveGameSegmentRegistry::BuildArchive(const FString& SlotName, UGameSaveArchive& OutArchive) const {
     OutArchive.Metadata.SlotName = SlotName;
     OutArchive.Metadata.SaveTimestamp = FDateTime::UtcNow();
     OutArchive.Metadata.ArchiveVersion = UGameSaveArchive::CurrentArchiveVersion;
@@ -85,7 +85,7 @@ TGameStatusResult<void> FSaveGameSegmentRegistry::BuildArchive(const FString& Sl
         Pair.Value.Save(Writer);
         if (Writer.IsError()) {
             GAME_LOG(Error, TEXT("【存档子系统】存档段保存失败: %s"), *Pair.Key.ToString());
-            return TGameStatusResult<void>::Failure(
+            return TGameResult<void>::Failure(
                 Game::ModuleId::Data,
                 Game::DataErrorCodes::SegmentSaveFailed,
                 FString::Printf(TEXT("保存存档段失败: %s"), *Pair.Key.ToString())
@@ -94,7 +94,7 @@ TGameStatusResult<void> FSaveGameSegmentRegistry::BuildArchive(const FString& Sl
 
         OutArchive.Segments.Add(Pair.Key, MoveTemp(Payload));
     }
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /**
@@ -102,7 +102,7 @@ TGameStatusResult<void> FSaveGameSegmentRegistry::BuildArchive(const FString& Sl
  * @param Archive 待校验的归档对象引用
  * @return 全部已注册段版本均不高于当前代码版本返回 Success，否则返回 SegmentVersionMismatch 失败
  */
-TGameStatusResult<void> FSaveGameSegmentRegistry::ValidateArchiveCompatibility(const UGameSaveArchive& Archive) const {
+TGameResult<void> FSaveGameSegmentRegistry::ValidateArchiveCompatibility(const UGameSaveArchive& Archive) const {
     for (const TPair<FName, FGameSaveSegment>& Pair : Segments) {
         const FGameSaveSegmentPayload* Payload = Archive.Segments.Find(Pair.Key);
         if (Payload == nullptr) {
@@ -111,7 +111,7 @@ TGameStatusResult<void> FSaveGameSegmentRegistry::ValidateArchiveCompatibility(c
         if (Payload->SegmentVersion <= 0) {
             GAME_LOG(Error, TEXT("【存档子系统】存档段 %s 版本 %d 非法（须为正整数），拒绝加载。"),
                 *Pair.Key.ToString(), Payload->SegmentVersion);
-            return TGameStatusResult<void>::Failure(
+            return TGameResult<void>::Failure(
                 Game::ModuleId::Data,
                 Game::DataErrorCodes::SegmentVersionMismatch,
                 FString::Printf(
@@ -124,7 +124,7 @@ TGameStatusResult<void> FSaveGameSegmentRegistry::ValidateArchiveCompatibility(c
         if (Payload->SegmentVersion > Pair.Value.SegmentVersion) {
             GAME_LOG(Error, TEXT("【存档子系统】存档段 %s 版本 %d 高于当前段版本 %d，拒绝加载。"),
                 *Pair.Key.ToString(), Payload->SegmentVersion, Pair.Value.SegmentVersion);
-            return TGameStatusResult<void>::Failure(
+            return TGameResult<void>::Failure(
                 Game::ModuleId::Data,
                 Game::DataErrorCodes::SegmentVersionMismatch,
                 FString::Printf(
@@ -136,7 +136,7 @@ TGameStatusResult<void> FSaveGameSegmentRegistry::ValidateArchiveCompatibility(c
             );
         }
     }
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /**
@@ -145,9 +145,9 @@ TGameStatusResult<void> FSaveGameSegmentRegistry::ValidateArchiveCompatibility(c
  * @param Archive 待读取的归档对象引用
  * @return 全部已注册段反序列化成功返回 Success，版本不兼容或损坏返回 Failure 并保持业务内存段一致
  */
-TGameStatusResult<void> FSaveGameSegmentRegistry::ApplyArchive(const FString& SlotName, const UGameSaveArchive& Archive) {
+TGameResult<void> FSaveGameSegmentRegistry::ApplyArchive(const FString& SlotName, const UGameSaveArchive& Archive) {
     return ApplyArchiveWithCommit(SlotName, Archive, []() {
-        return TGameStatusResult<void>::Success();
+        return TGameResult<void>::Success();
     });
 }
 
@@ -158,10 +158,10 @@ TGameStatusResult<void> FSaveGameSegmentRegistry::ApplyArchive(const FString& Sl
  * @param PostApplyCommit 全部段反序列化成功后、更新保留段前执行的提交钩子（返回 Failure 将触发全量内存回滚）
  * @return 段应用与提交均成功返回 Success，否则回滚内存并返回对应 Failure
  */
-TGameStatusResult<void> FSaveGameSegmentRegistry::ApplyArchiveWithCommit(
+TGameResult<void> FSaveGameSegmentRegistry::ApplyArchiveWithCommit(
     const FString& SlotName,
     const UGameSaveArchive& Archive,
-    TFunctionRef<TGameStatusResult<void>()> PostApplyCommit
+    TFunctionRef<TGameResult<void>()> PostApplyCommit
 ) {
     GAME_TRY(ValidateArchiveCompatibility(Archive));
 
@@ -212,7 +212,7 @@ TGameStatusResult<void> FSaveGameSegmentRegistry::ApplyArchiveWithCommit(
             RollbackAppliedSegments();
             GAME_LOG(Error, TEXT("【存档子系统】存档段加载失败: %s（落盘版本 %d），已回滚前序业务段状态"),
                 *Pair.Key.ToString(), Payload->SegmentVersion);
-            return TGameStatusResult<void>::Failure(
+            return TGameResult<void>::Failure(
                 Game::ModuleId::Data,
                 Game::DataErrorCodes::SegmentLoadFailed,
                 FString::Printf(TEXT("加载存档段失败: %s (版本 %d)"), *Pair.Key.ToString(), Payload->SegmentVersion)
@@ -224,7 +224,7 @@ TGameStatusResult<void> FSaveGameSegmentRegistry::ApplyArchiveWithCommit(
         }
     }
 
-    const TGameStatusResult<void> CommitResult = PostApplyCommit();
+    const TGameResult<void> CommitResult = PostApplyCommit();
     if (CommitResult.IsFailure()) {
         RollbackAppliedSegments();
         GAME_LOG(Error, TEXT("【存档子系统】归档应用后提交钩子失败（%s），已完整回滚内存业务段状态"),
@@ -245,7 +245,7 @@ TGameStatusResult<void> FSaveGameSegmentRegistry::ApplyArchiveWithCommit(
             PreservedSegmentsBySlot.Remove(TargetSlotKey);
         }
     }
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /**

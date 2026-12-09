@@ -26,7 +26,7 @@ public:
         , ElementCapacity(FMath::Max(1, InInitialCapacity))
         , ElementCount(0) {
         Elements = static_cast<T*>(Scratchpad.Allocate(sizeof(T) * ElementCapacity, alignof(T)));
-        checkf(Elements != nullptr, TEXT("TScratchArray: Failed to allocate initial scratch memory."));
+        checkf(Elements != nullptr, TEXT("【Containers】TScratchArray 初始分配刮擦内存失败。"));
     }
 
     /**
@@ -59,8 +59,20 @@ public:
      */
     template <typename... ArgsType>
     T& Emplace(ArgsType&&... Args) {
-        EnsureCapacity(ElementCount + 1);
-        T* NewItem = new (&Elements[ElementCount]) T(Forward<ArgsType>(Args)...);
+        if (ElementCount + 1 <= ElementCapacity) {
+            T* NewItem = new (&Elements[ElementCount]) T(Forward<ArgsType>(Args)...);
+            ++ElementCount;
+            return *NewItem;
+        }
+
+        const int32 NewCapacity = ComputeGrowthCapacity(ElementCount + 1);
+        T* NewElements = static_cast<T*>(Scratchpad.Allocate(sizeof(T) * NewCapacity, alignof(T)));
+        checkf(NewElements != nullptr, TEXT("【Containers】TScratchArray 扩容分配刮擦内存失败。"));
+
+        T* NewItem = new (&NewElements[ElementCount]) T(Forward<ArgsType>(Args)...);
+        MoveElementsAndDestroyOld(NewElements);
+        Elements = NewElements;
+        ElementCapacity = NewCapacity;
         ++ElementCount;
         return *NewItem;
     }
@@ -70,21 +82,7 @@ public:
      * @param Item 待追加元素
      */
     void Add(const T& Item) {
-        if (ElementCount + 1 > ElementCapacity) {
-            const uintptr_t ItemAddr = reinterpret_cast<uintptr_t>(&Item);
-            const uintptr_t BeginAddr = reinterpret_cast<uintptr_t>(Elements);
-            const uintptr_t EndAddr = reinterpret_cast<uintptr_t>(Elements + ElementCount);
-            if (ItemAddr >= BeginAddr && ItemAddr < EndAddr) {
-                T Copy(Item);
-                EnsureCapacity(ElementCount + 1);
-                new (&Elements[ElementCount]) T(MoveTemp(Copy));
-                ++ElementCount;
-                return;
-            }
-            EnsureCapacity(ElementCount + 1);
-        }
-        new (&Elements[ElementCount]) T(Item);
-        ++ElementCount;
+        Emplace(Item);
     }
 
     /**
@@ -92,21 +90,7 @@ public:
      * @param Item 待追加右值
      */
     void Add(T&& Item) {
-        if (ElementCount + 1 > ElementCapacity) {
-            const uintptr_t ItemAddr = reinterpret_cast<uintptr_t>(&Item);
-            const uintptr_t BeginAddr = reinterpret_cast<uintptr_t>(Elements);
-            const uintptr_t EndAddr = reinterpret_cast<uintptr_t>(Elements + ElementCount);
-            if (ItemAddr >= BeginAddr && ItemAddr < EndAddr) {
-                T Moved(MoveTemp(Item));
-                EnsureCapacity(ElementCount + 1);
-                new (&Elements[ElementCount]) T(MoveTemp(Moved));
-                ++ElementCount;
-                return;
-            }
-            EnsureCapacity(ElementCount + 1);
-        }
-        new (&Elements[ElementCount]) T(MoveTemp(Item));
-        ++ElementCount;
+        Emplace(MoveTemp(Item));
     }
 
     /**
@@ -241,20 +225,20 @@ public:
 
 private:
     /**
-     * @brief 保证容量满足期望要求
+     * @brief 计算扩容目标容量
      * @param MinDesiredCapacity 期望最小容量
+     * @return 新容量
      */
-    void EnsureCapacity(int32 MinDesiredCapacity) {
-        checkf(MinDesiredCapacity > 0, TEXT("TScratchArray: MinDesiredCapacity must be greater than 0."));
-        if (MinDesiredCapacity <= ElementCapacity) {
-            return;
-        }
-
+    [[nodiscard]] int32 ComputeGrowthCapacity(int32 MinDesiredCapacity) const noexcept {
         const int32 DoubledCapacity = (ElementCapacity <= MAX_int32 / 2) ? (ElementCapacity * 2) : MAX_int32;
-        const int32 NewCapacity = FMath::Max(DoubledCapacity, MinDesiredCapacity);
-        T* NewElements = static_cast<T*>(Scratchpad.Allocate(sizeof(T) * NewCapacity, alignof(T)));
-        checkf(NewElements != nullptr, TEXT("TScratchArray: Failed to allocate scratch memory during capacity expansion."));
+        return FMath::Max(DoubledCapacity, MinDesiredCapacity);
+    }
 
+    /**
+     * @brief 将旧缓冲区中的已有元素迁移至新缓冲区并析构旧元素
+     * @param NewElements 已分配好的目标缓冲区指针
+     */
+    void MoveElementsAndDestroyOld(T* NewElements) {
         if constexpr (std::is_trivially_copyable_v<T>) {
             if (ElementCount > 0) {
                 FMemory::Memcpy(NewElements, Elements, sizeof(T) * ElementCount);
@@ -265,7 +249,23 @@ private:
                 Elements[Index].~T();
             }
         }
+    }
 
+    /**
+     * @brief 保证容量满足期望要求
+     * @param MinDesiredCapacity 期望最小容量
+     */
+    void EnsureCapacity(int32 MinDesiredCapacity) {
+        checkf(MinDesiredCapacity > 0, TEXT("【Containers】TScratchArray MinDesiredCapacity 必须大于 0。"));
+        if (MinDesiredCapacity <= ElementCapacity) {
+            return;
+        }
+
+        const int32 NewCapacity = ComputeGrowthCapacity(MinDesiredCapacity);
+        T* NewElements = static_cast<T*>(Scratchpad.Allocate(sizeof(T) * NewCapacity, alignof(T)));
+        checkf(NewElements != nullptr, TEXT("【Containers】TScratchArray 扩容分配刮擦内存失败。"));
+
+        MoveElementsAndDestroyOld(NewElements);
         Elements = NewElements;
         ElementCapacity = NewCapacity;
     }

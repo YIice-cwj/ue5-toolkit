@@ -33,10 +33,10 @@
 ```cpp
 class GAMECORE_API FLinearArena {
 public:
-    static constexpr size_t DEFAULT_CHUNK_SIZE = 64 * 1024;
-    static constexpr size_t MIN_CHUNK_SIZE = 1024;
+    static constexpr size_t DefaultChunkSizeBytes = 64 * 1024;
+    static constexpr size_t MinChunkSizeBytes = 1024;
 
-    explicit FLinearArena(size_t InDefaultChunkSize = DEFAULT_CHUNK_SIZE);
+    explicit FLinearArena(size_t InDefaultChunkSize = DefaultChunkSizeBytes);
     ~FLinearArena();
 
     [[nodiscard]] void* Allocate(size_t InSize, size_t InAlignment = alignof(std::max_align_t));
@@ -71,7 +71,7 @@ public:
 - **生命周期**：扩容采用分段块链表，已有块不迁移，先前分配的指针与引用保持有效，直到 `Reset()` 或作用域标记回退越过它们。
 - **回退契约**：`FScopeMarker` 必须按 LIFO 顺序析构；父标记或 `Reset` 先行回退后，子标记析构退化为空操作。
 - **失败语义**：分配失败返回 `nullptr`；`Allocate` / `AllocateArray` 不调用构造与析构函数，生命周期由调用方管理。
-- **性能**：典型分配耗时 1~3 ns（历史 Development 构建参考值），块大小下限钳制为 `MIN_CHUNK_SIZE`（1024 字节）。
+- **性能**：典型分配耗时 1~3 ns（历史 Development 构建参考值），块大小下限钳制为 `MinChunkSizeBytes`（1024 字节）。
 
 ```cpp
 FLinearArena Arena(64 * 1024);

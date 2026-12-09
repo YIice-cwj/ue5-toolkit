@@ -6,7 +6,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Types/FGameTypeFingerprint.h"
+#include "Types/GameHashUtils.h"
 
 namespace Game::Debug::Private {
 

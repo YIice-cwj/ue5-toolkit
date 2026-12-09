@@ -1,6 +1,10 @@
-// Copyright Epic Games, Inc. All Rights Reserved.
+/**
+ * @file FDesyncDetector.cpp
+ * @brief FDesyncDetector 双端联机与回放状态分叉探测器实现
+ */
 
 #include "Determinism/FDesyncDetector.h"
+#include "Logging/GameCoreLog.h"
 
 /**
  * @brief 记录本地指定帧计算出的状态校验码
@@ -15,7 +19,7 @@ void FDesyncDetector::RecordLocalChecksum(uint64 Frame, uint64 Checksum) noexcep
 }
 
 /**
- * @brief 校验远端传入的帧校验码
+ * @brief 校验远端传入的帧校验码，发现分叉时记录错误日志并触发委托
  * @param Frame 远端帧序号
  * @param RemoteChecksum 远端校验码
  * @param OutReport 校验报告输出
@@ -39,10 +43,39 @@ bool FDesyncDetector::VerifyRemoteChecksum(uint64 Frame, uint64 RemoteChecksum, 
     }
 
     OutReport.bDiverged = true;
+    GAMECORE_LOG(
+        LogGameCoreDeterminism,
+        Error,
+        TEXT("【Determinism】检测到帧状态校验分叉 Frame=%llu Local=0x%016llX Remote=0x%016llX。"),
+        Frame,
+        OutReport.LocalChecksum,
+        RemoteChecksum
+    );
     if (OnDesyncDetectedDelegate.IsBound()) {
         OnDesyncDetectedDelegate.Execute(OutReport);
     }
     return false;
+}
+
+/**
+ * @brief 使指定帧序号之后的未来预测校验记录失效（配合回滚重算清理陈旧校验码）
+ * @param MaxValidFrame 保留的最大有效帧序号（严格大于此帧号的记录将被置为无效）
+ */
+void FDesyncDetector::InvalidateAfterFrame(uint64 MaxValidFrame) noexcept {
+    for (uint32 Index = 0; Index < HistoryCapacity; ++Index) {
+        if (History[Index].bValid && History[Index].Frame > MaxValidFrame) {
+            History[Index].bValid = false;
+        }
+    }
+}
+
+/**
+ * @brief 清空所有历史快照记录
+ */
+void FDesyncDetector::Reset() noexcept {
+    for (uint32 Index = 0; Index < HistoryCapacity; ++Index) {
+        History[Index].bValid = false;
+    }
 }
 
 /**
@@ -76,13 +109,4 @@ bool FDesyncDetector::GetLocalChecksum(uint64 Frame, uint64& OutChecksum) const 
         return true;
     }
     return false;
-}
-
-/**
- * @brief 清空所有历史快照记录
- */
-void FDesyncDetector::Reset() noexcept {
-    for (uint32 Index = 0; Index < HistoryCapacity; ++Index) {
-        History[Index].bValid = false;
-    }
 }

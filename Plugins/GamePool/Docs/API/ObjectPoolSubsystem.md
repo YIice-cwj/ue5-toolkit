@@ -3,7 +3,7 @@
 > **一句话**：Actor / 纯 UObject 双轨对象池、世代防悬空句柄、RAII 租约、协程预热、TTL 冷淘汰与低内存泄洪的统一门面。
 > **头文件**：`GamePool.h`（聚合入口），或按子域包含 `Subsystem/UObjectPoolSubsystem.h`、`Core/*`、`Handle/*`、`Memory/*`
 > **线程**：借出、归还、预热、淘汰与清空仅限 GameThread；工作线程只能 `ReleaseActorDeferred` / `ReleaseObjectDeferred` 入队，再由 GameThread 执行 `ProcessDeferredReleases`
-> **失败语义**：`TGameStatusResult<T>` + `Game::PoolErrorCodes`（归属 `Game::ModuleId::Pool`）
+> **失败语义**：`TGameResult<T>` + `Game::PoolErrorCodes`（归属 `Game::ModuleId::Pool`）
 
 ```cpp
 #include "GamePool.h"                             // 聚合入口
@@ -24,7 +24,7 @@
 - **防悬空**：`TPooledObjectHandle<T>` 以 `FWeakObjectPtr + uint32 Generation` 校验，拒绝 Use-After-Return 与跨轮次窜号。
 - **自动归还**：`TScopedPoolRental<T>` 离开作用域按类型自动归还；`TStructPool` 为原生 C++ 结构体提供同构的 `TScopedStructRental`。
 - **弹性治理**：协程分帧预热、无锁延迟归还、TTL 冷淘汰与低内存自动泄洪；统计经 `stat GamePool` 与 Unreal Insights 暴露。
-- **契约错误**：类无效、类型不匹配、重复归还、句柄过期、容量超限与队列满均可判定，统一返回 `TGameStatusResult`。
+- **契约错误**：类无效、类型不匹配、重复归还、句柄过期、容量超限与队列满均可判定，统一返回 `TGameResult`。
 
 ## API 速查
 
@@ -123,7 +123,7 @@ public:
 - 句柄只保存弱对象、弱子系统与世代号，不做 `GUObjectArray` 反向索引；`Release` 后立即失效。
 
 ```cpp
-TGameStatusResult<TPooledObjectHandle<AMyProjectile>> HandleRes =
+TGameResult<TPooledObjectHandle<AMyProjectile>> HandleRes =
     Pool.AcquireActorHandle<AMyProjectile>(AMyProjectile::StaticClass(), SpawnTransform);
 if (HandleRes.IsSuccess()) {
     TPooledObjectHandle<AMyProjectile> Handle = HandleRes.GetValue();
@@ -133,7 +133,7 @@ if (HandleRes.IsSuccess()) {
 }
 
 {
-    TGameStatusResult<TScopedPoolRental<AMyProjectile>> RentalRes =
+    TGameResult<TScopedPoolRental<AMyProjectile>> RentalRes =
         Pool.AcquireScopedActor<AMyProjectile>(AMyProjectile::StaticClass(), SpawnTransform);
     if (RentalRes.IsSuccess()) {
         TScopedPoolRental<AMyProjectile> Rental = RentalRes.ExtractValue();
@@ -154,7 +154,7 @@ if (HandleRes.IsSuccess()) {
 | `MaxIdleCount` | 空闲缓存上限，`<= 0` 表示无限制 |
 | `TPooledObjectHandle<T>` | 带世代校验的受管句柄 |
 | `TScopedPoolRental<T>` | 作用域自动归还租约 |
-| `TGameStatusResult<T>` | 失败携带 `Game::ModuleId::Pool` 与 5001-5010 错误码 |
+| `TGameResult<T>` | 失败携带 `Game::ModuleId::Pool` 与 5001-5010 错误码 |
 
 ```cpp
 UCLASS()
@@ -176,16 +176,16 @@ public:
 
     // Actor 池：借出与归还（K2_* 为蓝图外观）
     AActor* K2_AcquireActor(TSubclassOf<AActor> ActorClass, const FTransform& SpawnTransform);
-    template <typename T = AActor> [[nodiscard]] TGameStatusResult<T*> AcquireActor(TSubclassOf<AActor> ActorClass = T::StaticClass(), const FTransform& SpawnTransform = FTransform::Identity);
-    template <typename T = AActor, typename TPayload> [[nodiscard]] TGameStatusResult<T*> AcquireActorWithPayload(TSubclassOf<AActor> ActorClass, const FTransform& SpawnTransform, const TPayload& Payload);
-    template <typename T = AActor> [[nodiscard]] TGameStatusResult<TPooledObjectHandle<T>> AcquireActorHandle(TSubclassOf<AActor> ActorClass = T::StaticClass(), const FTransform& SpawnTransform = FTransform::Identity);
-    template <typename T = AActor, typename TPayload> [[nodiscard]] TGameStatusResult<TPooledObjectHandle<T>> AcquireActorHandleWithPayload(TSubclassOf<AActor> ActorClass, const FTransform& SpawnTransform, const TPayload& Payload);
-    template <typename T = AActor> [[nodiscard]] TGameStatusResult<TScopedPoolRental<T>> AcquireScopedActor(TSubclassOf<AActor> ActorClass = T::StaticClass(), const FTransform& SpawnTransform = FTransform::Identity);
-    template <typename T = AActor, typename TPayload> [[nodiscard]] TGameStatusResult<TScopedPoolRental<T>> AcquireScopedActorWithPayload(TSubclassOf<AActor> ActorClass, const FTransform& SpawnTransform, const TPayload& Payload);
+    template <typename T = AActor> [[nodiscard]] TGameResult<T*> AcquireActor(TSubclassOf<AActor> ActorClass = T::StaticClass(), const FTransform& SpawnTransform = FTransform::Identity);
+    template <typename T = AActor, typename TPayload> [[nodiscard]] TGameResult<T*> AcquireActorWithPayload(TSubclassOf<AActor> ActorClass, const FTransform& SpawnTransform, const TPayload& Payload);
+    template <typename T = AActor> [[nodiscard]] TGameResult<TPooledObjectHandle<T>> AcquireActorHandle(TSubclassOf<AActor> ActorClass = T::StaticClass(), const FTransform& SpawnTransform = FTransform::Identity);
+    template <typename T = AActor, typename TPayload> [[nodiscard]] TGameResult<TPooledObjectHandle<T>> AcquireActorHandleWithPayload(TSubclassOf<AActor> ActorClass, const FTransform& SpawnTransform, const TPayload& Payload);
+    template <typename T = AActor> [[nodiscard]] TGameResult<TScopedPoolRental<T>> AcquireScopedActor(TSubclassOf<AActor> ActorClass = T::StaticClass(), const FTransform& SpawnTransform = FTransform::Identity);
+    template <typename T = AActor, typename TPayload> [[nodiscard]] TGameResult<TScopedPoolRental<T>> AcquireScopedActorWithPayload(TSubclassOf<AActor> ActorClass, const FTransform& SpawnTransform, const TPayload& Payload);
     void K2_ReleaseActor(AActor* Actor);
-    TGameStatusResult<void> ReleaseActor(AActor* Actor);
-    template <typename T> TGameStatusResult<void> ReleaseActor(const TPooledObjectHandle<T>& Handle);
-    TGameStatusResult<void> ReleaseActorDeferred(AActor* Actor);
+    TGameResult<void> ReleaseActor(AActor* Actor);
+    template <typename T> TGameResult<void> ReleaseActor(const TPooledObjectHandle<T>& Handle);
+    TGameResult<void> ReleaseActorDeferred(AActor* Actor);
 
     // 纯 UObject 池：预热、容量、借出与归还
     void PrewarmObjectPool(TSubclassOf<UObject> ObjectClass, int32 PrewarmCount);
@@ -194,16 +194,16 @@ public:
     TGameCoroTask<int32> PrewarmObjectPoolAsync(const TSoftClassPtr<UObject>& ObjectSoftClass, int32 PrewarmCount, int32 MaxSpawnsPerStep = 4, FCancellationToken CancellationToken = FCancellationToken::None());
     void SetMaxObjectPoolCapacity(TSubclassOf<UObject> ObjectClass, int32 InMaxIdleCount);
     UObject* K2_AcquireObject(TSubclassOf<UObject> ObjectClass);
-    template <typename T = UObject> [[nodiscard]] TGameStatusResult<T*> AcquireObject(TSubclassOf<UObject> ObjectClass = T::StaticClass());
-    template <typename T = UObject, typename TPayload> [[nodiscard]] TGameStatusResult<T*> AcquireObjectWithPayload(TSubclassOf<UObject> ObjectClass, const TPayload& Payload);
-    template <typename T = UObject> [[nodiscard]] TGameStatusResult<TPooledObjectHandle<T>> AcquireObjectHandle(TSubclassOf<UObject> ObjectClass = T::StaticClass());
-    template <typename T = UObject, typename TPayload> [[nodiscard]] TGameStatusResult<TPooledObjectHandle<T>> AcquireObjectHandleWithPayload(TSubclassOf<UObject> ObjectClass, const TPayload& Payload);
-    template <typename T = UObject> [[nodiscard]] TGameStatusResult<TScopedPoolRental<T>> AcquireScopedObject(TSubclassOf<UObject> ObjectClass = T::StaticClass());
-    template <typename T = UObject, typename TPayload> [[nodiscard]] TGameStatusResult<TScopedPoolRental<T>> AcquireScopedObjectWithPayload(TSubclassOf<UObject> ObjectClass, const TPayload& Payload);
+    template <typename T = UObject> [[nodiscard]] TGameResult<T*> AcquireObject(TSubclassOf<UObject> ObjectClass = T::StaticClass());
+    template <typename T = UObject, typename TPayload> [[nodiscard]] TGameResult<T*> AcquireObjectWithPayload(TSubclassOf<UObject> ObjectClass, const TPayload& Payload);
+    template <typename T = UObject> [[nodiscard]] TGameResult<TPooledObjectHandle<T>> AcquireObjectHandle(TSubclassOf<UObject> ObjectClass = T::StaticClass());
+    template <typename T = UObject, typename TPayload> [[nodiscard]] TGameResult<TPooledObjectHandle<T>> AcquireObjectHandleWithPayload(TSubclassOf<UObject> ObjectClass, const TPayload& Payload);
+    template <typename T = UObject> [[nodiscard]] TGameResult<TScopedPoolRental<T>> AcquireScopedObject(TSubclassOf<UObject> ObjectClass = T::StaticClass());
+    template <typename T = UObject, typename TPayload> [[nodiscard]] TGameResult<TScopedPoolRental<T>> AcquireScopedObjectWithPayload(TSubclassOf<UObject> ObjectClass, const TPayload& Payload);
     void K2_ReleaseObject(UObject* Object);
-    TGameStatusResult<void> ReleaseObject(UObject* Object);
-    template <typename T> TGameStatusResult<void> ReleaseObject(const TPooledObjectHandle<T>& Handle);
-    TGameStatusResult<void> ReleaseObjectDeferred(UObject* Object);
+    TGameResult<void> ReleaseObject(UObject* Object);
+    template <typename T> TGameResult<void> ReleaseObject(const TPooledObjectHandle<T>& Handle);
+    TGameResult<void> ReleaseObjectDeferred(UObject* Object);
 
     // 无锁延迟归还收割
     int32 ProcessDeferredReleases(int32 MaxProcessCount = 64);
@@ -242,7 +242,7 @@ public:
 UObjectPoolSubsystem& Pool = UObjectPoolSubsystem::Get(this);
 Pool.Prewarm(AMyProjectile::StaticClass(), 32);
 
-TGameStatusResult<AMyProjectile*> Res = Pool.AcquireActor<AMyProjectile>(AMyProjectile::StaticClass(), SpawnTransform);
+TGameResult<AMyProjectile*> Res = Pool.AcquireActor<AMyProjectile>(AMyProjectile::StaticClass(), SpawnTransform);
 if (Res.IsSuccess()) {
     AMyProjectile* Projectile = Res.GetValue();
     // 工作线程可安全改为 Pool.ReleaseActorDeferred(Projectile)

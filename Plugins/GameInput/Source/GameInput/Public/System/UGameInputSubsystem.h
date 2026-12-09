@@ -273,7 +273,7 @@ public:
      * @brief 主动将当前上下文栈与模式状态全量重放到引擎
      * @return 引擎子系统与 PlayerInput 可用并完成重放返回 Success，否则返回 Failure
      */
-    TGameStatusResult<void> ReplayToEngine();
+    TGameResult<void> ReplayToEngine();
 
     /**
      * @brief 紧急清空全部瞬态租约、层屏蔽与模式状态并回落默认态（用于异常锁死兜底）

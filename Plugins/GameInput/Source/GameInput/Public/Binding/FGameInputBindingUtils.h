@@ -34,7 +34,7 @@ public:
      * @return 成功返回 Success；找不到组件或 Tag 返回 Failure
      */
     template <typename UserClass, typename FuncType, typename... VarTypes>
-    static TGameStatusResult<void> BindActionByTag(
+    static TGameResult<void> BindActionByTag(
         UEnhancedInputComponent* InputComponent,
         const UGameInputConfig* Config,
         const FGameplayTag& ActionTag,
@@ -46,7 +46,7 @@ public:
     ) {
         OutHandle = 0u;
         const UInputAction* Action = nullptr;
-        TGameStatusResult<void> LookupResult = ResolveActionForBinding(InputComponent, Config, ActionTag, Action);
+        TGameResult<void> LookupResult = ResolveActionForBinding(InputComponent, Config, ActionTag, Action);
         if (LookupResult.IsFailure()) {
             return LookupResult;
         }
@@ -59,7 +59,7 @@ public:
             Forward<VarTypes>(Vars)...
         );
         OutHandle = Binding.GetHandle();
-        return TGameStatusResult<void>::Success();
+        return TGameResult<void>::Success();
     }
 
     /**
@@ -71,7 +71,7 @@ public:
     static int32 UnbindHandles(UEnhancedInputComponent* InputComponent, TArray<uint32>& BindingHandles);
 
 private:
-    static TGameStatusResult<void> ResolveActionForBinding(
+    static TGameResult<void> ResolveActionForBinding(
         const UEnhancedInputComponent* InputComponent,
         const UGameInputConfig* Config,
         const FGameplayTag& ActionTag,

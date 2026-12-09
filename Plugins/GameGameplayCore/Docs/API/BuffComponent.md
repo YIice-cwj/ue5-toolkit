@@ -2,7 +2,7 @@
 
 > **一句话**：与 GAS 无关的通用 Buff / 状态运行时，提供叠层、持续时长、状态标签聚合与属性修正器挂接。
 > **头文件**：`Buff/UGameBuffComponent.h`、`Buff/FGameBuffInstance.h`、`Core/GameplayCoreErrorCodes.h` · **线程**：写入、查询与委托回调均限 GameThread；客户端仅执行本地倒计时
-> **失败语义**：C++ 接口返回 `TGameStatusResult<T>` + `Game::GameplayCoreErrorCodes`；`K2_*` 门面将失败折叠为 `0` / `false`
+> **失败语义**：C++ 接口返回 `TGameResult<T>` + `Game::GameplayCoreErrorCodes`；`K2_*` 门面将失败折叠为 `0` / `false`
 
 ## 30 秒速览
 
@@ -125,23 +125,23 @@ void BindStatComponent(UGameStatComponent* InStatComponent);
 
 UFUNCTION(BlueprintCallable, Category = "Game|Buff", meta = (DisplayName = "Apply Buff"))
 int32 K2_ApplyBuff(const FGameBuffSpec& InSpec);
-TGameStatusResult<int32> ApplyBuff(const FGameBuffSpec& InSpec);
+TGameResult<int32> ApplyBuff(const FGameBuffSpec& InSpec);
 
 UFUNCTION(BlueprintCallable, Category = "Game|Buff", meta = (DisplayName = "Remove Buff"))
 bool K2_RemoveBuff(const FGameplayTag& InBuffTag, bool bRemoveAllInstances = true);
-TGameStatusResult<void> RemoveBuff(const FGameplayTag& InBuffTag, bool bRemoveAllInstances = true);
+TGameResult<void> RemoveBuff(const FGameplayTag& InBuffTag, bool bRemoveAllInstances = true);
 
 UFUNCTION(BlueprintCallable, Category = "Game|Buff", meta = (DisplayName = "Remove Buff Stacks"))
 bool K2_RemoveBuffStacks(const FGameplayTag& InBuffTag, int32 StacksToRemove = 1);
-TGameStatusResult<void> RemoveBuffStacks(const FGameplayTag& InBuffTag, int32 StacksToRemove = 1);
+TGameResult<void> RemoveBuffStacks(const FGameplayTag& InBuffTag, int32 StacksToRemove = 1);
 
 UFUNCTION(BlueprintCallable, Category = "Game|Buff", meta = (DisplayName = "Remove Buff Instance"))
 bool K2_RemoveBuffInstance(int32 InInstanceId);
-TGameStatusResult<void> RemoveBuffInstance(int32 InInstanceId);
+TGameResult<void> RemoveBuffInstance(int32 InInstanceId);
 
 UFUNCTION(BlueprintCallable, Category = "Game|Buff", meta = (DisplayName = "Clear All Buffs"))
 int32 K2_ClearAllBuffs();
-TGameStatusResult<int32> ClearAllBuffs();
+TGameResult<int32> ClearAllBuffs();
 ```
 
 | 函数 | 参数 | 返回 | 失败 |
@@ -167,7 +167,7 @@ Poison.Duration = 6.0f;
 Poison.MaxStacks = 5;
 Poison.StackPolicy = EGameBuffStackPolicy::AddDuration;
 
-const TGameStatusResult<int32> ApplyResult = BuffComponent->ApplyBuff(Poison);
+const TGameResult<int32> ApplyResult = BuffComponent->ApplyBuff(Poison);
 const int32 InstanceId = ApplyResult.IsSuccess() ? ApplyResult.GetValue() : 0;
 
 BuffComponent->RemoveBuffStacks(Poison.BuffTag, 2);

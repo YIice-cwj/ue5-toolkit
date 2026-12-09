@@ -5,10 +5,58 @@
 
 #include "Async/FGameCoroAwaiters.h"
 
+#include "Async/FThrottledTickScheduler.h"
+#include "Async/FTimeSliceScheduler.h"
 #include "Async/UThrottledTickerSubsystem.h"
 #include "Async/UTimeSlicedTaskSubsystem.h"
+#include "Logging/GameCoreLog.h"
 
 namespace Game::Coro {
+
+namespace Detail {
+
+/**
+ * @brief 统一的后台计算调度与回原线程恢复执行辅助函数
+ * @param InGuard 挂起点协程帧安全守卫
+ * @param bHopBackToGameThread 完成后是否自动切回 GameThread
+ * @param ExecuteWork 后台工作闭包
+ */
+void DispatchBackgroundAwaiterWork(
+    TSharedRef<FGameCoroSuspensionGuard, ESPMode::ThreadSafe> InGuard,
+    bool bHopBackToGameThread,
+    TFunction<void()> ExecuteWork
+) {
+    FGameThreadTaskRunner::Run(
+        FCancellationToken::None(),
+        [InGuard, bHopBackToGameThread, BgWork = MoveTemp(ExecuteWork)]() mutable {
+            if (InGuard->GetState()->ShouldAbort()) {
+                InGuard->AbortAndDestroyFrame();
+                return;
+            }
+            BgWork();
+            if (InGuard->GetState()->ShouldAbort()) {
+                InGuard->AbortAndDestroyFrame();
+                return;
+            }
+            if (bHopBackToGameThread && !IsInGameThread()) {
+                FGameThreadTaskRunner::RunOnGameThread([InGuard]() {
+                    InGuard->ResumeOrAbort();
+                });
+            } else {
+                InGuard->ResumeOrAbort();
+            }
+        }
+    );
+}
+
+/**
+ * @brief 记录后台计算传入空闭包时的中文告警日志
+ */
+void LogEmptyBackgroundWorkWarning() {
+    GAMECORE_LOG(LogGameCoreAsync, Warning, TEXT("【Async】RunOnBackground 挂起失败：传入的后台工作闭包为空。"));
+}
+
+} // namespace Detail
 
 /**
  * @brief 挂起协程并通过 FGameThreadTaskRunner 投递至后台工作线程恢复
@@ -62,6 +110,7 @@ void FWaitSecondsAwaiter::SuspendWithGuard(
     TSharedRef<FGameCoroSuspensionGuard, ESPMode::ThreadSafe> InGuard
 ) {
     if (Scheduler == nullptr) {
+        GAMECORE_LOG(LogGameCoreAsync, Warning, TEXT("【Async】WaitSeconds 挂起失败：节流调度器为空。"));
         InGuard->AbortAndDestroyFrame();
         return;
     }
@@ -70,40 +119,28 @@ void FWaitSecondsAwaiter::SuspendWithGuard(
         return;
     }
 
-    FThrottledTickScheduler* SchedulerPtr = Scheduler;
     const float TargetDuration = DurationSeconds;
-    TSharedRef<uint64, ESPMode::ThreadSafe> HandleSlot = MakeShared<uint64, ESPMode::ThreadSafe>(0ULL);
-
-    const uint64 RegisteredHandle = SchedulerPtr->RegisterIntervalTick(
+    const uint64 RegisteredHandle = Scheduler->RegisterIntervalTick(
         [InGuard]() {
-            return !InGuard->GetState()->ShouldAbort();
+            return !InGuard->IsHandled() && !InGuard->GetState()->ShouldAbort();
         },
         0.0f,
-        [SchedulerPtr, TargetDuration, ElapsedSeconds = 0.0f, HandleSlot, InGuard](float DeltaTime) mutable {
+        [TargetDuration, ElapsedSeconds = 0.0f, InGuard](float DeltaTime) mutable {
             if (InGuard->GetState()->ShouldAbort()) {
-                if (*HandleSlot != 0ULL) {
-                    SchedulerPtr->UnregisterTick(*HandleSlot);
-                    *HandleSlot = 0ULL;
-                }
                 InGuard->AbortAndDestroyFrame();
                 return;
             }
             ElapsedSeconds += FMath::Max(0.0f, DeltaTime);
             if (ElapsedSeconds + 1e-5f >= TargetDuration) {
-                if (*HandleSlot != 0ULL) {
-                    SchedulerPtr->UnregisterTick(*HandleSlot);
-                    *HandleSlot = 0ULL;
-                }
                 InGuard->ResumeOrAbort();
             }
         }
     );
 
     if (RegisteredHandle == 0ULL) {
+        GAMECORE_LOG(LogGameCoreAsync, Warning, TEXT("【Async】WaitSeconds 向节流调度器注册心跳失败。"));
         InGuard->AbortAndDestroyFrame();
-        return;
     }
-    *HandleSlot = RegisteredHandle;
 }
 
 /**
@@ -138,42 +175,31 @@ void FWaitUntilAwaiter::SuspendWithGuard(
     TSharedRef<FGameCoroSuspensionGuard, ESPMode::ThreadSafe> InGuard
 ) {
     if (Scheduler == nullptr || !Predicate) {
+        GAMECORE_LOG(LogGameCoreAsync, Warning, TEXT("【Async】WaitUntil 挂起失败：节流调度器或条件谓词为空。"));
         InGuard->AbortAndDestroyFrame();
         return;
     }
 
-    FThrottledTickScheduler* SchedulerPtr = Scheduler;
-    TSharedRef<uint64, ESPMode::ThreadSafe> HandleSlot = MakeShared<uint64, ESPMode::ThreadSafe>(0ULL);
-
-    const uint64 RegisteredHandle = SchedulerPtr->RegisterIntervalTick(
+    const uint64 RegisteredHandle = Scheduler->RegisterIntervalTick(
         [InGuard]() {
-            return !InGuard->GetState()->ShouldAbort();
+            return !InGuard->IsHandled() && !InGuard->GetState()->ShouldAbort();
         },
         PollIntervalSeconds,
-        [SchedulerPtr, HandleSlot, InGuard, Cond = MoveTemp(Predicate)]([[maybe_unused]] float DeltaTime) {
+        [InGuard, Cond = MoveTemp(Predicate)]([[maybe_unused]] float DeltaTime) {
             if (InGuard->GetState()->ShouldAbort()) {
-                if (*HandleSlot != 0ULL) {
-                    SchedulerPtr->UnregisterTick(*HandleSlot);
-                    *HandleSlot = 0ULL;
-                }
                 InGuard->AbortAndDestroyFrame();
                 return;
             }
             if (Cond()) {
-                if (*HandleSlot != 0ULL) {
-                    SchedulerPtr->UnregisterTick(*HandleSlot);
-                    *HandleSlot = 0ULL;
-                }
                 InGuard->ResumeOrAbort();
             }
         }
     );
 
     if (RegisteredHandle == 0ULL) {
+        GAMECORE_LOG(LogGameCoreAsync, Warning, TEXT("【Async】WaitUntil 向节流调度器注册轮询失败。"));
         InGuard->AbortAndDestroyFrame();
-        return;
     }
-    *HandleSlot = RegisteredHandle;
 }
 
 /**
@@ -192,13 +218,14 @@ void FYieldTimeSliceAwaiter::SuspendWithGuard(
     TSharedRef<FGameCoroSuspensionGuard, ESPMode::ThreadSafe> InGuard
 ) {
     if (Scheduler == nullptr) {
+        GAMECORE_LOG(LogGameCoreAsync, Warning, TEXT("【Async】YieldTimeSlice 挂起失败：时间切片调度器为空。"));
         InGuard->AbortAndDestroyFrame();
         return;
     }
 
     const uint64 TaskId = Scheduler->EnqueueTask(
         [InGuard]() {
-            return !InGuard->GetState()->ShouldAbort();
+            return !InGuard->IsHandled() && !InGuard->GetState()->ShouldAbort();
         },
         [InGuard]() {
             InGuard->ResumeOrAbort();
@@ -207,6 +234,7 @@ void FYieldTimeSliceAwaiter::SuspendWithGuard(
     );
 
     if (TaskId == 0ULL) {
+        GAMECORE_LOG(LogGameCoreAsync, Warning, TEXT("【Async】YieldTimeSlice 向时间切片调度器入队失败。"));
         InGuard->AbortAndDestroyFrame();
     }
 }
@@ -263,23 +291,17 @@ void FNextFrameAwaiter::SuspendWithGuard(
     TSharedRef<FGameCoroSuspensionGuard, ESPMode::ThreadSafe> InGuard
 ) {
     if (Scheduler == nullptr) {
+        GAMECORE_LOG(LogGameCoreAsync, Warning, TEXT("【Async】NextFrame 挂起失败：节流调度器为空。"));
         InGuard->AbortAndDestroyFrame();
         return;
     }
 
-    FThrottledTickScheduler* SchedulerPtr = Scheduler;
-    TSharedRef<uint64, ESPMode::ThreadSafe> HandleSlot = MakeShared<uint64, ESPMode::ThreadSafe>(0ULL);
-
-    const uint64 RegisteredHandle = SchedulerPtr->RegisterIntervalTick(
+    const uint64 RegisteredHandle = Scheduler->RegisterIntervalTick(
         [InGuard]() {
-            return !InGuard->GetState()->ShouldAbort();
+            return !InGuard->IsHandled() && !InGuard->GetState()->ShouldAbort();
         },
         0.0f,
-        [SchedulerPtr, HandleSlot, InGuard](float) {
-            if (*HandleSlot != 0ULL) {
-                SchedulerPtr->UnregisterTick(*HandleSlot);
-                *HandleSlot = 0ULL;
-            }
+        [InGuard](float) {
             if (InGuard->GetState()->ShouldAbort()) {
                 InGuard->AbortAndDestroyFrame();
                 return;
@@ -289,10 +311,9 @@ void FNextFrameAwaiter::SuspendWithGuard(
     );
 
     if (RegisteredHandle == 0ULL) {
+        GAMECORE_LOG(LogGameCoreAsync, Warning, TEXT("【Async】NextFrame 向节流调度器注册心跳失败。"));
         InGuard->AbortAndDestroyFrame();
-        return;
     }
-    *HandleSlot = RegisteredHandle;
 }
 
 /**

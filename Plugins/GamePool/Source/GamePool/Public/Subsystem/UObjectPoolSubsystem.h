@@ -151,7 +151,7 @@ public:
      * @return 包含目标 Actor 指针的强类型状态结果
      */
     template <typename T = AActor>
-    [[nodiscard]] TGameStatusResult<T*> AcquireActor(
+    [[nodiscard]] TGameResult<T*> AcquireActor(
         TSubclassOf<AActor> ActorClass = T::StaticClass(),
         const FTransform& SpawnTransform = FTransform::Identity
     );
@@ -166,7 +166,7 @@ public:
      * @return 包含目标 Actor 指针的强类型状态结果
      */
     template <typename T = AActor, typename TPayload>
-    [[nodiscard]] TGameStatusResult<T*> AcquireActorWithPayload(
+    [[nodiscard]] TGameResult<T*> AcquireActorWithPayload(
         TSubclassOf<AActor> ActorClass,
         const FTransform& SpawnTransform,
         const TPayload& Payload
@@ -180,7 +180,7 @@ public:
      * @return 包含安全句柄的强类型状态结果
      */
     template <typename T = AActor>
-    [[nodiscard]] TGameStatusResult<TPooledObjectHandle<T>> AcquireActorHandle(
+    [[nodiscard]] TGameResult<TPooledObjectHandle<T>> AcquireActorHandle(
         TSubclassOf<AActor> ActorClass = T::StaticClass(),
         const FTransform& SpawnTransform = FTransform::Identity
     );
@@ -195,7 +195,7 @@ public:
      * @return 包含安全句柄的强类型状态结果
      */
     template <typename T = AActor, typename TPayload>
-    [[nodiscard]] TGameStatusResult<TPooledObjectHandle<T>> AcquireActorHandleWithPayload(
+    [[nodiscard]] TGameResult<TPooledObjectHandle<T>> AcquireActorHandleWithPayload(
         TSubclassOf<AActor> ActorClass,
         const FTransform& SpawnTransform,
         const TPayload& Payload
@@ -209,7 +209,7 @@ public:
      * @return 包含作用域租约卫士的强类型状态结果
      */
     template <typename T = AActor>
-    [[nodiscard]] TGameStatusResult<TScopedPoolRental<T>> AcquireScopedActor(
+    [[nodiscard]] TGameResult<TScopedPoolRental<T>> AcquireScopedActor(
         TSubclassOf<AActor> ActorClass = T::StaticClass(),
         const FTransform& SpawnTransform = FTransform::Identity
     );
@@ -224,7 +224,7 @@ public:
      * @return 包含作用域租约卫士的强类型状态结果
      */
     template <typename T = AActor, typename TPayload>
-    [[nodiscard]] TGameStatusResult<TScopedPoolRental<T>> AcquireScopedActorWithPayload(
+    [[nodiscard]] TGameResult<TScopedPoolRental<T>> AcquireScopedActorWithPayload(
         TSubclassOf<AActor> ActorClass,
         const FTransform& SpawnTransform,
         const TPayload& Payload
@@ -242,7 +242,7 @@ public:
      * @param Actor 待归还的 Actor 实例
      * @return 归还状态结果
      */
-    TGameStatusResult<void> ReleaseActor(AActor* Actor);
+    TGameResult<void> ReleaseActor(AActor* Actor);
 
     /**
      * @brief 通过安全句柄归还 Actor 回池（单次校验世代并拒绝跨子系统句柄）
@@ -251,14 +251,14 @@ public:
      * @return 归还状态结果
      */
     template <typename T>
-    TGameStatusResult<void> ReleaseActor(const TPooledObjectHandle<T>& Handle);
+    TGameResult<void> ReleaseActor(const TPooledObjectHandle<T>& Handle);
 
     /**
      * @brief 异步延时将 Actor 加入无锁归还队列（并发/多线程安全）
      * @param Actor 待归还的目标 Actor 实例
      * @return 成功入队返回 Success，队列已满或 Actor 无效返回 Failure
      */
-    TGameStatusResult<void> ReleaseActorDeferred(AActor* Actor);
+    TGameResult<void> ReleaseActorDeferred(AActor* Actor);
 
     /**
      * @brief 查询指定 Actor 类别的池容量与活跃统计快照
@@ -357,7 +357,7 @@ public:
      * @return 包含对象指针的强类型状态结果
      */
     template <typename T = UObject>
-    [[nodiscard]] TGameStatusResult<T*> AcquireObject(TSubclassOf<UObject> ObjectClass = T::StaticClass());
+    [[nodiscard]] TGameResult<T*> AcquireObject(TSubclassOf<UObject> ObjectClass = T::StaticClass());
 
     /**
      * @brief 从池中借出纯 UObject 实例并注入带编译期类型指纹的业务载荷
@@ -368,7 +368,7 @@ public:
      * @return 包含对象指针的强类型状态结果
      */
     template <typename T = UObject, typename TPayload>
-    [[nodiscard]] TGameStatusResult<T*> AcquireObjectWithPayload(
+    [[nodiscard]] TGameResult<T*> AcquireObjectWithPayload(
         TSubclassOf<UObject> ObjectClass,
         const TPayload& Payload
     );
@@ -380,7 +380,7 @@ public:
      * @return 包含安全句柄的强类型状态结果
      */
     template <typename T = UObject>
-    [[nodiscard]] TGameStatusResult<TPooledObjectHandle<T>> AcquireObjectHandle(
+    [[nodiscard]] TGameResult<TPooledObjectHandle<T>> AcquireObjectHandle(
         TSubclassOf<UObject> ObjectClass = T::StaticClass()
     );
 
@@ -393,7 +393,7 @@ public:
      * @return 包含安全句柄的强类型状态结果
      */
     template <typename T = UObject, typename TPayload>
-    [[nodiscard]] TGameStatusResult<TPooledObjectHandle<T>> AcquireObjectHandleWithPayload(
+    [[nodiscard]] TGameResult<TPooledObjectHandle<T>> AcquireObjectHandleWithPayload(
         TSubclassOf<UObject> ObjectClass,
         const TPayload& Payload
     );
@@ -405,7 +405,7 @@ public:
      * @return 包含作用域租约卫士的强类型状态结果
      */
     template <typename T = UObject>
-    [[nodiscard]] TGameStatusResult<TScopedPoolRental<T>> AcquireScopedObject(
+    [[nodiscard]] TGameResult<TScopedPoolRental<T>> AcquireScopedObject(
         TSubclassOf<UObject> ObjectClass = T::StaticClass()
     );
 
@@ -418,7 +418,7 @@ public:
      * @return 包含作用域租约卫士的强类型状态结果
      */
     template <typename T = UObject, typename TPayload>
-    [[nodiscard]] TGameStatusResult<TScopedPoolRental<T>> AcquireScopedObjectWithPayload(
+    [[nodiscard]] TGameResult<TScopedPoolRental<T>> AcquireScopedObjectWithPayload(
         TSubclassOf<UObject> ObjectClass,
         const TPayload& Payload
     );
@@ -435,7 +435,7 @@ public:
      * @param Object 待归还的 UObject 实例
      * @return 归还状态结果
      */
-    TGameStatusResult<void> ReleaseObject(UObject* Object);
+    TGameResult<void> ReleaseObject(UObject* Object);
 
     /**
      * @brief 通过安全句柄归还非 Actor UObject 回池（单次校验世代并拒绝跨子系统句柄）
@@ -444,14 +444,14 @@ public:
      * @return 归还状态结果
      */
     template <typename T>
-    TGameStatusResult<void> ReleaseObject(const TPooledObjectHandle<T>& Handle);
+    TGameResult<void> ReleaseObject(const TPooledObjectHandle<T>& Handle);
 
     /**
      * @brief 异步延时将纯 UObject 加入无锁归还队列（并发/多线程安全，拒绝 AActor 派生实例）
      * @param Object 待归还的目标 UObject 实例
      * @return 成功入队返回 Success，队列已满、对象无效或属于 AActor 返回 Failure
      */
-    TGameStatusResult<void> ReleaseObjectDeferred(UObject* Object);
+    TGameResult<void> ReleaseObjectDeferred(UObject* Object);
 
     /**
      * @brief 查询指定纯 UObject 类的池容量与活跃统计快照
@@ -603,13 +603,13 @@ private:
     UFUNCTION()
     void OnPooledActorDestroyed(AActor* DestroyedActor);
 
-    TGameStatusResult<AActor*> AcquireActorInternal(
+    TGameResult<AActor*> AcquireActorInternal(
         TSubclassOf<AActor> ActorClass,
         const FTransform& SpawnTransform,
         FPoolAcquirePayload Payload
     );
 
-    TGameStatusResult<UObject*> AcquireObjectInternal(
+    TGameResult<UObject*> AcquireObjectInternal(
         TSubclassOf<UObject> ObjectClass,
         FPoolAcquirePayload Payload
     );
@@ -618,14 +618,14 @@ private:
     [[nodiscard]] bool ValidateHandleGeneration(const FWeakObjectPtr& ObjectWeak, uint32 ExpectedGeneration) const;
 
     template <typename T>
-    [[nodiscard]] TGameStatusResult<T*> AcquireActorTyped(
+    [[nodiscard]] TGameResult<T*> AcquireActorTyped(
         TSubclassOf<AActor> ActorClass,
         const FTransform& SpawnTransform,
         FPoolAcquirePayload Payload
     );
 
     template <typename T>
-    [[nodiscard]] TGameStatusResult<T*> AcquireObjectTyped(
+    [[nodiscard]] TGameResult<T*> AcquireObjectTyped(
         TSubclassOf<UObject> ObjectClass,
         FPoolAcquirePayload Payload
     );
@@ -639,33 +639,33 @@ private:
 };
 
 template <typename T>
-TGameStatusResult<T*> UObjectPoolSubsystem::AcquireActorTyped(
+TGameResult<T*> UObjectPoolSubsystem::AcquireActorTyped(
     TSubclassOf<AActor> ActorClass,
     const FTransform& SpawnTransform,
     FPoolAcquirePayload Payload
 ) {
     static_assert(std::is_base_of_v<AActor, T>, "AcquireActor<T> 仅支持 AActor 派生类型");
     if (!ActorClass) {
-        return TGameStatusResult<T*>::Failure(
+        return TGameResult<T*>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::InvalidClass, TEXT("ActorClass is null"))
         );
     }
     if constexpr (!std::is_same_v<T, AActor>) {
         if (!ActorClass->IsChildOf(T::StaticClass())) {
-            return TGameStatusResult<T*>::Failure(
+            return TGameResult<T*>::Failure(
                 FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::TypeMismatch, TEXT("ActorClass is not derived from target type T"))
             );
         }
     }
-    const TGameStatusResult<AActor*> RawResult = AcquireActorInternal(ActorClass, SpawnTransform, Payload);
+    const TGameResult<AActor*> RawResult = AcquireActorInternal(ActorClass, SpawnTransform, Payload);
     if (RawResult.IsFailure()) {
-        return TGameStatusResult<T*>::Failure(RawResult.GetError());
+        return TGameResult<T*>::Failure(RawResult.GetError());
     }
-    return TGameStatusResult<T*>::Success(CastChecked<T>(RawResult.GetValue()));
+    return TGameResult<T*>::Success(CastChecked<T>(RawResult.GetValue()));
 }
 
 template <typename T>
-TGameStatusResult<T*> UObjectPoolSubsystem::AcquireActor(
+TGameResult<T*> UObjectPoolSubsystem::AcquireActor(
     TSubclassOf<AActor> ActorClass,
     const FTransform& SpawnTransform
 ) {
@@ -673,7 +673,7 @@ TGameStatusResult<T*> UObjectPoolSubsystem::AcquireActor(
 }
 
 template <typename T, typename TPayload>
-TGameStatusResult<T*> UObjectPoolSubsystem::AcquireActorWithPayload(
+TGameResult<T*> UObjectPoolSubsystem::AcquireActorWithPayload(
     TSubclassOf<AActor> ActorClass,
     const FTransform& SpawnTransform,
     const TPayload& Payload
@@ -682,73 +682,73 @@ TGameStatusResult<T*> UObjectPoolSubsystem::AcquireActorWithPayload(
 }
 
 template <typename T>
-TGameStatusResult<TPooledObjectHandle<T>> UObjectPoolSubsystem::AcquireActorHandle(
+TGameResult<TPooledObjectHandle<T>> UObjectPoolSubsystem::AcquireActorHandle(
     TSubclassOf<AActor> ActorClass,
     const FTransform& SpawnTransform
 ) {
-    const TGameStatusResult<T*> RawResult = AcquireActorTyped<T>(ActorClass, SpawnTransform, FPoolAcquirePayload());
+    const TGameResult<T*> RawResult = AcquireActorTyped<T>(ActorClass, SpawnTransform, FPoolAcquirePayload());
     if (RawResult.IsFailure()) {
-        return TGameStatusResult<TPooledObjectHandle<T>>::Failure(RawResult.GetError());
+        return TGameResult<TPooledObjectHandle<T>>::Failure(RawResult.GetError());
     }
     T* Actor = RawResult.GetValue();
-    return TGameStatusResult<TPooledObjectHandle<T>>::Success(
+    return TGameResult<TPooledObjectHandle<T>>::Success(
         TPooledObjectHandle<T>(Actor, this, FindObjectGeneration(Actor))
     );
 }
 
 template <typename T, typename TPayload>
-TGameStatusResult<TPooledObjectHandle<T>> UObjectPoolSubsystem::AcquireActorHandleWithPayload(
+TGameResult<TPooledObjectHandle<T>> UObjectPoolSubsystem::AcquireActorHandleWithPayload(
     TSubclassOf<AActor> ActorClass,
     const FTransform& SpawnTransform,
     const TPayload& Payload
 ) {
-    const TGameStatusResult<T*> RawResult = AcquireActorTyped<T>(ActorClass, SpawnTransform, FPoolAcquirePayload::From(Payload));
+    const TGameResult<T*> RawResult = AcquireActorTyped<T>(ActorClass, SpawnTransform, FPoolAcquirePayload::From(Payload));
     if (RawResult.IsFailure()) {
-        return TGameStatusResult<TPooledObjectHandle<T>>::Failure(RawResult.GetError());
+        return TGameResult<TPooledObjectHandle<T>>::Failure(RawResult.GetError());
     }
     T* Actor = RawResult.GetValue();
-    return TGameStatusResult<TPooledObjectHandle<T>>::Success(
+    return TGameResult<TPooledObjectHandle<T>>::Success(
         TPooledObjectHandle<T>(Actor, this, FindObjectGeneration(Actor))
     );
 }
 
 template <typename T>
-TGameStatusResult<TScopedPoolRental<T>> UObjectPoolSubsystem::AcquireScopedActor(
+TGameResult<TScopedPoolRental<T>> UObjectPoolSubsystem::AcquireScopedActor(
     TSubclassOf<AActor> ActorClass,
     const FTransform& SpawnTransform
 ) {
-    const TGameStatusResult<TPooledObjectHandle<T>> HandleResult = AcquireActorHandle<T>(ActorClass, SpawnTransform);
+    const TGameResult<TPooledObjectHandle<T>> HandleResult = AcquireActorHandle<T>(ActorClass, SpawnTransform);
     if (HandleResult.IsFailure()) {
-        return TGameStatusResult<TScopedPoolRental<T>>::Failure(HandleResult.GetError());
+        return TGameResult<TScopedPoolRental<T>>::Failure(HandleResult.GetError());
     }
-    return TGameStatusResult<TScopedPoolRental<T>>::Success(TScopedPoolRental<T>(HandleResult.GetValue()));
+    return TGameResult<TScopedPoolRental<T>>::Success(TScopedPoolRental<T>(HandleResult.GetValue()));
 }
 
 template <typename T, typename TPayload>
-TGameStatusResult<TScopedPoolRental<T>> UObjectPoolSubsystem::AcquireScopedActorWithPayload(
+TGameResult<TScopedPoolRental<T>> UObjectPoolSubsystem::AcquireScopedActorWithPayload(
     TSubclassOf<AActor> ActorClass,
     const FTransform& SpawnTransform,
     const TPayload& Payload
 ) {
-    const TGameStatusResult<TPooledObjectHandle<T>> HandleResult =
+    const TGameResult<TPooledObjectHandle<T>> HandleResult =
         AcquireActorHandleWithPayload<T, TPayload>(ActorClass, SpawnTransform, Payload);
     if (HandleResult.IsFailure()) {
-        return TGameStatusResult<TScopedPoolRental<T>>::Failure(HandleResult.GetError());
+        return TGameResult<TScopedPoolRental<T>>::Failure(HandleResult.GetError());
     }
-    return TGameStatusResult<TScopedPoolRental<T>>::Success(TScopedPoolRental<T>(HandleResult.GetValue()));
+    return TGameResult<TScopedPoolRental<T>>::Success(TScopedPoolRental<T>(HandleResult.GetValue()));
 }
 
 template <typename T>
-TGameStatusResult<void> UObjectPoolSubsystem::ReleaseActor(const TPooledObjectHandle<T>& Handle) {
+TGameResult<void> UObjectPoolSubsystem::ReleaseActor(const TPooledObjectHandle<T>& Handle) {
     static_assert(std::is_base_of_v<AActor, T>, "ReleaseActor(Handle) 仅支持 AActor 派生类型句柄");
     if (Handle.GetSubsystem() != this) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::InvalidHandle, TEXT("Handle does not belong to this UObjectPoolSubsystem"))
         );
     }
     T* RawActor = Handle.Get();
     if (RawActor == nullptr) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::InvalidHandle, TEXT("Handle is invalid or expired"))
         );
     }
@@ -756,38 +756,38 @@ TGameStatusResult<void> UObjectPoolSubsystem::ReleaseActor(const TPooledObjectHa
 }
 
 template <typename T>
-TGameStatusResult<T*> UObjectPoolSubsystem::AcquireObjectTyped(
+TGameResult<T*> UObjectPoolSubsystem::AcquireObjectTyped(
     TSubclassOf<UObject> ObjectClass,
     FPoolAcquirePayload Payload
 ) {
     static_assert(std::is_base_of_v<UObject, T>, "AcquireObject<T> 仅支持 UObject 派生类型");
     static_assert(!std::is_base_of_v<AActor, T>, "AActor 派生类请使用 AcquireActor<T>");
     if (!ObjectClass) {
-        return TGameStatusResult<T*>::Failure(
+        return TGameResult<T*>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::InvalidClass, TEXT("ObjectClass is null"))
         );
     }
     if constexpr (!std::is_same_v<T, UObject>) {
         if (!ObjectClass->IsChildOf(T::StaticClass())) {
-            return TGameStatusResult<T*>::Failure(
+            return TGameResult<T*>::Failure(
                 FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::TypeMismatch, TEXT("ObjectClass is not derived from target type T"))
             );
         }
     }
-    const TGameStatusResult<UObject*> RawResult = AcquireObjectInternal(ObjectClass, Payload);
+    const TGameResult<UObject*> RawResult = AcquireObjectInternal(ObjectClass, Payload);
     if (RawResult.IsFailure()) {
-        return TGameStatusResult<T*>::Failure(RawResult.GetError());
+        return TGameResult<T*>::Failure(RawResult.GetError());
     }
-    return TGameStatusResult<T*>::Success(CastChecked<T>(RawResult.GetValue()));
+    return TGameResult<T*>::Success(CastChecked<T>(RawResult.GetValue()));
 }
 
 template <typename T>
-TGameStatusResult<T*> UObjectPoolSubsystem::AcquireObject(TSubclassOf<UObject> ObjectClass) {
+TGameResult<T*> UObjectPoolSubsystem::AcquireObject(TSubclassOf<UObject> ObjectClass) {
     return AcquireObjectTyped<T>(ObjectClass, FPoolAcquirePayload());
 }
 
 template <typename T, typename TPayload>
-TGameStatusResult<T*> UObjectPoolSubsystem::AcquireObjectWithPayload(
+TGameResult<T*> UObjectPoolSubsystem::AcquireObjectWithPayload(
     TSubclassOf<UObject> ObjectClass,
     const TPayload& Payload
 ) {
@@ -795,70 +795,70 @@ TGameStatusResult<T*> UObjectPoolSubsystem::AcquireObjectWithPayload(
 }
 
 template <typename T>
-TGameStatusResult<TPooledObjectHandle<T>> UObjectPoolSubsystem::AcquireObjectHandle(
+TGameResult<TPooledObjectHandle<T>> UObjectPoolSubsystem::AcquireObjectHandle(
     TSubclassOf<UObject> ObjectClass
 ) {
-    const TGameStatusResult<T*> RawResult = AcquireObjectTyped<T>(ObjectClass, FPoolAcquirePayload());
+    const TGameResult<T*> RawResult = AcquireObjectTyped<T>(ObjectClass, FPoolAcquirePayload());
     if (RawResult.IsFailure()) {
-        return TGameStatusResult<TPooledObjectHandle<T>>::Failure(RawResult.GetError());
+        return TGameResult<TPooledObjectHandle<T>>::Failure(RawResult.GetError());
     }
     T* Object = RawResult.GetValue();
-    return TGameStatusResult<TPooledObjectHandle<T>>::Success(
+    return TGameResult<TPooledObjectHandle<T>>::Success(
         TPooledObjectHandle<T>(Object, this, FindObjectGeneration(Object))
     );
 }
 
 template <typename T, typename TPayload>
-TGameStatusResult<TPooledObjectHandle<T>> UObjectPoolSubsystem::AcquireObjectHandleWithPayload(
+TGameResult<TPooledObjectHandle<T>> UObjectPoolSubsystem::AcquireObjectHandleWithPayload(
     TSubclassOf<UObject> ObjectClass,
     const TPayload& Payload
 ) {
-    const TGameStatusResult<T*> RawResult = AcquireObjectTyped<T>(ObjectClass, FPoolAcquirePayload::From(Payload));
+    const TGameResult<T*> RawResult = AcquireObjectTyped<T>(ObjectClass, FPoolAcquirePayload::From(Payload));
     if (RawResult.IsFailure()) {
-        return TGameStatusResult<TPooledObjectHandle<T>>::Failure(RawResult.GetError());
+        return TGameResult<TPooledObjectHandle<T>>::Failure(RawResult.GetError());
     }
     T* Object = RawResult.GetValue();
-    return TGameStatusResult<TPooledObjectHandle<T>>::Success(
+    return TGameResult<TPooledObjectHandle<T>>::Success(
         TPooledObjectHandle<T>(Object, this, FindObjectGeneration(Object))
     );
 }
 
 template <typename T>
-TGameStatusResult<TScopedPoolRental<T>> UObjectPoolSubsystem::AcquireScopedObject(
+TGameResult<TScopedPoolRental<T>> UObjectPoolSubsystem::AcquireScopedObject(
     TSubclassOf<UObject> ObjectClass
 ) {
-    const TGameStatusResult<TPooledObjectHandle<T>> HandleResult = AcquireObjectHandle<T>(ObjectClass);
+    const TGameResult<TPooledObjectHandle<T>> HandleResult = AcquireObjectHandle<T>(ObjectClass);
     if (HandleResult.IsFailure()) {
-        return TGameStatusResult<TScopedPoolRental<T>>::Failure(HandleResult.GetError());
+        return TGameResult<TScopedPoolRental<T>>::Failure(HandleResult.GetError());
     }
-    return TGameStatusResult<TScopedPoolRental<T>>::Success(TScopedPoolRental<T>(HandleResult.GetValue()));
+    return TGameResult<TScopedPoolRental<T>>::Success(TScopedPoolRental<T>(HandleResult.GetValue()));
 }
 
 template <typename T, typename TPayload>
-TGameStatusResult<TScopedPoolRental<T>> UObjectPoolSubsystem::AcquireScopedObjectWithPayload(
+TGameResult<TScopedPoolRental<T>> UObjectPoolSubsystem::AcquireScopedObjectWithPayload(
     TSubclassOf<UObject> ObjectClass,
     const TPayload& Payload
 ) {
-    const TGameStatusResult<TPooledObjectHandle<T>> HandleResult =
+    const TGameResult<TPooledObjectHandle<T>> HandleResult =
         AcquireObjectHandleWithPayload<T, TPayload>(ObjectClass, Payload);
     if (HandleResult.IsFailure()) {
-        return TGameStatusResult<TScopedPoolRental<T>>::Failure(HandleResult.GetError());
+        return TGameResult<TScopedPoolRental<T>>::Failure(HandleResult.GetError());
     }
-    return TGameStatusResult<TScopedPoolRental<T>>::Success(TScopedPoolRental<T>(HandleResult.GetValue()));
+    return TGameResult<TScopedPoolRental<T>>::Success(TScopedPoolRental<T>(HandleResult.GetValue()));
 }
 
 template <typename T>
-TGameStatusResult<void> UObjectPoolSubsystem::ReleaseObject(const TPooledObjectHandle<T>& Handle) {
+TGameResult<void> UObjectPoolSubsystem::ReleaseObject(const TPooledObjectHandle<T>& Handle) {
     static_assert(std::is_base_of_v<UObject, T>, "ReleaseObject(Handle) 仅支持 UObject 派生类型句柄");
     static_assert(!std::is_base_of_v<AActor, T>, "AActor 句柄请使用 ReleaseActor(Handle)");
     if (Handle.GetSubsystem() != this) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::InvalidHandle, TEXT("Handle does not belong to this UObjectPoolSubsystem"))
         );
     }
     T* RawObject = Handle.Get();
     if (RawObject == nullptr) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::InvalidHandle, TEXT("Handle is invalid or expired"))
         );
     }

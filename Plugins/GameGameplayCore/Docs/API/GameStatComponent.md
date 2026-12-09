@@ -2,7 +2,7 @@
 
 > **一句话**：Tag 驱动注册、修正器派生、按标签订阅与网络复制的通用数值管理组件。
 > **头文件**：`Stat/UGameStatComponent.h`、`Core/GameplayCoreErrorCodes.h` · **线程**：写入、查询与订阅回调均限 GameThread
-> **失败语义**：C++ 接口返回 `TGameStatusResult<T>` + `Game::GameplayCoreErrorCodes`（`11001~11006`）；查询接口未注册时返回 `0.0f` / `false`
+> **失败语义**：C++ 接口返回 `TGameResult<T>` + `Game::GameplayCoreErrorCodes`（`11001~11006`）；查询接口未注册时返回 `0.0f` / `false`
 
 ## 30 秒速览
 
@@ -152,7 +152,7 @@ void RegisterStat(const FGameplayTag& InStatTag, float InInitialCurrent, float I
 
 UFUNCTION(BlueprintCallable, Category = "Game|Stat", meta = (DisplayName = "Unregister Stat"))
 bool K2_UnregisterStat(const FGameplayTag& InStatTag);
-TGameStatusResult<void> UnregisterStat(const FGameplayTag& InStatTag);
+TGameResult<void> UnregisterStat(const FGameplayTag& InStatTag);
 
 UFUNCTION(BlueprintPure, Category = "Game|Stat")
 [[nodiscard]] bool HasStat(const FGameplayTag& InStatTag) const;
@@ -174,7 +174,7 @@ UFUNCTION(BlueprintPure, Category = "Game|Stat")
 
 UFUNCTION(BlueprintCallable, Category = "Game|Stat", meta = (DisplayName = "Get Stat Value"))
 bool K2_GetStatValue(const FGameplayTag& InStatTag, FGameStatValue& OutValue) const;
-[[nodiscard]] TGameStatusResult<FGameStatValue> GetStatValue(const FGameplayTag& InStatTag) const;
+[[nodiscard]] TGameResult<FGameStatValue> GetStatValue(const FGameplayTag& InStatTag) const;
 
 UFUNCTION(BlueprintPure, Category = "Game|Stat")
 [[nodiscard]] bool IsAuthoritativeWriteAllowed() const;
@@ -211,15 +211,15 @@ class GAMEGAMEPLAYCORE_API FScopedModifierBatch;
 
 UFUNCTION(BlueprintCallable, Category = "Game|Stat", meta = (DisplayName = "Add Stat Modifier"))
 int64 K2_AddStatModifier(const FGameplayTag& InStatTag, const FGameStatModifier& InModifier);
-TGameStatusResult<FGameStatModifierHandle> AddStatModifier(const FGameplayTag& InStatTag, const FGameStatModifier& InModifier);
+TGameResult<FGameStatModifierHandle> AddStatModifier(const FGameplayTag& InStatTag, const FGameStatModifier& InModifier);
 
 UFUNCTION(BlueprintCallable, Category = "Game|Stat", meta = (DisplayName = "Update Stat Modifier"))
 bool K2_UpdateStatModifier(const FGameplayTag& InStatTag, int64 InPackedHandle, const FGameStatModifier& InNewModifier);
-TGameStatusResult<void> UpdateStatModifier(const FGameplayTag& InStatTag, FGameStatModifierHandle InHandle, const FGameStatModifier& InNewModifier);
+TGameResult<void> UpdateStatModifier(const FGameplayTag& InStatTag, FGameStatModifierHandle InHandle, const FGameStatModifier& InNewModifier);
 
 UFUNCTION(BlueprintCallable, Category = "Game|Stat", meta = (DisplayName = "Remove Stat Modifier"))
 bool K2_RemoveStatModifier(const FGameplayTag& InStatTag, int64 InPackedHandle);
-TGameStatusResult<void> RemoveStatModifier(const FGameplayTag& InStatTag, FGameStatModifierHandle InHandle);
+TGameResult<void> RemoveStatModifier(const FGameplayTag& InStatTag, FGameStatModifierHandle InHandle);
 
 UFUNCTION(BlueprintCallable, Category = "Game|Stat")
 int32 ClearStatModifiers(const FGameplayTag& InStatTag);
@@ -252,7 +252,7 @@ UFUNCTION(BlueprintPure, Category = "Game|Stat")
 {
     UGameStatComponent::FScopedModifierBatch Batch(*StatComponent);
 
-    const TGameStatusResult<FGameStatModifierHandle> AddResult =
+    const TGameResult<FGameStatModifierHandle> AddResult =
         StatComponent->AddStatModifier(HealthTag, FGameStatModifier(50.0f, EGameStatModifierOp::Add));
     if (AddResult.IsSuccess()) {
         StatComponent->UpdateStatModifier(

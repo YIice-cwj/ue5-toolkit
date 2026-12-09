@@ -65,7 +65,7 @@ if (const TSharedPtr<const FItemRow> Item = FItemQuery::FindByKey(Snapshot, FNam
 
 - 所有写入走 `.sav.tmp` 原子替换，避免断电留下半截 `.sav`。
 - 槽位级 I/O 锁与内存元数据锁分离；高水位单调代次防止旧写穿透与删除后复活。
-- 同步接口返回 `TGameStatusResult<void>`；异步版 `SaveGameToSlotAsync` / `LoadGameFromSlotAsync` 在主线程序列化、后台写文件，完成后广播。
+- 同步接口返回 `TGameResult<void>`；异步版 `SaveGameToSlotAsync` / `LoadGameFromSlotAsync` 在主线程序列化、后台写文件，完成后广播。
 - 异步加载按槽位代次只应用最新请求，过期结果自动丢弃。
 
 ### 云存档同步
@@ -84,7 +84,7 @@ if (const TSharedPtr<const FItemRow> Item = FItemQuery::FindByKey(Snapshot, FNam
 ### 错误码与状态契约
 
 - 静态数据与持久化错误集中定义在 `Game::DataErrorCodes`，状态携带 `Game::ModuleId::Data`。
-- 核心接口统一返回 `TGameStatusResult`，失败时可直接读取 `GetError().Message`。
+- 核心接口统一返回 `TGameResult`，失败时可直接读取 `GetError().Message`。
 
 ## 架构与依赖
 

@@ -53,7 +53,7 @@ bool FWaitForCoroDiskSingleCommand::Update() {
     const bool bMissingKeepAliveDone = SharedState->MissingKeepAliveTask.IsSet() && SharedState->MissingKeepAliveTask->IsDone();
     if (bSingleDone && bMissingSingleDone && bMissingClassDone && bColdKeepAliveDone && bMissingKeepAliveDone) {
         TestRunner.TestTrue(TEXT("真实磁盘单资产协程进入 Completed 终态"), SharedState->SingleTask->IsCompleted());
-        const TGameStatusResult<UStaticMesh*> Result = SharedState->SingleTask->GetResult();
+        const TGameResult<UStaticMesh*> Result = SharedState->SingleTask->GetResult();
         TestRunner.TestTrue(TEXT("真实磁盘单资产协程结果成功"), Result.IsSuccess());
         if (Result.IsSuccess()) {
             UStaticMesh* LoadedMesh = Result.GetValue();
@@ -70,7 +70,7 @@ bool FWaitForCoroDiskSingleCommand::Update() {
         TestRunner.TestNull(TEXT("缺失软类协程返回 nullptr"), SharedState->MissingClassTask->GetResult().GetValue().Get());
 
         TestRunner.TestTrue(TEXT("冷资产保活协程进入 Completed 终态"), SharedState->ColdKeepAliveTask->IsCompleted());
-        const TGameStatusResult<TGameCoroLoadedAsset<UStaticMesh>> ColdKeepAliveRes = SharedState->ColdKeepAliveTask->GetResult();
+        const TGameResult<TGameCoroLoadedAsset<UStaticMesh>> ColdKeepAliveRes = SharedState->ColdKeepAliveTask->GetResult();
         TestRunner.TestTrue(TEXT("冷资产保活协程结果成功"), ColdKeepAliveRes.IsSuccess());
         if (ColdKeepAliveRes.IsSuccess()) {
             const TGameCoroLoadedAsset<UStaticMesh>& LoadedMesh = ColdKeepAliveRes.GetValue();
@@ -119,7 +119,7 @@ bool FWaitForCoroKeepAliveGcCommand::Update() {
         {
             TGameCoroLoadedAsset<UStaticMesh> Loaded;
             {
-                const TGameStatusResult<TGameCoroLoadedAsset<UStaticMesh>> Result = SharedState->KeepAliveSingleTask->GetResult();
+                const TGameResult<TGameCoroLoadedAsset<UStaticMesh>> Result = SharedState->KeepAliveSingleTask->GetResult();
                 TestRunner.TestTrue(TEXT("单资产保活协程返回成功"), Result.IsSuccess());
                 if (Result.IsSuccess()) {
                     Loaded = Result.GetValue();
@@ -142,7 +142,7 @@ bool FWaitForCoroKeepAliveGcCommand::Update() {
         {
             TGameCoroLoadedBatch<UStaticMesh> LoadedBatch;
             {
-                const TGameStatusResult<TGameCoroLoadedBatch<UStaticMesh>> BatchRes = SharedState->KeepAliveBatchTask->GetResult();
+                const TGameResult<TGameCoroLoadedBatch<UStaticMesh>> BatchRes = SharedState->KeepAliveBatchTask->GetResult();
                 TestRunner.TestTrue(TEXT("批量保活协程返回成功"), BatchRes.IsSuccess());
                 if (BatchRes.IsSuccess()) {
                     LoadedBatch = BatchRes.GetValue();
@@ -169,7 +169,7 @@ bool FWaitForCoroKeepAliveGcCommand::Update() {
 
         TestRunner.TestTrue(TEXT("全失败批量保活协程进入 Completed 终态"), SharedState->EmptyKeepAliveBatchTask->IsCompleted());
         {
-            const TGameStatusResult<TGameCoroLoadedBatch<UStaticMesh>> EmptyRes = SharedState->EmptyKeepAliveBatchTask->GetResult();
+            const TGameResult<TGameCoroLoadedBatch<UStaticMesh>> EmptyRes = SharedState->EmptyKeepAliveBatchTask->GetResult();
             TestRunner.TestTrue(TEXT("全失败批量保活协程返回成功结构体"), EmptyRes.IsSuccess());
             if (EmptyRes.IsSuccess()) {
                 const TGameCoroLoadedBatch<UStaticMesh>& EmptyBatch = EmptyRes.GetValue();
@@ -206,7 +206,7 @@ DEFINE_LATENT_AUTOMATION_COMMAND_TWO_PARAMETER(
 bool FWaitForCoroDiskBatchCommand::Update() {
     if (SharedState->BatchTask.IsSet() && SharedState->BatchTask->IsDone()) {
         TestRunner.TestTrue(TEXT("临时列表入参的真实磁盘批量协程进入 Completed 终态"), SharedState->BatchTask->IsCompleted());
-        const TGameStatusResult<TArray<UStaticMesh*>> Result = SharedState->BatchTask->GetResult();
+        const TGameResult<TArray<UStaticMesh*>> Result = SharedState->BatchTask->GetResult();
         TestRunner.TestTrue(TEXT("真实磁盘批量协程结果成功"), Result.IsSuccess());
         if (Result.IsSuccess()) {
             const TArray<UStaticMesh*>& LoadedMeshes = Result.GetValue();
@@ -261,7 +261,7 @@ TGameCoroTask<bool> RunNestedChildCancelCoro(
     TSharedRef<bool> OutResumedOnGameThread
 ) {
     co_await Game::Coro::BindContext(InOwner);
-    const TGameStatusResult<UStaticMesh*> ChildResult = co_await FGameAssetLoader::LoadAsyncCoro<UStaticMesh>(
+    const TGameResult<UStaticMesh*> ChildResult = co_await FGameAssetLoader::LoadAsyncCoro<UStaticMesh>(
         TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Game/__UnitTest_CoroNestedWorkerCancel.__UnitTest_CoroNestedWorkerCancel"))),
         InOwner,
         InChildToken
@@ -491,8 +491,8 @@ bool FGameAssetCoroBatchAndCancellationTest::RunTest([[maybe_unused]] const FStr
         return WorkerDirectCancelTask.Cancel();
     });
     TestTrue(TEXT("工作线程调用 Task.Cancel() 返回成功"), WorkerDirectFuture.Get());
-    TestTrue(TEXT("工作线程调用 Task.Cancel() 后协程状态为 Cancelled"), WorkerDirectCancelTask.IsCancelled());
     FGameThreadTaskRunner::FlushInFlightTasks();
+    TestTrue(TEXT("工作线程调用 Task.Cancel() 后协程状态为 Cancelled"), WorkerDirectCancelTask.IsCancelled());
 
     TSharedRef<FCoroLatentTestState> DiskBatchState = MakeShared<FCoroLatentTestState>();
     DiskBatchState->AliveOwner = TStrongObjectPtr<UGameInstance>(NewObject<UGameInstance>());

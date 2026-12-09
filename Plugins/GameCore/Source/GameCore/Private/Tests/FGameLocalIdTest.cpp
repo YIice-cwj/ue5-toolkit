@@ -9,7 +9,6 @@
 #if WITH_AUTOMATION_TESTS
 
 #include "Async/ParallelFor.h"
-#include "HAL/CriticalSection.h"
 #include "Misc/AutomationTest.h"
 #include "Serialization/BufferArchive.h"
 #include "Serialization/MemoryReader.h"
@@ -63,11 +62,6 @@ bool FGameLocalIdBasicOpsTest::RunTest([[maybe_unused]] const FString& Parameter
 
     FGameLocalId InvalidId;
     TestFalse(TEXT("非法字符解析失败"), FGameLocalId::FromString(TEXT("123abcXYZ"), InvalidId));
-
-    const FGameDistId DistId = IdA.ToDistId();
-    TestEqual(TEXT("ToDistId 裸值匹配"), DistId.GetValue(), IdA.GetValue());
-    const FGameLocalId ConvertedLocal = FGameLocalId::FromDistId(DistId);
-    TestEqual(TEXT("FromDistId 还原一致"), ConvertedLocal, IdA);
 
     FBufferArchive Ar;
     FGameLocalId SerializedId = IdB;

@@ -237,7 +237,7 @@ bool FGameAssetPinChurnAndLookupPerfTest::RunTest([[maybe_unused]] const FString
         PinChurnIterations,
         [&ResidentPath, &Sink](const int32 Iterations) {
             for (int32 Index = 0; Index < Iterations; ++Index) {
-                const TGameStatusResult<UObject*> PinRes = FGameAssetPinner::PinAsset(ResidentPath);
+                const TGameResult<UObject*> PinRes = FGameAssetPinner::PinAsset(ResidentPath);
                 Sink = Sink + reinterpret_cast<uintptr_t>(PinRes.GetValue());
                 (void)FGameAssetPinner::UnpinAsset(ResidentPath);
             }

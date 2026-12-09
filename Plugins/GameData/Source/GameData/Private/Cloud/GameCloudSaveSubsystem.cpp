@@ -180,8 +180,8 @@ void UGameCloudSaveSubsystem::UploadSlotAsync(
     FGameThreadTaskRunner::Run(
         FCancellationToken::None(),
         [WeakThis, SlotName, TimeoutSeconds, EffectiveToken, LinkedSource = MoveTemp(LinkedSource), Callback = MoveTemp(Callback)]() mutable {
-            TGameStatusResult<TArray<uint8>> ReadResult = EffectiveToken.IsCancellationRequested()
-                ? TGameStatusResult<TArray<uint8>>::Failure(
+            TGameResult<TArray<uint8>> ReadResult = EffectiveToken.IsCancellationRequested()
+                ? TGameResult<TArray<uint8>>::Failure(
                     Game::ModuleId::Data,
                     Game::DataErrorCodes::SaveSlotNotFound,
                     TEXT("UploadCancelledBeforeRead")
@@ -520,7 +520,7 @@ void UGameCloudSaveSubsystem::NotifyDownloadComplete(
 void UGameCloudSaveSubsystem::DispatchUploadRequest(
     const FString& SlotName,
     float TimeoutSeconds,
-    TGameStatusResult<TArray<uint8>> ReadResult,
+    TGameResult<TArray<uint8>> ReadResult,
     FOnCloudUploadCompleted Callback,
     FCancellationToken EffectiveToken,
     TSharedPtr<FCancellationTokenSource> LinkedSource
@@ -704,16 +704,16 @@ void UGameCloudSaveSubsystem::HandleDownloadResponse(
         [WeakThis, SlotName, DownloadSequence, ObservedSlotWatermark, bAutoApplyToSubsystem, EffectiveToken, LinkedSource = MoveTemp(LinkedSource), FinalRsp = MoveTemp(FinalRsp), Callback = MoveTemp(Callback)]() mutable {
             bool bSkippedStale = false;
             FString StagedFilePath;
-            TGameStatusResult<void> WriteResult = TGameStatusResult<void>::Success();
+            TGameResult<void> WriteResult = TGameResult<void>::Success();
             if (!EffectiveToken.IsCancellationRequested()) {
-                TGameStatusResult<FString> StagedResult = FSaveGameFileIO::WriteStagedSlotBytes(
+                TGameResult<FString> StagedResult = FSaveGameFileIO::WriteStagedSlotBytes(
                     SlotName,
                     FinalRsp.SaveBytes,
                     ObservedSlotWatermark,
                     &bSkippedStale
                 );
                 if (StagedResult.IsFailure()) {
-                    WriteResult = TGameStatusResult<void>::Failure(StagedResult.GetError());
+                    WriteResult = TGameResult<void>::Failure(StagedResult.GetError());
                 } else {
                     StagedFilePath = StagedResult.ExtractValue();
                     if (!bAutoApplyToSubsystem && !bSkippedStale) {
@@ -778,7 +778,7 @@ void UGameCloudSaveSubsystem::CompleteDownloadAfterDiskWrite(
     uint64 DownloadSequence,
     uint64 ObservedSlotWatermark,
     bool bAutoApplyToSubsystem,
-    const TGameStatusResult<void>& WriteResult,
+    const TGameResult<void>& WriteResult,
     FString StagedFilePath,
     bool bSkippedStale,
     FGameCloudSaveDownloadRsp FinalRsp,
@@ -835,11 +835,11 @@ void UGameCloudSaveSubsystem::CompleteDownloadAfterDiskWrite(
 
         bool bCommitSkippedStale = false;
         bool bCommitIoFailed = false;
-        const TGameStatusResult<void> ApplyAndCommitResult = SaveSubsystem->ApplyArchiveToSegmentsWithCommit(
+        const TGameResult<void> ApplyAndCommitResult = SaveSubsystem->ApplyArchiveToSegmentsWithCommit(
             SlotName,
             *ValidatedArchive,
             [&SlotName, &StagedFilePath, ObservedSlotWatermark, &bCommitSkippedStale, &bCommitIoFailed]() {
-                const TGameStatusResult<void> CommitResult = FSaveGameFileIO::CommitStagedSlotFile(
+                const TGameResult<void> CommitResult = FSaveGameFileIO::CommitStagedSlotFile(
                     SlotName,
                     StagedFilePath,
                     ObservedSlotWatermark,
@@ -847,7 +847,7 @@ void UGameCloudSaveSubsystem::CompleteDownloadAfterDiskWrite(
                 );
                 StagedFilePath.Reset();
                 if (bCommitSkippedStale) {
-                    return TGameStatusResult<void>::Failure(
+                    return TGameResult<void>::Failure(
                         Game::ModuleId::Data,
                         Game::DataErrorCodes::CommitTempFileFailed,
                         TEXT("DownloadSupersededByNewerLocalSave")
@@ -857,7 +857,7 @@ void UGameCloudSaveSubsystem::CompleteDownloadAfterDiskWrite(
                     bCommitIoFailed = true;
                     return CommitResult;
                 }
-                return TGameStatusResult<void>::Success();
+                return TGameResult<void>::Success();
             }
         );
 
@@ -939,7 +939,7 @@ EGameCloudSaveResult UGameCloudSaveSubsystem::ValidateDownloadedBytes(
 
     const USaveGameSubsystem* SaveSubsystem = USaveGameSubsystem::GetPtr(this);
     if (SaveSubsystem != nullptr) {
-        const TGameStatusResult<UGameSaveArchive*> ValidateResult = SaveSubsystem->DeserializeAndValidateArchive(SlotName, SaveBytes);
+        const TGameResult<UGameSaveArchive*> ValidateResult = SaveSubsystem->DeserializeAndValidateArchive(SlotName, SaveBytes);
         if (ValidateResult.IsFailure()) {
             OutErrorMessage = ValidateResult.GetError().Message;
             return MapArchiveValidationError(ValidateResult.GetError().ErrorCode);

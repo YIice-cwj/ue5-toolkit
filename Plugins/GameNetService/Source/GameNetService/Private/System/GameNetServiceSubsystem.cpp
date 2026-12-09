@@ -198,7 +198,7 @@ bool UGameNetServiceSubsystem::Connect(const FString& Endpoint) {
     ReconnectPolicy.Reset();
     HeartbeatKeeper.Reset();
 
-    const TGameStatusResult<void> ConnectResult = Transport->Connect(Endpoint);
+    const TGameResult<void> ConnectResult = Transport->Connect(Endpoint);
     if (ConnectResult.IsFailure()) {
         bTrackingConnectTimeout = false;
         if (!bInReconnectCycle) {
@@ -292,13 +292,13 @@ bool UGameNetServiceSubsystem::IsRemoteLogForwardingEnabled() const noexcept {
  * @param SequenceId 序列号
  * @return 写入发送通道成功返回 Success，失败返回带 Game::ModuleId::Net 的 Failure
  */
-TGameStatusResult<void> UGameNetServiceSubsystem::SendRaw(
+TGameResult<void> UGameNetServiceSubsystem::SendRaw(
     uint32 MessageId,
     TConstArrayView<uint8> Payload,
     uint32 SequenceId
 ) {
     if (!IsConnected()) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::NotConnected,
             TEXT("Not connected")
@@ -307,7 +307,7 @@ TGameStatusResult<void> UGameNetServiceSubsystem::SendRaw(
 
     const TSharedPtr<INetTransport> Transport = ActiveTransport;
     if (!Transport.IsValid()) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::NotConnected,
             TEXT("Transport unavailable")
@@ -331,7 +331,7 @@ TGameStatusResult<void> UGameNetServiceSubsystem::SendRaw(
  * @param CancellationToken 可选协同取消令牌
  * @return 成功返回分配的 SequenceId，失败返回带 Game::ModuleId::Net 的 Failure
  */
-TGameStatusResult<uint32> UGameNetServiceSubsystem::SendRawRequest(
+TGameResult<uint32> UGameNetServiceSubsystem::SendRawRequest(
     uint32 RequestMessageId,
     uint32 ExpectedResponseMessageId,
     TConstArrayView<uint8> Payload,
@@ -340,7 +340,7 @@ TGameStatusResult<uint32> UGameNetServiceSubsystem::SendRawRequest(
     FCancellationToken CancellationToken
 ) {
     if (!Callback) {
-        return TGameStatusResult<uint32>::Failure(
+        return TGameResult<uint32>::Failure(
             Game::ModuleId::Net,
             Game::CommonErrorCodes::InvalidParameter,
             TEXT("Invalid callback")
@@ -350,7 +350,7 @@ TGameStatusResult<uint32> UGameNetServiceSubsystem::SendRawRequest(
     const FNetPacketHeader EmptyHeader;
     if (CancellationToken.IsCancellationRequested()) {
         Callback(ENetRequestResult::Cancelled, EmptyHeader, {});
-        return TGameStatusResult<uint32>::Failure(
+        return TGameResult<uint32>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::RequestCancelled,
             TEXT("Request cancelled before dispatch")
@@ -359,7 +359,7 @@ TGameStatusResult<uint32> UGameNetServiceSubsystem::SendRawRequest(
 
     if (!IsConnected()) {
         Callback(ENetRequestResult::SendFailed, EmptyHeader, {});
-        return TGameStatusResult<uint32>::Failure(
+        return TGameResult<uint32>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::NotConnected,
             TEXT("Not connected")
@@ -367,14 +367,14 @@ TGameStatusResult<uint32> UGameNetServiceSubsystem::SendRawRequest(
     }
 
     const uint32 SequenceId = PendingRequestTracker.AllocateSequenceId();
-    const TGameStatusResult<void> SendResult = SendRaw(RequestMessageId, Payload, SequenceId);
+    const TGameResult<void> SendResult = SendRaw(RequestMessageId, Payload, SequenceId);
     if (SendResult.IsFailure()) {
         Callback(ENetRequestResult::SendFailed, EmptyHeader, {});
-        return TGameStatusResult<uint32>::Failure(SendResult.GetError());
+        return TGameResult<uint32>::Failure(SendResult.GetError());
     }
     if (!IsConnected()) {
         Callback(ENetRequestResult::ConnectionClosed, EmptyHeader, {});
-        return TGameStatusResult<uint32>::Failure(
+        return TGameResult<uint32>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::NotConnected,
             TEXT("Connection closed during request send")
@@ -405,7 +405,7 @@ TGameStatusResult<uint32> UGameNetServiceSubsystem::SendRawRequest(
         });
 
         if (!PendingRequestTracker.AttachCancellationRegistration(SequenceId, MoveTemp(CancelRegistration))) {
-            return TGameStatusResult<uint32>::Failure(
+            return TGameResult<uint32>::Failure(
                 Game::ModuleId::Net,
                 Game::NetErrorCodes::RequestCancelled,
                 TEXT("Request cancelled during registration")
@@ -413,7 +413,7 @@ TGameStatusResult<uint32> UGameNetServiceSubsystem::SendRawRequest(
         }
     }
 
-    return TGameStatusResult<uint32>::Success(SequenceId);
+    return TGameResult<uint32>::Success(SequenceId);
 }
 
 /**

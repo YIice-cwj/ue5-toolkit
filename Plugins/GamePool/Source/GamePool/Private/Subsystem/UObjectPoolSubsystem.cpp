@@ -201,7 +201,7 @@ EPoolResetFlags UObjectPoolSubsystem::GetPoolResetFlags(TSubclassOf<AActor> Acto
  * @return 借出的 Actor 原生指针，失败返回 nullptr
  */
 AActor* UObjectPoolSubsystem::K2_AcquireActor(TSubclassOf<AActor> ActorClass, const FTransform& SpawnTransform) {
-    const TGameStatusResult<AActor*> Result = AcquireActor<AActor>(ActorClass, SpawnTransform);
+    const TGameResult<AActor*> Result = AcquireActor<AActor>(ActorClass, SpawnTransform);
     return Result.IsSuccess() ? Result.GetValue() : nullptr;
 }
 
@@ -218,9 +218,9 @@ void UObjectPoolSubsystem::K2_ReleaseActor(AActor* Actor) {
  * @param Actor 待归还的 Actor 实例
  * @return 归还状态结果
  */
-TGameStatusResult<void> UObjectPoolSubsystem::ReleaseActor(AActor* Actor) {
+TGameResult<void> UObjectPoolSubsystem::ReleaseActor(AActor* Actor) {
     if (!Impl.IsValid()) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::InvalidContext, TEXT("UObjectPoolSubsystem is not initialized"))
         );
     }
@@ -232,10 +232,10 @@ TGameStatusResult<void> UObjectPoolSubsystem::ReleaseActor(AActor* Actor) {
  * @param Actor 待归还的目标 Actor 实例
  * @return 成功入队返回 Success，失败返回 Failure
  */
-TGameStatusResult<void> UObjectPoolSubsystem::ReleaseActorDeferred(AActor* Actor) {
+TGameResult<void> UObjectPoolSubsystem::ReleaseActorDeferred(AActor* Actor) {
     const TSharedPtr<FImpl> LocalImpl = AcquireImplThreadSafe();
     if (!LocalImpl.IsValid()) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::InvalidContext, TEXT("UObjectPoolSubsystem is not initialized"))
         );
     }
@@ -372,7 +372,7 @@ void UObjectPoolSubsystem::SetMaxObjectPoolCapacity(TSubclassOf<UObject> ObjectC
  * @return 激活的 UObject 实例指针，失败返回 nullptr
  */
 UObject* UObjectPoolSubsystem::K2_AcquireObject(TSubclassOf<UObject> ObjectClass) {
-    const TGameStatusResult<UObject*> Result = AcquireObject<UObject>(ObjectClass);
+    const TGameResult<UObject*> Result = AcquireObject<UObject>(ObjectClass);
     return Result.IsSuccess() ? Result.GetValue() : nullptr;
 }
 
@@ -389,9 +389,9 @@ void UObjectPoolSubsystem::K2_ReleaseObject(UObject* Object) {
  * @param Object 待归还的 UObject 实例
  * @return 归还状态结果
  */
-TGameStatusResult<void> UObjectPoolSubsystem::ReleaseObject(UObject* Object) {
+TGameResult<void> UObjectPoolSubsystem::ReleaseObject(UObject* Object) {
     if (!Impl.IsValid()) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::InvalidContext, TEXT("UObjectPoolSubsystem is not initialized"))
         );
     }
@@ -403,10 +403,10 @@ TGameStatusResult<void> UObjectPoolSubsystem::ReleaseObject(UObject* Object) {
  * @param Object 待归还的目标 UObject 实例
  * @return 成功入队返回 Success，失败返回 Failure
  */
-TGameStatusResult<void> UObjectPoolSubsystem::ReleaseObjectDeferred(UObject* Object) {
+TGameResult<void> UObjectPoolSubsystem::ReleaseObjectDeferred(UObject* Object) {
     const TSharedPtr<FImpl> LocalImpl = AcquireImplThreadSafe();
     if (!LocalImpl.IsValid()) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::InvalidContext, TEXT("UObjectPoolSubsystem is not initialized"))
         );
     }
@@ -649,13 +649,13 @@ void UObjectPoolSubsystem::OnPooledActorDestroyed(AActor* DestroyedActor) {
  * @param Payload 可选业务载荷视图
  * @return 成功返回 Actor 指针，失败返回 Failure
  */
-TGameStatusResult<AActor*> UObjectPoolSubsystem::AcquireActorInternal(
+TGameResult<AActor*> UObjectPoolSubsystem::AcquireActorInternal(
     TSubclassOf<AActor> ActorClass,
     const FTransform& SpawnTransform,
     const FPoolAcquirePayload Payload
 ) {
     if (!Impl.IsValid()) {
-        return TGameStatusResult<AActor*>::Failure(
+        return TGameResult<AActor*>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::InvalidContext, TEXT("UObjectPoolSubsystem is not initialized"))
         );
     }
@@ -668,12 +668,12 @@ TGameStatusResult<AActor*> UObjectPoolSubsystem::AcquireActorInternal(
  * @param Payload 可选业务载荷视图
  * @return 成功返回 UObject 指针，失败返回 Failure
  */
-TGameStatusResult<UObject*> UObjectPoolSubsystem::AcquireObjectInternal(
+TGameResult<UObject*> UObjectPoolSubsystem::AcquireObjectInternal(
     TSubclassOf<UObject> ObjectClass,
     const FPoolAcquirePayload Payload
 ) {
     if (!Impl.IsValid()) {
-        return TGameStatusResult<UObject*>::Failure(
+        return TGameResult<UObject*>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::InvalidContext, TEXT("UObjectPoolSubsystem is not initialized"))
         );
     }

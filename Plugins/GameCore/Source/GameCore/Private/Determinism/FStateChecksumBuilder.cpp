@@ -1,13 +1,20 @@
-// Copyright Epic Games, Inc. All Rights Reserved.
+/**
+ * @file FStateChecksumBuilder.cpp
+ * @brief FStateChecksumBuilder 增量状态校验器实现（跨平台 UTF-8 与 4 类非有限浮点哨兵）
+ */
 
 #include "Determinism/FStateChecksumBuilder.h"
 
+#include "Misc/Char.h"
 #include "Misc/StringBuilder.h"
 
 namespace {
 
 static constexpr uint64 GInitialHashSeed = 0x9E3779B97F4A7C15ULL;
-static constexpr uint64 GNonFiniteFloatSentinel = 0x7FF8000000000001ULL;
+static constexpr uint64 GFloatNaNSentinel = 0x7FF8000000000001ULL;
+static constexpr uint64 GFloatPosInfSentinel = 0x7FF8000000000002ULL;
+static constexpr uint64 GFloatNegInfSentinel = 0x7FF8000000000003ULL;
+static constexpr uint64 GFloatScaleOverflowSentinel = 0x7FF8000000000004ULL;
 static constexpr double GMaxSafeInt64Double = 9223372036854774784.0;
 
 /**
@@ -25,15 +32,21 @@ static constexpr double GMaxSafeInt64Double = 9223372036854774784.0;
 }
 
 /**
- * @brief 将有限浮点数按指定精度安全量化为跨架构位一致的 64 位整数（消除除法溢出与 RoundToInt64 跨平台 UB）
- * @param Value 有限输入浮点值
+ * @brief 将任意实数区分 NaN / +Inf / -Inf / 缩放溢出 后统一量化为跨平台一致的 64 位编码
+ * @param Value 输入双精度实数值
  * @param SafePrecision 已校验的有限正量化精度
- * @return 量化后的 64 位无符号编码（缩放溢出非有限时返回 GNonFiniteFloatSentinel）
+ * @return 量化整数编码或对应异常哨兵常量
  */
-[[nodiscard]] inline uint64 QuantizeDoubleSafe(double Value, double SafePrecision) noexcept {
+[[nodiscard]] inline uint64 QuantizeRealSafe(double Value, double SafePrecision) noexcept {
+    if (FMath::IsNaN(Value)) {
+        return GFloatNaNSentinel;
+    }
+    if (!FMath::IsFinite(Value)) {
+        return (Value > 0.0) ? GFloatPosInfSentinel : GFloatNegInfSentinel;
+    }
     const double Scaled = Value / SafePrecision;
     if (!FMath::IsFinite(Scaled)) {
-        return GNonFiniteFloatSentinel;
+        return GFloatScaleOverflowSentinel;
     }
     const double Clamped = FMath::Clamp(Scaled, -GMaxSafeInt64Double, GMaxSafeInt64Double);
     return static_cast<uint64>(FMath::RoundToInt64(Clamped));
@@ -89,23 +102,45 @@ void FStateChecksumBuilder::AddUInt64(uint64 Value) noexcept {
 }
 
 /**
- * @brief 注入字符串视图（先混入长度定界帧再注入字符字节流，杜绝相邻字符串拼接碰撞与空串退化）
+ * @brief 注入字符串视图（固定编码为跨平台位一致的 UTF-8 字节流，先混入字节长度定界帧再混入内容）
  * @param Str 输入字符串视图
  */
 void FStateChecksumBuilder::AddString(FStringView Str) noexcept {
-    AddInt32(Str.Len());
-    if (!Str.IsEmpty()) {
-        AddBytes(Str.GetData(), static_cast<size_t>(Str.Len()) * sizeof(TCHAR));
+    if (Str.IsEmpty()) {
+        AddInt32(0);
+        return;
     }
+
+    const int32 Utf8ByteLen = FPlatformString::ConvertedLength<UTF8CHAR>(Str.GetData(), Str.Len());
+    AddInt32(Utf8ByteLen);
+    if (Utf8ByteLen <= 0) {
+        return;
+    }
+
+    constexpr int32 StackBufferBytes = 256;
+    if (Utf8ByteLen <= StackBufferBytes) {
+        UTF8CHAR StackBuffer[StackBufferBytes];
+        FPlatformString::Convert(StackBuffer, Utf8ByteLen, Str.GetData(), Str.Len());
+        AddBytes(StackBuffer, static_cast<size_t>(Utf8ByteLen));
+        return;
+    }
+
+    TArray<UTF8CHAR> HeapBuffer;
+    HeapBuffer.SetNumUninitialized(Utf8ByteLen);
+    FPlatformString::Convert(HeapBuffer.GetData(), Utf8ByteLen, Str.GetData(), Str.Len());
+    AddBytes(HeapBuffer.GetData(), static_cast<size_t>(Utf8ByteLen));
 }
 
 /**
- * @brief 注入 FName（使用栈上 TStringBuilder 零堆内存分配格式化并注入）
+ * @brief 注入 FName（使用栈上 TStringBuilder 原地归一化为小写再按 UTF-8 注入，消除各端大小写与索引差异）
  * @param Name 输入 FName
  */
 void FStateChecksumBuilder::AddName(const FName& Name) noexcept {
     TStringBuilder<NAME_SIZE> NameBuilder;
     Name.AppendString(NameBuilder);
+    for (TCHAR& Ch : MakeArrayView(NameBuilder.GetData(), NameBuilder.Len())) {
+        Ch = FChar::ToLower(Ch);
+    }
     AddString(NameBuilder.ToView());
 }
 
@@ -115,14 +150,10 @@ void FStateChecksumBuilder::AddName(const FName& Name) noexcept {
  * @param Precision 量化精度
  */
 void FStateChecksumBuilder::AddFloatQuantized(float Value, float Precision) noexcept {
-    if (!FMath::IsFinite(Value)) {
-        AddUInt64(GNonFiniteFloatSentinel);
-        return;
-    }
     const double SafePrecision = (FMath::IsFinite(Precision) && Precision > 1e-7f)
         ? static_cast<double>(Precision)
         : 0.001;
-    AddUInt64(QuantizeDoubleSafe(static_cast<double>(Value), SafePrecision));
+    AddUInt64(QuantizeRealSafe(static_cast<double>(Value), SafePrecision));
 }
 
 /**
@@ -131,12 +162,8 @@ void FStateChecksumBuilder::AddFloatQuantized(float Value, float Precision) noex
  * @param Precision 量化精度
  */
 void FStateChecksumBuilder::AddDoubleQuantized(double Value, double Precision) noexcept {
-    if (!FMath::IsFinite(Value)) {
-        AddUInt64(GNonFiniteFloatSentinel);
-        return;
-    }
     const double SafePrecision = (FMath::IsFinite(Precision) && Precision > 1e-12) ? Precision : 0.001;
-    AddUInt64(QuantizeDoubleSafe(Value, SafePrecision));
+    AddUInt64(QuantizeRealSafe(Value, SafePrecision));
 }
 
 /**

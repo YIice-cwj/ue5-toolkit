@@ -50,7 +50,7 @@ bool FGameNetJsonSerializerTest::RunTest([[maybe_unused]] const FString& Paramet
     const FJsonNetSerializer DefaultJsonSerializer;
     TestFalse(TEXT("默认 JSON 序列化器关闭严格模式以保持向前兼容"), DefaultJsonSerializer.IsStrictMode());
 
-    const TGameStatusResult<TArray<uint8>> NullDataRes = DefaultJsonSerializer.Serialize(nullptr, StructMeta);
+    const TGameResult<TArray<uint8>> NullDataRes = DefaultJsonSerializer.Serialize(nullptr, StructMeta);
     TestTrue(TEXT("JSON 序列化空数据指针返回失败态"), NullDataRes.IsFailure());
     TestEqual(TEXT("失败错误 ModuleId 精确为 Game::ModuleId::Net"), NullDataRes.GetError().ModuleId, Game::ModuleId::Net);
     TestEqual(
@@ -60,13 +60,13 @@ bool FGameNetJsonSerializerTest::RunTest([[maybe_unused]] const FString& Paramet
     );
     TestTrue(TEXT("JSON 序列化空类型指针返回失败态"), DefaultJsonSerializer.Serialize(&Expected, nullptr).IsFailure());
 
-    const TGameStatusResult<TArray<uint8>> JsonBytes = DefaultJsonSerializer.SerializeStruct(Expected);
+    const TGameResult<TArray<uint8>> JsonBytes = DefaultJsonSerializer.SerializeStruct(Expected);
     TestTrue(TEXT("JSON 泛型序列化复杂结构体成功"), JsonBytes.IsSuccess() && !JsonBytes.GetValue().IsEmpty());
     if (JsonBytes.IsFailure()) {
         return false;
     }
 
-    const TGameStatusResult<FGameNetTestPurchaseRsp> JsonDecoded =
+    const TGameResult<FGameNetTestPurchaseRsp> JsonDecoded =
         DefaultJsonSerializer.DeserializeStruct<FGameNetTestPurchaseRsp>(JsonBytes.GetValue());
     TestTrue(TEXT("JSON 泛型反序列化成功"), JsonDecoded.IsSuccess());
     if (JsonDecoded.IsFailure()) {
@@ -82,12 +82,12 @@ bool FGameNetJsonSerializerTest::RunTest([[maybe_unused]] const FString& Paramet
 
     TArray<uint8> ReusedJsonBuffer;
     ReusedJsonBuffer.Reserve(512);
-    const TGameStatusResult<void> JsonBufResult = DefaultJsonSerializer.SerializeStructTo(Expected, ReusedJsonBuffer);
+    const TGameResult<void> JsonBufResult = DefaultJsonSerializer.SerializeStructTo(Expected, ReusedJsonBuffer);
     TestTrue(TEXT("JSON SerializeStructTo 成功写入复用缓冲区"), JsonBufResult.IsSuccess());
     TestEqual(TEXT("复用缓冲区字节与标准序列化产物完全一致"), ReusedJsonBuffer, JsonBytes.GetValue());
 
     FGameNetTestPurchaseRsp DirectJsonDecoded;
-    const TGameStatusResult<void> DirectJsonResult = DefaultJsonSerializer.DeserializeStructTo(ReusedJsonBuffer, DirectJsonDecoded);
+    const TGameResult<void> DirectJsonResult = DefaultJsonSerializer.DeserializeStructTo(ReusedJsonBuffer, DirectJsonDecoded);
     TestTrue(TEXT("JSON DeserializeStructTo 成功就地填充目标结构"), DirectJsonResult.IsSuccess());
     TestEqual(TEXT("JSON 就地反序列化字段值精确匹配"), DirectJsonDecoded.RemainingGold, Expected.RemainingGold);
 
@@ -121,7 +121,7 @@ bool FGameNetJsonSerializerTest::RunTest([[maybe_unused]] const FString& Paramet
         reinterpret_cast<const uint8*>(ForwardCompatJson),
         sizeof(ForwardCompatJson) - 1
     );
-    const TGameStatusResult<FGameNetTestPurchaseRsp> CompatDecoded =
+    const TGameResult<FGameNetTestPurchaseRsp> CompatDecoded =
         DefaultJsonSerializer.DeserializeStruct<FGameNetTestPurchaseRsp>(ForwardCompatView);
     TestTrue(TEXT("默认非严格模式忽略服务端新增未知字段保持兼容"), CompatDecoded.IsSuccess());
     if (CompatDecoded.IsSuccess()) {

@@ -98,7 +98,7 @@ bool FGameStatBoundaryClampingTest::RunTest([[maybe_unused]] const FString& Para
     Comp->SetStatMax(HealthTag, QuietNaN, true);
     TestEqual(TEXT("SetStatMax 拒绝 NaN"), Comp->GetStatMax(HealthTag), 100.0f);
 
-    const TGameStatusResult<FGameStatModifierHandle> BadMod = Comp->AddStatModifier(HealthTag, FGameStatModifier(QuietNaN));
+    const TGameResult<FGameStatModifierHandle> BadMod = Comp->AddStatModifier(HealthTag, FGameStatModifier(QuietNaN));
     TestTrue(TEXT("AddStatModifier 拒绝 NaN 修正值"), BadMod.IsFailure());
     TestEqual(TEXT("非有限修正值错误码为 InvalidParameter"), BadMod.GetError().ErrorCode, Game::GameplayCoreErrorCodes::InvalidParameter);
 
@@ -245,7 +245,7 @@ bool FGameStatDefensiveBranchesTest::RunTest([[maybe_unused]] const FString& Par
     Comp->RegisterStat(InvalidTag, 100.0f, 100.0f, 0.0f);
     TestFalse(TEXT("无效标签注册被拒绝"), Comp->HasStat(InvalidTag));
 
-    const TGameStatusResult<void> InvalidUnreg = Comp->UnregisterStat(InvalidTag);
+    const TGameResult<void> InvalidUnreg = Comp->UnregisterStat(InvalidTag);
     TestTrue(TEXT("无效标签注销返回失败"), InvalidUnreg.IsFailure());
     TestEqual(TEXT("无效标签注销模块 ID 为 Gameplay"), InvalidUnreg.GetError().ModuleId, Game::ModuleId::Gameplay);
     TestEqual(TEXT("无效标签注销错误码为 InvalidParameter"), InvalidUnreg.GetError().ErrorCode, Game::GameplayCoreErrorCodes::InvalidParameter);
@@ -272,7 +272,7 @@ bool FGameStatDefensiveBranchesTest::RunTest([[maybe_unused]] const FString& Par
     TestEqual(TEXT("未注册属性当前值为 0"), Comp->GetStatCurrent(MissingTag), 0.0f);
     TestEqual(TEXT("未注册属性有效当前值为 0"), Comp->GetStatEffectiveCurrent(MissingTag), 0.0f);
 
-    const TGameStatusResult<FGameStatModifierHandle> MissingHandle =
+    const TGameResult<FGameStatModifierHandle> MissingHandle =
         Comp->AddStatModifier(MissingTag, FGameStatModifier(10.0f, EGameStatModifierOp::Add));
     TestTrue(TEXT("未注册属性添加修正器分配有效代际句柄"), MissingHandle.IsSuccess() && MissingHandle.GetValue().IsValid());
     TestTrue(TEXT("移除未注册属性修正器返回成功"), Comp->RemoveStatModifier(MissingTag, MissingHandle.GetValue()).IsSuccess());
@@ -300,7 +300,7 @@ bool FGameStatDefensiveBranchesTest::RunTest([[maybe_unused]] const FString& Par
         NonAuthComp->SetStatMax(ValidTag, 500.0f, false);
         TestEqual(TEXT("非权威端 SetStatCurrent 被拦截保持 50"), NonAuthComp->GetStatCurrent(ValidTag), 50.0f);
         TestEqual(TEXT("非权威端 SetStatMax 被拦截保持 100"), NonAuthComp->GetStatMax(ValidTag), 100.0f);
-        const TGameStatusResult<void> NonAuthUnreg = NonAuthComp->UnregisterStat(ValidTag);
+        const TGameResult<void> NonAuthUnreg = NonAuthComp->UnregisterStat(ValidTag);
         TestTrue(TEXT("关闭非权威写入后拒绝注销"), NonAuthUnreg.IsFailure());
         TestEqual(TEXT("非权威注销错误码为 NotAuthority"), NonAuthUnreg.GetError().ErrorCode, Game::GameplayCoreErrorCodes::NotAuthority);
     }
@@ -347,7 +347,7 @@ bool FGameStatFullApiCoverageTest::RunTest([[maybe_unused]] const FString& Param
 
     const FGameplayTag InvalidTag = UGameplayTagsManager::Get().AddNativeGameplayTag(FName(TEXT("Attribute.Test.Invalid")));
     TestFalse(TEXT("K2_GetStatValue 读取未注册属性返回 false"), Comp->K2_GetStatValue(InvalidTag, K2Value));
-    const TGameStatusResult<FGameStatValue> MissingRes = Comp->GetStatValue(InvalidTag);
+    const TGameResult<FGameStatValue> MissingRes = Comp->GetStatValue(InvalidTag);
     TestTrue(TEXT("读取未注册属性返回失败"), MissingRes.IsFailure());
     TestEqual(TEXT("未注册属性错误码为 StatNotFound"), MissingRes.GetError().ErrorCode, Game::GameplayCoreErrorCodes::StatNotFound);
 
@@ -436,7 +436,7 @@ bool FGameStatBoundaryContractsTest::RunTest([[maybe_unused]] const FString& Par
     const FGameplayTag InvalidTag;
     Comp->RegisterStat(HealthTag, 100.0f, 100.0f, 0.0f);
 
-    const TGameStatusResult<void> InvalidUpdateTag = Comp->UpdateStatModifier(
+    const TGameResult<void> InvalidUpdateTag = Comp->UpdateStatModifier(
         InvalidTag,
         FGameStatModifierHandle(),
         FGameStatModifier(10.0f)
@@ -444,9 +444,9 @@ bool FGameStatBoundaryContractsTest::RunTest([[maybe_unused]] const FString& Par
     TestTrue(TEXT("无效标签 UpdateStatModifier 返回 Failure"), InvalidUpdateTag.IsFailure());
     TestEqual(TEXT("无效标签 UpdateStatModifier 错误码为 InvalidParameter"), InvalidUpdateTag.GetError().ErrorCode, Game::GameplayCoreErrorCodes::InvalidParameter);
 
-    const TGameStatusResult<FGameStatModifierHandle> AddedMod = Comp->AddStatModifier(HealthTag, FGameStatModifier(5.0f));
+    const TGameResult<FGameStatModifierHandle> AddedMod = Comp->AddStatModifier(HealthTag, FGameStatModifier(5.0f));
     TestTrue(TEXT("前置添加修正器成功"), AddedMod.IsSuccess());
-    const TGameStatusResult<void> NanUpdateRes = Comp->UpdateStatModifier(
+    const TGameResult<void> NanUpdateRes = Comp->UpdateStatModifier(
         HealthTag,
         AddedMod.GetValue(),
         FGameStatModifier(std::numeric_limits<float>::quiet_NaN())

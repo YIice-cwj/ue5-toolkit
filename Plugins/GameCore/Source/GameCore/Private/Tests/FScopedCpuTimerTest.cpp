@@ -4,11 +4,13 @@
  */
 
 #include "Profiling/FScopedCpuTimer.h"
-#include "Profiling/FMovingAverageSampler.h"
+#include "Profiling/TMovingAverageSampler.h"
 
 #if WITH_AUTOMATION_TESTS
 
 #include "Misc/AutomationTest.h"
+
+#include <limits>
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FScopedCpuTimerBasicTest,
@@ -63,7 +65,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
  * @return 全部断言通过返回 true
  */
 bool FMovingAverageSamplerTest::RunTest([[maybe_unused]] const FString& Parameters) {
-    FMovingAverageSampler<4> Sampler;
+    TMovingAverageSampler<4> Sampler;
 
     TestTrue(TEXT("初始状态 IsEmpty 为真"), Sampler.IsEmpty());
     TestEqual(TEXT("窗口容量为 4"), Sampler.GetCapacity(), 4);
@@ -92,7 +94,7 @@ bool FMovingAverageSamplerTest::RunTest([[maybe_unused]] const FString& Paramete
     TestEqual(TEXT("重置后计数归零"), Sampler.GetSampleCount(), 0);
     TestEqual(TEXT("重置后均值归零"), Sampler.GetAverage(), 0.0);
 
-    FMovingAverageSampler<1> SingleWindowSampler;
+    TMovingAverageSampler<1> SingleWindowSampler;
     SingleWindowSampler.AddSample(100.0);
     SingleWindowSampler.AddSample(50.0);
     SingleWindowSampler.AddSample(200.0);
@@ -100,6 +102,17 @@ bool FMovingAverageSamplerTest::RunTest([[maybe_unused]] const FString& Paramete
     TestEqual(TEXT("WindowSize=1 当前均值为最新样本 80"), SingleWindowSampler.GetAverage(), 80.0);
     TestEqual(TEXT("WindowSize=1 历史最小值保持为 50"), SingleWindowSampler.GetMin(), 50.0);
     TestEqual(TEXT("WindowSize=1 历史最大值保持为 200"), SingleWindowSampler.GetMax(), 200.0);
+
+    Sampler.Reset();
+    Sampler.AddSample(10.0);
+    Sampler.AddSample(20.0);
+    Sampler.AddSample(std::numeric_limits<double>::quiet_NaN());
+    Sampler.AddSample(std::numeric_limits<double>::infinity());
+    Sampler.AddSample(-std::numeric_limits<double>::infinity());
+    TestEqual(TEXT("非有限样本被忽略后样本数保持为 2"), Sampler.GetSampleCount(), 2);
+    TestEqual(TEXT("非有限样本不污染平均值"), Sampler.GetAverage(), 15.0);
+    TestEqual(TEXT("非有限样本不污染最小值"), Sampler.GetMin(), 10.0);
+    TestEqual(TEXT("非有限样本不污染最大值"), Sampler.GetMax(), 20.0);
 
     return true;
 }

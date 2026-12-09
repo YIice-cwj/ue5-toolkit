@@ -1,11 +1,11 @@
 # GameCore 缓存 API
 
 > **一句话**：三策略版本化缓存、配置驱动的缓存策略解析与 Clock 二次机会 LRU 索引池。
-> **头文件**：`Cache/FVersionedCache.h`、`Cache/FCachePolicy.h`、`Cache/FLruIndexPool.h` · **线程**：`FVersionedCache` 的公开接口可并发调用（内部 `FRWLock` 读写分离）；`FLruIndexPool` 非线程安全，须由调用方持锁 · **失败语义**：未命中 / 未缓存键返回空共享指针或 `false`；未知策略字符串回退 `Automatic` 并记录 Warning
+> **头文件**：`Cache/TVersionedCache.h`、`Cache/FCachePolicy.h`、`Cache/FLruIndexPool.h` · **线程**：`TVersionedCache` 的公开接口可并发调用（内部 `FRWLock` 读写分离）；`FLruIndexPool` 非线程安全，须由调用方持锁 · **失败语义**：未命中 / 未缓存键返回空共享指针或 `false`；未知策略字符串回退 `Automatic` 并记录 Warning
 
 ## 30 秒速览
 
-- **容器**：`FVersionedCache<T>` 按 `Cache.{Domain}.*` 配置在 Eager / Lazy / LRU 三种策略间自动选择。
+- **容器**：`TVersionedCache<T>` 按 `Cache.{Domain}.*` 配置在 Eager / Lazy / LRU 三种策略间自动选择。
 - **指针稳定**：`FindShared` 返回 `TSharedPtr<const ValueType>`，缓存重建、驱逐或单键失效都不会提前析构外部正在使用的数据。
 - **代次守卫**：Lazy / LRU 的锁外构建完成后会校验 `Generation`，期间发生 `Rebuild()` / `Reset()` 则丢弃陈旧构建结果。
 - **策略**：`FCachePolicy::Resolve(Domain)` 读取全局 `FConfigRegistry`；行数先比 `LruMinRows`、再比 `LazyMinRows`，均未达到则 Eager。
@@ -15,29 +15,29 @@
 
 | 接口 | 用途 | 关键约束 |
 | :--- | :--- | :--- |
-| `FVersionedCache<T>::Rebuild` | 按全量键集重建主表 | 可跨线程；空构建闭包等价 `Reset()` |
-| `FVersionedCache<T>::FindShared` | 并发安全查找单键 | 可跨线程；未命中返回空指针；外部共享指针延长实例生命周期 |
-| `FVersionedCache<T>::Invalidate` | 精确失效单键 | 可跨线程；键原本未缓存返回 `false` |
-| `FVersionedCache<T>::Reset` | 清空全部状态并自增代次 | 可跨线程；对象不可拷贝、不可移动 |
+| `TVersionedCache<T>::Rebuild` | 按全量键集重建主表 | 可跨线程；空构建闭包等价 `Reset()` |
+| `TVersionedCache<T>::FindShared` | 并发安全查找单键 | 可跨线程；未命中返回空指针；外部共享指针延长实例生命周期 |
+| `TVersionedCache<T>::Invalidate` | 精确失效单键 | 可跨线程；键原本未缓存返回 `false` |
+| `TVersionedCache<T>::Reset` | 清空全部状态并自增代次 | 可跨线程；对象不可拷贝、不可移动 |
 | `FCachePolicy::Resolve` | 按业务域解析缓存策略 | 经全局 `FConfigRegistry` 读取；未知策略回退 `Automatic` 并记 Warning |
 | `FLruIndexPool::MarkReferenced` | 读取时原子置热位 | 唯一可在读锁下并发调用的接口 |
 | `FLruIndexPool::Touch` | 置热位并移到链表头 | 需调用方持写锁 |
 | `FLruIndexPool::EvictTail` | 淘汰尾部冷节点 | 需持写锁；链表为空返回 `NAME_None` |
 | `FLruIndexPool::AllocateNode` | 分配或复用节点槽位 | 需持写锁；不会失败；槽位索引不可跨调用缓存 |
 
-## 三策略缓存 `FVersionedCache<T>`
+## 三策略缓存 `TVersionedCache<T>`
 
-头文件：`#include "Cache/FVersionedCache.h"`
+头文件：`#include "Cache/TVersionedCache.h"`
 
 ```cpp
 template<typename T>
-class FVersionedCache {
+class TVersionedCache {
 public:
     using ValueType = T;
     using ValueTypePtr = TSharedPtr<const ValueType>;
     using ValueMap = TMap<FName, ValueTypePtr>;
 
-    explicit FVersionedCache(const FName& Domain);
+    explicit TVersionedCache(const FName& Domain);
 
     void Rebuild(const TArray<FName>& AllKeys, TFunction<ValueType(FName Key)> InBuildFn);
     [[nodiscard]] ValueTypePtr FindShared(FName Key) const;
@@ -54,7 +54,7 @@ public:
 
 | 接口 | 说明 |
 | :--- | :--- |
-| `FVersionedCache(Domain)` | 构造时即调用 `FCachePolicy::Resolve(Domain)` 解析域策略 |
+| `TVersionedCache(Domain)` | 构造时即调用 `FCachePolicy::Resolve(Domain)` 解析域策略 |
 | `Rebuild(AllKeys, InBuildFn)` | 重建主表；Eager 在锁外构建全量快照，Lazy / LRU 只登记键集 |
 | `FindShared(Key)` | 并发安全查找；Lazy / LRU 未命中时锁外单条构建并按代次校验写回 |
 | `Invalidate(Key)` | 精确失效单键；键原本未缓存返回 `false` |
@@ -95,7 +95,7 @@ struct FItemConfig {
     int32 Price = 0;
 };
 
-FVersionedCache<FItemConfig> ItemCache(TEXT("Item"));
+TVersionedCache<FItemConfig> ItemCache(TEXT("Item"));
 
 TArray<FName> AllItemKeys = { TEXT("Sword"), TEXT("Shield"), TEXT("Potion") };
 ItemCache.Rebuild(AllItemKeys, [](FName Key) -> FItemConfig {
@@ -220,7 +220,7 @@ const FName EvictedKey = Lru.EvictTail();
 - **Eager 下期望惰性构建**：Eager 未命中直接返回空指针，不会调用构建闭包。
 - **LRU 容量假设**：`LruCapacity` 读取时钳制到 `[1, 1000000]`，超出区间不会生效原值。
 - **并发误用 `FLruIndexPool`**：仅 `MarkReferenced` 可在读锁下调用；其余写操作必须持写锁。
-- **缓存策略热更**：`FVersionedCache` 构造时解析策略，修改配置后需再次 `Rebuild` 才会重新解析。
+- **缓存策略热更**：`TVersionedCache` 构造时解析策略，修改配置后需再次 `Rebuild` 才会重新解析。
 
 ## 相关文档
 

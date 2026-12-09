@@ -31,7 +31,7 @@ void ANetSmokePawn::BeginPlay() {
     Spec.BuffTag = GetSmokeBuffTag();
     Spec.GrantedTags.AddTag(GetSmokeStateTag());
 
-    const TGameStatusResult<int32> ApplyResult = BuffComponent->ApplyBuff(Spec);
+    const TGameResult<int32> ApplyResult = BuffComponent->ApplyBuff(Spec);
     NetSmokeResult::Write(TEXT("ServerResult.txt"), ApplyResult.IsSuccess() ? TEXT("APPLIED") : TEXT("APPLY_FAILED"));
 }
 

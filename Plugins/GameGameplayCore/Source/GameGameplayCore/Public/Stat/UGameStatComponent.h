@@ -129,7 +129,7 @@ public:
      * @param InStatTag 属性标签
      * @return 成功返回 Success；参数非法返回 InvalidParameter，非权威返回 NotAuthority，未找到返回 StatNotFound
      */
-    TGameStatusResult<void> UnregisterStat(const FGameplayTag& InStatTag);
+    TGameResult<void> UnregisterStat(const FGameplayTag& InStatTag);
 
     /**
      * @brief 检查属性是否已在组件中注册
@@ -192,7 +192,7 @@ public:
      * @param InStatTag 属性标签
      * @return 成功返回数值结构体，未注册返回 StatNotFound
      */
-    [[nodiscard]] TGameStatusResult<FGameStatValue> GetStatValue(const FGameplayTag& InStatTag) const;
+    [[nodiscard]] TGameResult<FGameStatValue> GetStatValue(const FGameplayTag& InStatTag) const;
 
     /**
      * @brief 注册一条属性修正器（蓝图轻量门面，返回打包后的 64 位非零句柄；失败返回 0）
@@ -209,7 +209,7 @@ public:
      * @param InModifier 修正器规则数据（Value 须为有限浮点）
      * @return 成功返回强类型代际句柄，参数非法返回 InvalidParameter
      */
-    TGameStatusResult<FGameStatModifierHandle> AddStatModifier(
+    TGameResult<FGameStatModifierHandle> AddStatModifier(
         const FGameplayTag& InStatTag,
         const FGameStatModifier& InModifier
     );
@@ -235,7 +235,7 @@ public:
      * @param InNewModifier 新的修正器规则数据（Value 须为有限浮点）
      * @return 成功返回 Success；参数非法返回 InvalidParameter，句柄未找到返回 ModifierHandleNotFound
      */
-    TGameStatusResult<void> UpdateStatModifier(
+    TGameResult<void> UpdateStatModifier(
         const FGameplayTag& InStatTag,
         FGameStatModifierHandle InHandle,
         const FGameStatModifier& InNewModifier
@@ -256,7 +256,7 @@ public:
      * @param InHandle 修正器代际句柄
      * @return 成功注销返回 Success，未找到句柄返回 ModifierHandleNotFound
      */
-    TGameStatusResult<void> RemoveStatModifier(const FGameplayTag& InStatTag, FGameStatModifierHandle InHandle);
+    TGameResult<void> RemoveStatModifier(const FGameplayTag& InStatTag, FGameStatModifierHandle InHandle);
 
     /**
      * @brief 清空指定属性下的全部修正器

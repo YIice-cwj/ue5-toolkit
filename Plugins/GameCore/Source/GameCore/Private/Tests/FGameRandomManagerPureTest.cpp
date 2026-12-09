@@ -78,8 +78,8 @@ bool FGameRandomManagerPureTest::RunTest([[maybe_unused]] const FString& Paramet
 
     {
         FBufferArchive DupArchive;
-        const uint32 Magic = FGameRandomManager::ARCHIVE_MAGIC;
-        const uint32 Version = FGameRandomManager::ARCHIVE_VERSION;
+        const uint32 Magic = FGameRandomManager::ArchiveMagic;
+        const uint32 Version = FGameRandomManager::ArchiveVersion;
         const int32 Count = 2;
         FString KeyUpper = TEXT("DupChan");
         FString KeyLower = TEXT("dupchan");
@@ -107,6 +107,21 @@ bool FGameRandomManagerPureTest::RunTest([[maybe_unused]] const FString& Paramet
 
     FGameRandomStream& RestoredLoot = RestoredManager.GetOrCreateStream(LootChannel);
     TestEqual(TEXT("两管理器流状态严格一致"), RestoredLoot.GetState(), LootStream.GetState());
+
+    {
+        const TSharedRef<FGameRandomStream> HeldCombat = RestoredManager.GetOrCreateStreamShared(CombatChannel);
+        const FGameRandomStream* OriginalPtr = &HeldCombat.Get();
+        const uint64 ExpectedCombatState = CombatStream.GetState();
+
+        RestoredManager.GetOrCreateStream(CombatChannel).NextUInt32();
+        FMemoryReader ReimportReader(Archive);
+        TestTrue(TEXT("二次 ImportStreams 导入成功"), RestoredManager.ImportStreams(ReimportReader));
+        TestTrue(
+            TEXT("ImportStreams 就地覆盖现有通道流状态而不替换 TSharedRef 物理实例"),
+            &RestoredManager.GetOrCreateStream(CombatChannel) == OriginalPtr
+        );
+        TestEqual(TEXT("原有 TSharedRef 句柄立即观测到导入恢复后的流状态"), HeldCombat->GetState(), ExpectedCombatState);
+    }
 
     TestTrue(TEXT("移除 Combat 通道成功"), Manager.RemoveStream(CombatChannel));
     TestEqual(TEXT("移除后通道数减少"), Manager.GetStreamCount(), 1);

@@ -74,7 +74,7 @@ bool FThrottledTickerSubsystemLifecycleAndRatesTest::RunTest([[maybe_unused]] co
 
     Subsystem->Tick(0.05f);
     TestEqual(TEXT("交错散布结合帧流逝超过 0.1s 阈值触发 1 次"), ThrottledCount, 1);
-    TestEqual(TEXT("触发时传递累计 DeltaTime（含初始交错相位与帧累积流逝）"), LastThrottledDelta, 0.145f);
+    TestNearlyEqual(TEXT("触发时传递真实累积流逝 DeltaTime (0.03+0.04+0.05=0.12s)"), LastThrottledDelta, 0.12f, 1e-4f);
 
     ThrottledHandle.SetInterval(0.05f);
     Subsystem->Tick(0.06f);
@@ -151,7 +151,11 @@ bool FThrottledTickerSubsystemOwnerGuardTest::RunTest([[maybe_unused]] const FSt
         TestFalse(TEXT("失效 Owner RegisterIntervalTick 返回非活跃句柄"), GuardSub->RegisterIntervalTick(DeadOwner, 0.1f, [](float) {}).IsActive());
 
         const TStatId StatId = GuardSub->GetStatId();
-        TestTrue(TEXT("GetStatId 可安全调用"), StatId.IsValidStat() || !StatId.IsValidStat());
+#if STATS
+        TestTrue(TEXT("STATS 模式下 GetStatId 返回有效 StatId"), StatId.IsValidStat());
+#else
+        TestFalse(TEXT("非 STATS 模式下 GetStatId 返回轻量空 StatId"), StatId.IsValidStat());
+#endif
 
         FThrottledTickScheduler& Sched = GuardSub->GetScheduler();
         TestFalse(TEXT("UnregisterTick(0) 返回 false"), Sched.UnregisterTick(0ULL));

@@ -1,6 +1,6 @@
 /**
  * @file FGameServiceLocator.h
- * @brief 纯 C++ 线程安全的轻量服务定位与依赖注入容器（零 RTTI，零 UObject 依赖）
+ * @brief 纯 C++ 线程安全的轻量服务定位与依赖注入容器（零 RTTI，支持 PIE 世界上下文隔离）
  */
 
 #pragma once
@@ -8,36 +8,58 @@
 #include "CoreMinimal.h"
 #include "Misc/ScopeRWLock.h"
 #include "Templates/SharedPointer.h"
+
+#include "Logging/GameCoreLog.h"
 #include "Types/FGameTypeFingerprint.h"
 
-GAMECORE_API DECLARE_LOG_CATEGORY_EXTERN(LogGameServiceLocator, Log, All);
+class UObject;
 
 /**
- * @brief 纯 C++ 线程安全服务定位器
- *
- * 专为脱离 UWorld/UGameInstance 约束的纯逻辑架构与多线程子系统设计：
- * 1. 纯接口依赖倒置，解耦模块间物理依赖；
- * 2. 基于 64 位无 RTTI 编译期类型指纹，消除虚函数反射与 RTTI 依赖；
- * 3. 支持类型隐式解析与显式 FName 命名服务双重寻址；
- * 4. 具名服务强类型指纹守卫，杜绝错误接口强转引发的未定义行为；
- * 5. 读写分离锁（FRWLock）保护高频并发只读解析。
+ * @brief 纯 C++ 线程安全服务定位器（支持全局根定位器与基于 WorldContextObject 的 PIE 隔离实例）
  */
 class GAMECORE_API FGameServiceLocator {
 public:
     FGameServiceLocator() = default;
-    ~FGameServiceLocator() = default;
+    ~FGameServiceLocator();
 
     FGameServiceLocator(const FGameServiceLocator&) = delete;
     FGameServiceLocator& operator=(const FGameServiceLocator&) = delete;
+    FGameServiceLocator(FGameServiceLocator&&) = delete;
+    FGameServiceLocator& operator=(FGameServiceLocator&&) = delete;
 
     /**
-     * @brief 获取全局单例服务定位器
-     * @return 引用实例
+     * @brief 获取服务定位器共享指针（支持 World 上下文隔离；推荐跨帧持有使用）
+     * @param WorldContextObject 关联的世界上下文对象（为空时返回全局根定位器）
+     * @return 服务定位器强引用共享指针
      */
-    static FGameServiceLocator& Get();
+    [[nodiscard]] static TSharedPtr<FGameServiceLocator> GetShared(const UObject* WorldContextObject = nullptr);
 
     /**
-     * @brief 注册基于抽象接口类型或指定服务名的单例服务
+     * @brief 获取全局或世界隔离的服务定位器引用
+     * @param WorldContextObject 关联的世界上下文对象（为空时返回全局根定位器）
+     * @return 服务定位器引用
+     */
+    [[nodiscard]] static FGameServiceLocator& Get(const UObject* WorldContextObject = nullptr);
+
+    /**
+     * @brief 模块启动时在主线程初始化世界销毁清理委托
+     */
+    static void InitializeWorldCleanup();
+
+#if WITH_AUTOMATION_TESTS
+    /**
+     * @brief 清空所有已缓存的 World 隔离服务定位器（专供自动化测试清理）
+     */
+    static void ClearWorldLocatorsForTesting();
+#endif
+
+    /**
+     * @brief 模块卸载清理：解绑世界销毁全局委托、释放全部 World 定位器并重置全局根定位器
+     */
+    static void Shutdown();
+
+    /**
+     * @brief 注册基于抽象接口类型或指定服务名的单例服务（被覆盖的旧实例将在写锁外安全析构）
      * @tparam TInterface 抽象接口类型
      * @param ServiceInstance 服务实现实例的线程安全共享引用
      * @param ServiceName 可选具名服务标识（为 NAME_None 时注册为类型单例服务）
@@ -47,14 +69,50 @@ public:
         TSharedRef<TInterface, ESPMode::ThreadSafe> ServiceInstance,
         FName ServiceName = NAME_None
     ) {
-        TSharedPtr<TInterface, ESPMode::ThreadSafe> TypedPtr = ServiceInstance;
-        TSharedPtr<void, ESPMode::ThreadSafe> VoidPtr = StaticCastSharedPtr<void>(TypedPtr);
+        const TSharedPtr<TInterface, ESPMode::ThreadSafe> InterfacePtr = ServiceInstance;
+        TSharedPtr<void, ESPMode::ThreadSafe> VoidPtr = StaticCastSharedPtr<void>(InterfacePtr);
         const uint64 ServiceId = Game::Core::GetTypeFingerprint<TInterface>();
-        FWriteScopeLock WriteLock(Lock);
-        if (ServiceName.IsNone()) {
-            TypeServices.Add(ServiceId, MoveTemp(VoidPtr));
+        TSharedPtr<void, ESPMode::ThreadSafe> RetiredInstance;
+        bool bOverwrote = false;
+
+        {
+            FWriteScopeLock WriteLock(Lock);
+            if (ServiceName.IsNone()) {
+                if (TSharedPtr<void, ESPMode::ThreadSafe>* Existing = TypeServices.Find(ServiceId)) {
+                    RetiredInstance = MoveTemp(*Existing);
+                    *Existing = MoveTemp(VoidPtr);
+                    bOverwrote = true;
+                } else {
+                    TypeServices.Add(ServiceId, MoveTemp(VoidPtr));
+                }
+            } else {
+                if (FNamedServiceEntry* Existing = NamedServices.Find(ServiceName)) {
+                    RetiredInstance = MoveTemp(Existing->Instance);
+                    Existing->TypeId = ServiceId;
+                    Existing->Instance = MoveTemp(VoidPtr);
+                    bOverwrote = true;
+                } else {
+                    NamedServices.Add(ServiceName, FNamedServiceEntry{ServiceId, MoveTemp(VoidPtr)});
+                }
+            }
+        }
+
+        if (bOverwrote) {
+            GAMECORE_LOG(
+                LogGameCore,
+                Warning,
+                TEXT("【服务定位器】覆盖已注册服务：服务名=[%s]，类型指纹=%llu。"),
+                *ServiceName.ToString(),
+                ServiceId
+            );
         } else {
-            NamedServices.Add(ServiceName, FNamedServiceEntry{ServiceId, MoveTemp(VoidPtr)});
+            GAMECORE_LOG(
+                LogGameCore,
+                Verbose,
+                TEXT("【服务定位器】注册服务：服务名=[%s]，类型指纹=%llu。"),
+                *ServiceName.ToString(),
+                ServiceId
+            );
         }
     }
 
@@ -68,21 +126,32 @@ public:
     [[nodiscard]] TSharedPtr<TInterface, ESPMode::ThreadSafe> Resolve(FName ServiceName = NAME_None) const {
         const uint64 ServiceId = Game::Core::GetTypeFingerprint<TInterface>();
         FReadScopeLock ReadLock(Lock);
+
         if (ServiceName.IsNone()) {
-            if (const auto* Found = TypeServices.Find(ServiceId)) {
+            if (const TSharedPtr<void, ESPMode::ThreadSafe>* Found = TypeServices.Find(ServiceId)) {
                 return StaticCastSharedPtr<TInterface>(*Found);
             }
-        } else {
-            if (const auto* Found = NamedServices.Find(ServiceName)) {
-                if (Found->TypeId == ServiceId) {
-                    return StaticCastSharedPtr<TInterface>(Found->Instance);
-                }
-                UE_LOG(LogGameServiceLocator, Warning,
-                    TEXT("FGameServiceLocator: 具名服务 [%s] 类型指纹不匹配！期望指纹=%llu, 实际指纹=%llu"),
-                    *ServiceName.ToString(), ServiceId, Found->TypeId);
-            }
+            GAMECORE_LOG(LogGameCore, Verbose, TEXT("【服务定位器】未找到类型服务：指纹=%llu。"), ServiceId);
+            return nullptr;
         }
-        return nullptr;
+
+        const FNamedServiceEntry* Found = NamedServices.Find(ServiceName);
+        if (Found == nullptr) {
+            GAMECORE_LOG(LogGameCore, Verbose, TEXT("【服务定位器】未找到具名服务：服务名=[%s]。"), *ServiceName.ToString());
+            return nullptr;
+        }
+        if (Found->TypeId != ServiceId) {
+            GAMECORE_LOG(
+                LogGameCore,
+                Warning,
+                TEXT("【服务定位器】具名服务 [%s] 类型指纹不匹配：期望指纹=%llu，实际指纹=%llu。"),
+                *ServiceName.ToString(),
+                ServiceId,
+                Found->TypeId
+            );
+            return nullptr;
+        }
+        return StaticCastSharedPtr<TInterface>(Found->Instance);
     }
 
     /**
@@ -95,9 +164,12 @@ public:
     [[nodiscard]] TSharedRef<TInterface, ESPMode::ThreadSafe> ResolveRequired(FName ServiceName = NAME_None) const {
         TSharedPtr<TInterface, ESPMode::ThreadSafe> Resolved = Resolve<TInterface>(ServiceName);
         const uint64 ServiceId = Game::Core::GetTypeFingerprint<TInterface>();
-        checkf(Resolved.IsValid(),
-            TEXT("FGameServiceLocator: 无法解析必需的服务 [%s] (类型指纹: %llu)"),
-            *ServiceName.ToString(), ServiceId);
+        checkf(
+            Resolved.IsValid(),
+            TEXT("FGameServiceLocator 无法解析必需服务 [%s]（类型指纹=%llu）"),
+            *ServiceName.ToString(),
+            ServiceId
+        );
         return Resolved.ToSharedRef();
     }
 
@@ -114,45 +186,58 @@ public:
     }
 
     /**
-     * @brief 查询具名服务是否已注册
+     * @brief 查询指定名称且匹配接口类型指纹的具名服务是否已注册
+     * @tparam TInterface 抽象接口类型
      * @param ServiceName 具名服务标识
-     * @return 已注册返回 true
+     * @return 存在且类型匹配返回 true
      */
+    template <typename TInterface>
     [[nodiscard]] bool HasService(FName ServiceName) const {
         if (ServiceName.IsNone()) {
             return false;
         }
+        const uint64 ServiceId = Game::Core::GetTypeFingerprint<TInterface>();
         FReadScopeLock ReadLock(Lock);
-        return NamedServices.Contains(ServiceName);
+        const FNamedServiceEntry* Found = NamedServices.Find(ServiceName);
+        return Found != nullptr && Found->TypeId == ServiceId;
     }
 
     /**
-     * @brief 注销类型单例服务
+     * @brief 查询具名服务是否已注册（不校验具体接口类型）
+     * @param ServiceName 具名服务标识
+     * @return 已注册返回 true
+     */
+    [[nodiscard]] bool HasService(FName ServiceName) const;
+
+    /**
+     * @brief 注销类型单例服务（被注销实例将在写锁外安全析构）
      * @tparam TInterface 抽象接口类型
      * @return 成功移除返回 true，未找到返回 false
      */
     template <typename TInterface>
     bool UnregisterService() {
         const uint64 ServiceId = Game::Core::GetTypeFingerprint<TInterface>();
-        FWriteScopeLock WriteLock(Lock);
-        return TypeServices.Remove(ServiceId) > 0;
+        TSharedPtr<void, ESPMode::ThreadSafe> RetiredInstance;
+        bool bRemoved = false;
+        {
+            FWriteScopeLock WriteLock(Lock);
+            bRemoved = TypeServices.RemoveAndCopyValue(ServiceId, RetiredInstance);
+        }
+        if (bRemoved) {
+            GAMECORE_LOG(LogGameCore, Verbose, TEXT("【服务定位器】注销类型服务：指纹=%llu。"), ServiceId);
+        }
+        return bRemoved;
     }
 
     /**
-     * @brief 注销具名服务
+     * @brief 注销具名服务（被注销实例将在写锁外安全析构）
      * @param ServiceName 具名服务标识
      * @return 成功移除返回 true，未找到返回 false
      */
-    bool UnregisterService(FName ServiceName) {
-        if (ServiceName.IsNone()) {
-            return false;
-        }
-        FWriteScopeLock WriteLock(Lock);
-        return NamedServices.Remove(ServiceName) > 0;
-    }
+    bool UnregisterService(FName ServiceName);
 
     /**
-     * @brief 清空重置所有服务（供会话结束或单元测试清理）
+     * @brief 清空重置所有服务（旧服务实例移出写锁外析构，供会话结束或单元测试清理）
      */
     void Reset();
 

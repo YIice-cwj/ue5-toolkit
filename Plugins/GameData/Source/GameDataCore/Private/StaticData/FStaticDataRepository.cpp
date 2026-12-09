@@ -45,23 +45,23 @@ void FStaticDataRepository::Reset() noexcept {
  * @param FilePath 目标文件绝对路径
  * @return 成功返回 Success；编码或写盘失败返回含 Game::DataErrorCodes 的 Failure
  */
-TGameStatusResult<void> FStaticDataRepository::ExportToFile(const FString& FilePath) const {
+TGameResult<void> FStaticDataRepository::ExportToFile(const FString& FilePath) const {
     TGameResult<TArray<uint8>, EStaticDataBinError> EncodeResult = FStaticDataBinCodec::Encode(Tables);
     if (EncodeResult.IsFailure()) {
         const EStaticDataBinError ErrorCode = EncodeResult.GetError();
         GAME_LOG(Error, TEXT("【静态数据仓库】导出二进制失败：编码器异常 (%s, 路径: %s)。"),
             *FStaticDataBinCodec::DescribeError(ErrorCode), *FilePath);
-        return TGameStatusResult<void>::Failure(FStaticDataBinCodec::MakeError(ErrorCode));
+        return TGameResult<void>::Failure(FStaticDataBinCodec::MakeError(ErrorCode));
     }
 
     const TArray<uint8>& FileBytes = EncodeResult.GetValue();
     if (!FFileHelper::SaveArrayToFile(FileBytes, *FilePath)) {
         GAME_LOG(Error, TEXT("【静态数据仓库】导出二进制失败：写盘 I/O 错误 (路径: %s)。"), *FilePath);
-        return TGameStatusResult<void>::Failure(FStaticDataBinCodec::MakeError(EStaticDataBinError::IoFailure));
+        return TGameResult<void>::Failure(FStaticDataBinCodec::MakeError(EStaticDataBinError::IoFailure));
     }
     GAME_LOG(Log, TEXT("【静态数据仓库】导出二进制成功: 表数量=%d, 字节大小=%d (路径: %s)。"),
         Tables.Num(), FileBytes.Num(), *FilePath);
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /**
@@ -69,11 +69,11 @@ TGameStatusResult<void> FStaticDataRepository::ExportToFile(const FString& FileP
  * @param FilePath 源文件绝对路径
  * @return 成功返回装载表数，失败返回含 Game::DataErrorCodes 的 Failure
  */
-TGameStatusResult<int32> FStaticDataRepository::ImportFromFile(const FString& FilePath) {
+TGameResult<int32> FStaticDataRepository::ImportFromFile(const FString& FilePath) {
     TArray<uint8> FileBytes;
     if (!FFileHelper::LoadFileToArray(FileBytes, *FilePath)) {
         GAME_LOG(Warning, TEXT("【静态数据仓库】导入二进制失败：文件不存在或无法读取 (路径: %s)。"), *FilePath);
-        return TGameStatusResult<int32>::Failure(FStaticDataBinCodec::MakeError(EStaticDataBinError::IoFailure));
+        return TGameResult<int32>::Failure(FStaticDataBinCodec::MakeError(EStaticDataBinError::IoFailure));
     }
 
     TGameResult<TMap<FName, FStaticDataBinaryTable>, EStaticDataBinError> DecodeResult = FStaticDataBinCodec::Decode(FileBytes);
@@ -81,13 +81,13 @@ TGameStatusResult<int32> FStaticDataRepository::ImportFromFile(const FString& Fi
         const EStaticDataBinError ErrorCode = DecodeResult.GetError();
         GAME_LOG(Warning, TEXT("【静态数据仓库】导入二进制失败：%s (路径: %s)。"),
             *FStaticDataBinCodec::DescribeError(ErrorCode), *FilePath);
-        return TGameStatusResult<int32>::Failure(FStaticDataBinCodec::MakeError(ErrorCode));
+        return TGameResult<int32>::Failure(FStaticDataBinCodec::MakeError(ErrorCode));
     }
 
     Tables = DecodeResult.ExtractValue();
     GAME_LOG(Log, TEXT("【静态数据仓库】导入二进制成功: 成功装载 %d 张表 (路径: %s)。"),
         Tables.Num(), *FilePath);
-    return TGameStatusResult<int32>::Success(Tables.Num());
+    return TGameResult<int32>::Success(Tables.Num());
 }
 
 /**

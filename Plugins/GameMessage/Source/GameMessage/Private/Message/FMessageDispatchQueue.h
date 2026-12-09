@@ -55,7 +55,7 @@ public:
      * @param BroadcastTask 待执行任务闭包
      * @return 成功入队返回 Success，关闭态或空任务返回 Failure
      */
-    TGameStatusResult<void> Enqueue(TUniqueFunction<void()> BroadcastTask);
+    TGameResult<void> Enqueue(TUniqueFunction<void()> BroadcastTask);
 
     /**
      * @brief 在主线程立即排空并串行执行所有已入队广播任务（采用 seq_cst 防止弱内存序丢唤醒）

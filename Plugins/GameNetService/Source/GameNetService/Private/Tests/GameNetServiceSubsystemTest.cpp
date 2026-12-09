@@ -159,7 +159,7 @@ bool FGameNetServiceSubsystemEndToEndTest::RunTest([[maybe_unused]] const FStrin
 
     ENetRequestResult DisconnectedRpcResult = ENetRequestResult::Success;
     const FGameNetTestPurchaseReq DummyReq;
-    const TGameStatusResult<uint32> DisconnectedSendRes =
+    const TGameResult<uint32> DisconnectedSendRes =
         NetService.SendStructRequest<FGameNetTestPurchaseReq, FGameNetTestPurchaseRsp>(
             5001,
             5002,
@@ -185,7 +185,7 @@ bool FGameNetServiceSubsystemEndToEndTest::RunTest([[maybe_unused]] const FStrin
         5001,
         5002,
         [&NetService](const FNetPacketHeader&, TConstArrayView<uint8> ReqBytes) -> TOptional<TArray<uint8>> {
-            const TGameStatusResult<FGameNetTestPurchaseReq> Req =
+            const TGameResult<FGameNetTestPurchaseReq> Req =
                 NetService.GetSerializer()->DeserializeStruct<FGameNetTestPurchaseReq>(ReqBytes);
             if (Req.IsFailure()) {
                 return NullOpt;
@@ -205,7 +205,7 @@ bool FGameNetServiceSubsystemEndToEndTest::RunTest([[maybe_unused]] const FStrin
             Rsp.GrantedSerialNumbers = {701, 702};
             Rsp.BonusItem.ItemCode = FName(TEXT("BonusGem"));
             Rsp.BonusItem.Quantity = Req.GetValue().BuyCount;
-            const TGameStatusResult<TArray<uint8>> EncodedRsp = NetService.GetSerializer()->SerializeStruct(Rsp);
+            const TGameResult<TArray<uint8>> EncodedRsp = NetService.GetSerializer()->SerializeStruct(Rsp);
             return EncodedRsp.IsSuccess() ? EncodedRsp.GetValue() : TOptional<TArray<uint8>>{};
         }
     );
@@ -241,7 +241,7 @@ bool FGameNetServiceSubsystemEndToEndTest::RunTest([[maybe_unused]] const FStrin
             FGameNetTestPurchaseReq InnerReq;
             InnerReq.ShopItemId = 4321;
             (void)NetService.SendStruct(5091, InnerReq);
-            const TGameStatusResult<FGameNetTestPurchaseReq> OuterDecoded =
+            const TGameResult<FGameNetTestPurchaseReq> OuterDecoded =
                 NetService.GetSerializer()->DeserializeStruct<FGameNetTestPurchaseReq>(OuterBytes);
             if (OuterDecoded.IsSuccess()) {
                 ReentrantOuterCapturedId = OuterDecoded.GetValue().ShopItemId;
@@ -253,7 +253,7 @@ bool FGameNetServiceSubsystemEndToEndTest::RunTest([[maybe_unused]] const FStrin
         5091,
         0,
         [&NetService, &ReentrantInnerCapturedId](const FNetPacketHeader&, TConstArrayView<uint8> InnerBytes) -> TOptional<TArray<uint8>> {
-            const TGameStatusResult<FGameNetTestPurchaseReq> InnerDecoded =
+            const TGameResult<FGameNetTestPurchaseReq> InnerDecoded =
                 NetService.GetSerializer()->DeserializeStruct<FGameNetTestPurchaseReq>(InnerBytes);
             if (InnerDecoded.IsSuccess()) {
                 ReentrantInnerCapturedId = InnerDecoded.GetValue().ShopItemId;
@@ -277,7 +277,7 @@ bool FGameNetServiceSubsystemEndToEndTest::RunTest([[maybe_unused]] const FStrin
             TConstArrayView<uint8> Payload
         ) -> TOptional<TArray<uint8>> {
             ++RemoteLogHits;
-            const TGameStatusResult<FGameRemoteLogEntry> Deserialized =
+            const TGameResult<FGameRemoteLogEntry> Deserialized =
                 NetService.GetSerializer()->DeserializeStruct<FGameRemoteLogEntry>(Payload);
             if (Deserialized.IsSuccess()) {
                 CapturedRemoteLog = Deserialized.GetValue();
@@ -313,7 +313,7 @@ bool FGameNetServiceSubsystemEndToEndTest::RunTest([[maybe_unused]] const FStrin
 
     ENetRequestResult RpcStatus = ENetRequestResult::SendFailed;
     FGameNetTestPurchaseRsp CapturedRsp;
-    const TGameStatusResult<uint32> AssignedSeq = NetService.SendStructRequest<FGameNetTestPurchaseReq, FGameNetTestPurchaseRsp>(
+    const TGameResult<uint32> AssignedSeq = NetService.SendStructRequest<FGameNetTestPurchaseReq, FGameNetTestPurchaseRsp>(
         5001,
         5002,
         PurchaseReq,
@@ -374,7 +374,7 @@ bool FGameNetServiceSubsystemEndToEndTest::RunTest([[maybe_unused]] const FStrin
     );
     ENetRequestResult MidSendCancelResult = ENetRequestResult::Success;
     int32 MidSendCallbackCount = 0;
-    const TGameStatusResult<uint32> MidSendRes = NetService.SendRawRequest(
+    const TGameResult<uint32> MidSendRes = NetService.SendRawRequest(
         5092,
         5093,
         {},
@@ -463,7 +463,7 @@ bool FGameNetServiceSubsystemEndToEndTest::RunTest([[maybe_unused]] const FStrin
 
     FCancellationTokenSource WorkerReqCancelSource;
     ENetRequestResult WorkerCancelStatus = ENetRequestResult::Success;
-    const TGameStatusResult<uint32> WorkerReqRes = NetService.SendRawRequest(
+    const TGameResult<uint32> WorkerReqRes = NetService.SendRawRequest(
         5098u,
         5099u,
         {},
@@ -490,7 +490,7 @@ bool FGameNetServiceSubsystemEndToEndTest::RunTest([[maybe_unused]] const FStrin
     );
     ENetRequestResult MidSendDropResult = ENetRequestResult::Success;
     int32 MidSendDropHits = 0;
-    const TGameStatusResult<uint32> MidSendDropRes = NetService.SendRawRequest(
+    const TGameResult<uint32> MidSendDropRes = NetService.SendRawRequest(
         5094,
         5095,
         {},
@@ -566,7 +566,7 @@ bool FGameNetServiceSubsystemCoroTest::RunTest([[maybe_unused]] const FString& P
             if (bDropReplies) {
                 return NullOpt;
             }
-            const TGameStatusResult<FGameNetTestPurchaseReq> Req =
+            const TGameResult<FGameNetTestPurchaseReq> Req =
                 NetService.GetSerializer()->DeserializeStruct<FGameNetTestPurchaseReq>(ReqBytes);
             if (Req.IsFailure()) {
                 return NullOpt;
@@ -576,7 +576,7 @@ bool FGameNetServiceSubsystemCoroTest::RunTest([[maybe_unused]] const FString& P
             Rsp.RemainingGold = 10000 - Req.GetValue().BuyCount * 250;
             Rsp.DiscountRate = 0.9f;
             Rsp.ReceiptMessage = FString::Printf(TEXT("Item_%d_OK"), Req.GetValue().ShopItemId);
-            const TGameStatusResult<TArray<uint8>> EncodedRsp = NetService.GetSerializer()->SerializeStruct(Rsp);
+            const TGameResult<TArray<uint8>> EncodedRsp = NetService.GetSerializer()->SerializeStruct(Rsp);
             return EncodedRsp.IsSuccess() ? EncodedRsp.GetValue() : TOptional<TArray<uint8>>{};
         }
     );
@@ -747,9 +747,9 @@ namespace {
  */
 class FStallingConnectTransport final : public INetTransport {
 public:
-    TGameStatusResult<void> Connect(const FString& Endpoint) override {
+    TGameResult<void> Connect(const FString& Endpoint) override {
         if (Endpoint.IsEmpty()) {
-            return TGameStatusResult<void>::Failure(
+            return TGameResult<void>::Failure(
                 Game::ModuleId::Net,
                 Game::NetErrorCodes::InvalidEndpoint,
                 TEXT("Empty endpoint")
@@ -758,7 +758,7 @@ public:
         ++ConnectCount;
         CurrentState = ENetConnectionState::Connecting;
         StateChangedEvent.Broadcast(CurrentState);
-        return TGameStatusResult<void>::Success();
+        return TGameResult<void>::Success();
     }
 
     void Disconnect(int32 ReasonCode, const FString& ReasonDetail) override {
@@ -771,8 +771,8 @@ public:
         StateChangedEvent.Broadcast(CurrentState);
     }
 
-    TGameStatusResult<void> Send(const FNetPacketHeader&, TConstArrayView<uint8>) override {
-        return TGameStatusResult<void>::Failure(
+    TGameResult<void> Send(const FNetPacketHeader&, TConstArrayView<uint8>) override {
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::NotConnected,
             TEXT("Not connected")
@@ -881,14 +881,14 @@ public:
      * @param OutBytes 输出字节缓冲
      * @return 成功或注入失败态
      */
-    [[nodiscard]] TGameStatusResult<void> SerializeToBuffer(
+    [[nodiscard]] TGameResult<void> SerializeToBuffer(
         const void* StructData,
         const UStruct* StructType,
         TArray<uint8>& OutBytes
     ) const override {
         if (bFailSerialize) {
             OutBytes.Reset();
-            return TGameStatusResult<void>::Failure(
+            return TGameResult<void>::Failure(
                 Game::ModuleId::Net,
                 Game::NetErrorCodes::SerializationFailed,
                 TEXT("InjectedSerializeFailure")
@@ -904,13 +904,13 @@ public:
      * @param OutStructData 目标结构体内存首地址
      * @return 成功或注入失败态
      */
-    [[nodiscard]] TGameStatusResult<void> Deserialize(
+    [[nodiscard]] TGameResult<void> Deserialize(
         TConstArrayView<uint8> InBytes,
         const UStruct* StructType,
         void* OutStructData
     ) const override {
         if (bFailDeserialize) {
-            return TGameStatusResult<void>::Failure(
+            return TGameResult<void>::Failure(
                 Game::ModuleId::Net,
                 Game::NetErrorCodes::SerializationFailed,
                 TEXT("InjectedDeserializeFailure")
@@ -942,17 +942,17 @@ public:
     FOnNetPacketReceived PacketReceivedEvent;
     FOnNetTransportError TransportErrorEvent;
 
-    TGameStatusResult<void> Connect(const FString&) override {
+    TGameResult<void> Connect(const FString&) override {
         State = ENetConnectionState::Connected;
-        return TGameStatusResult<void>::Success();
+        return TGameResult<void>::Success();
     }
 
     void Disconnect(int32, const FString&) override {
         State = ENetConnectionState::Disconnected;
     }
 
-    TGameStatusResult<void> Send(const FNetPacketHeader&, TConstArrayView<uint8>) override {
-        return TGameStatusResult<void>::Failure(
+    TGameResult<void> Send(const FNetPacketHeader&, TConstArrayView<uint8>) override {
+        return TGameResult<void>::Failure(
             Game::ModuleId::Net,
             Game::NetErrorCodes::InvalidPacketHeader,
             TEXT("InjectedConnectedSendFailure")
@@ -1069,7 +1069,7 @@ bool FGameNetServiceBoundaryAndSerializerFaultTest::RunTest([[maybe_unused]] con
     FCancellationTokenSource PreCancelSrc;
     PreCancelSrc.Cancel();
     ENetRequestResult SyncReqResult = ENetRequestResult::Success;
-    const TGameStatusResult<uint32> CancelledSyncReq = NetService.SendStructRequest<FGameNetTestPurchaseReq, FGameNetTestPurchaseRsp>(
+    const TGameResult<uint32> CancelledSyncReq = NetService.SendStructRequest<FGameNetTestPurchaseReq, FGameNetTestPurchaseRsp>(
         5001u,
         5002u,
         Req,
@@ -1104,7 +1104,7 @@ bool FGameNetServiceBoundaryAndSerializerFaultTest::RunTest([[maybe_unused]] con
     TestTrue(TEXT("注销结构体推送处理器成功"), NetService.UnregisterHandler(5099u, StructHandlerId));
 
     ENetRequestResult SyncDeserResult = ENetRequestResult::Success;
-    const TGameStatusResult<uint32> DeserReqId = NetService.SendStructRequest<FGameNetTestPurchaseReq, FGameNetTestPurchaseRsp>(
+    const TGameResult<uint32> DeserReqId = NetService.SendStructRequest<FGameNetTestPurchaseReq, FGameNetTestPurchaseRsp>(
         5001u,
         5002u,
         Req,
@@ -1141,7 +1141,7 @@ bool FGameNetServiceBoundaryAndSerializerFaultTest::RunTest([[maybe_unused]] con
     (void)RunNullDispatchAwaiterCoro(bPostAwaitReached);
     TestFalse(TEXT("空 DispatchFn 的 TNetRequestStructAwaiter 立即熔断销毁协程帧"), bPostAwaitReached);
 
-    const TGameStatusResult<uint32> NullCbRes = NetService.SendStructRequest<FGameNetTestPurchaseReq, FGameNetTestPurchaseRsp>(
+    const TGameResult<uint32> NullCbRes = NetService.SendStructRequest<FGameNetTestPurchaseReq, FGameNetTestPurchaseRsp>(
         5001u,
         5002u,
         Req,
@@ -1167,7 +1167,7 @@ bool FGameNetServiceBoundaryAndSerializerFaultTest::RunTest([[maybe_unused]] con
     );
 
     ENetRequestResult RawPreCancelResult = ENetRequestResult::Success;
-    const TGameStatusResult<uint32> RawPreCancelRes = NetService.SendRawRequest(
+    const TGameResult<uint32> RawPreCancelRes = NetService.SendRawRequest(
         5001u,
         5002u,
         TConstArrayView<uint8>{},
@@ -1183,7 +1183,7 @@ bool FGameNetServiceBoundaryAndSerializerFaultTest::RunTest([[maybe_unused]] con
     const TSharedRef<FFaultySendConnectedTransport> FaultSendTransport = MakeShared<FFaultySendConnectedTransport>();
     NetService.SetTransport(FaultSendTransport);
     ENetRequestResult RawSendFailResult = ENetRequestResult::Success;
-    const TGameStatusResult<uint32> RawSendFailRes = NetService.SendRawRequest(
+    const TGameResult<uint32> RawSendFailRes = NetService.SendRawRequest(
         5001u,
         5002u,
         TConstArrayView<uint8>{},

@@ -25,6 +25,11 @@ struct FSimpleMotionState {
     }
 };
 
+struct FNonTrivialSnapshotState {
+    FString Label;
+    int32 Tag = 0;
+};
+
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
@@ -211,6 +216,26 @@ bool TRewindSnapshotBufferBasicAndInterpolationTest::RunTest([[maybe_unused]] co
     FSimpleMotionState EmplacedInterp;
     TestTrue(TEXT("GetInterpolatedSnapshot 成功计算"), Buffer.GetInterpolatedSnapshot(15.0, EmplacedInterp, &FSimpleMotionState::Lerp));
     TestEqual(TEXT("插值血量正确"), EmplacedInterp.Health, 49.0f);
+
+    TRewindSnapshotBuffer<FNonTrivialSnapshotState, 4> StringBuffer;
+    StringBuffer.EmplaceSnapshot(1.0, 100ULL, FString(TEXT("Frame100")), 100);
+    StringBuffer.EmplaceSnapshot(2.0, 101ULL, FString(TEXT("Frame101")), 101);
+    StringBuffer.EmplaceSnapshot(3.0, 102ULL, FString(TEXT("Frame102")), 102);
+
+    const int32 RewoundCount = StringBuffer.RewindToFrame(100ULL);
+    TestEqual(TEXT("RewindToFrame(100) 精确裁除 2 个未来预测快照"), RewoundCount, 2);
+    TestEqual(TEXT("RewindToFrame(100) 后保留快照数量为 1"), StringBuffer.Num(), 1);
+    TestNotNull(TEXT("RewindToFrame 后最新快照仍有效"), StringBuffer.PeekLatestSnapshot());
+    if (StringBuffer.PeekLatestSnapshot() != nullptr) {
+        TestEqual(TEXT("RewindToFrame 后最新快照标签恢复为 Frame100"), StringBuffer.PeekLatestSnapshot()->Label, FString(TEXT("Frame100")));
+    }
+    FNonTrivialSnapshotState QueriedStringSnapshot;
+    TestFalse(TEXT("被裁剪的未来帧 101 不再命中"), StringBuffer.GetSnapshotAtFrame(101ULL, QueriedStringSnapshot));
+    TestTrue(TEXT("保留帧 100 依然命中"), StringBuffer.GetSnapshotAtFrame(100ULL, QueriedStringSnapshot));
+
+    StringBuffer.Clear();
+    TestTrue(TEXT("非平凡快照缓冲区 Clear 后为空"), StringBuffer.IsEmpty());
+    TestEqual(TEXT("Clear 后条目数归零"), StringBuffer.Num(), 0);
 
     return true;
 }

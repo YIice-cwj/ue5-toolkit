@@ -24,7 +24,7 @@ int32 FGameInputBindingUtils::UnbindHandles(
     return RemovedCount;
 }
 
-TGameStatusResult<void> FGameInputBindingUtils::ResolveActionForBinding(
+TGameResult<void> FGameInputBindingUtils::ResolveActionForBinding(
     const UEnhancedInputComponent* InputComponent,
     const UGameInputConfig* Config,
     const FGameplayTag& ActionTag,
@@ -32,7 +32,7 @@ TGameStatusResult<void> FGameInputBindingUtils::ResolveActionForBinding(
 ) {
     OutAction = nullptr;
     if (!IsValid(InputComponent)) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Input,
             Game::InputErrorCodes::InputComponentNotFound,
             TEXT("UEnhancedInputComponent is null or invalid.")
@@ -40,7 +40,7 @@ TGameStatusResult<void> FGameInputBindingUtils::ResolveActionForBinding(
     }
 
     if (!IsValid(Config) || !ActionTag.IsValid()) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Input,
             Game::InputErrorCodes::InvalidArgument,
             TEXT("UGameInputConfig or ActionTag is invalid.")
@@ -49,12 +49,12 @@ TGameStatusResult<void> FGameInputBindingUtils::ResolveActionForBinding(
 
     OutAction = Config->FindActionByTag(ActionTag);
     if (!IsValid(OutAction)) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Input,
             Game::InputErrorCodes::ActionNotFound,
             FString::Printf(TEXT("ActionTag '%s' not found in config."), *ActionTag.ToString())
         );
     }
 
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }

@@ -1,10 +1,6 @@
 /**
  * @file FObserverSubscription.h
  * @brief RAII 订阅守卫（FValueObserver / FListenerHub / FConfigRegistry 共用）
- *
- * 设计思路：订阅守卫持 TWeakPtr<FObserverStateBase> 弱引用——观察者先销毁时守卫析构安全跳过；
- * 退订按唯一 uint64 订阅 ID 匹配（TFunction 无可靠 operator==，按值匹配不可用）；
- * 观察者本身为值语义对象（可作全局/子系统成员/栈对象），内部状态由共享指针持有。
  */
 
 #pragma once
@@ -12,13 +8,10 @@
 #include "CoreMinimal.h"
 #include "Listener/FObserverStateBase.h"
 
-template<typename T>
-class FObserverState;
-
 /**
  * @brief RAII 订阅守卫：析构自动注销；禁止拷贝，允许移动
  *
- * 使用方式：Subscribe 返回后必须由业务方持有，销毁守卫即注销监听。
+ * 使用方式：所有 Subscribe* 返回值均标有 [[nodiscard]]，业务方必须持有守卫实例，销毁即自动注销监听。
  */
 class [[nodiscard]] GAMECORE_API FObserverSubscription {
 public:
@@ -55,7 +48,7 @@ public:
      * @brief 布尔显式类型转换操作符
      * @return 订阅有效返回 true
      */
-    explicit operator bool() const noexcept {
+    [[nodiscard]] explicit operator bool() const noexcept {
         return IsActive();
     }
 

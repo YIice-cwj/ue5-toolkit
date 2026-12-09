@@ -77,7 +77,7 @@ public:
      * @return 广播成功返回 Success，通道无效或反射元数据为空返回带 Game::ModuleId::Message 的 Failure
      */
     template <CGameplayMessageStruct TMessageStructType>
-    TGameStatusResult<void> BroadcastMessage(FGameplayTag Channel, const TMessageStructType& Message);
+    TGameResult<void> BroadcastMessage(FGameplayTag Channel, const TMessageStructType& Message);
 
     /**
      * @brief 线程安全异步入队强类型消息（支持任意工作线程调用，经无锁 MPSC 队列合并投递至 GameThread 串行派发）
@@ -87,7 +87,7 @@ public:
      * @return 成功入队返回 Success，通道无效或子系统关闭返回带 Game::ModuleId::Message 的 Failure
      */
     template <CGameplayMessageStruct TMessageStructType>
-    TGameStatusResult<void> EnqueueMessage(FGameplayTag Channel, TMessageStructType Message);
+    TGameResult<void> EnqueueMessage(FGameplayTag Channel, TMessageStructType Message);
 
     /**
      * @brief 在主线程立即排空并派发所有跨线程待处理消息队列
@@ -185,28 +185,28 @@ private:
 
     void UnregisterListenerInternal(FGameplayTag Channel, int64 ListenerId);
 
-    TGameStatusResult<void> BroadcastMessageInternal(
+    TGameResult<void> BroadcastMessageInternal(
         FGameplayTag Channel,
         const UScriptStruct* StructType,
         const void* Payload
     );
 
-    TGameStatusResult<void> EnqueuePendingBroadcast(TUniqueFunction<void()> BroadcastTask);
+    TGameResult<void> EnqueuePendingBroadcast(TUniqueFunction<void()> BroadcastTask);
 
 private:
     TSharedPtr<FImpl> Impl;
 };
 
 template <CGameplayMessageStruct TMessageStructType>
-TGameStatusResult<void> UGameplayMessageSubsystem::BroadcastMessage(FGameplayTag Channel, const TMessageStructType& Message) {
+TGameResult<void> UGameplayMessageSubsystem::BroadcastMessage(FGameplayTag Channel, const TMessageStructType& Message) {
     const UScriptStruct* StructType = TBaseStructure<TMessageStructType>::Get();
     return BroadcastMessageInternal(Channel, StructType, &Message);
 }
 
 template <CGameplayMessageStruct TMessageStructType>
-TGameStatusResult<void> UGameplayMessageSubsystem::EnqueueMessage(FGameplayTag Channel, TMessageStructType Message) {
+TGameResult<void> UGameplayMessageSubsystem::EnqueueMessage(FGameplayTag Channel, TMessageStructType Message) {
     if (!Channel.IsValid()) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Message,
             Game::MessageErrorCodes::InvalidChannel,
             TEXT("消息通道标签无效")

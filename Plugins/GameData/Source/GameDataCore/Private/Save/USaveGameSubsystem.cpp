@@ -131,24 +131,24 @@ bool USaveGameSubsystem::K2_SaveGameToSlot(const FString& SlotName) {
  * @param SlotName 目标存档槽位名称
  * @return 成功返回 Success，失败返回含 Game::DataErrorCodes 的 Failure
  */
-TGameStatusResult<void> USaveGameSubsystem::SaveGameToSlot(const FString& SlotName) {
+TGameResult<void> USaveGameSubsystem::SaveGameToSlot(const FString& SlotName) {
     if (!IsSlotNameAllowed(SlotName)) {
         GAME_LOG(Warning, TEXT("【存档子系统】槽位名不合法或不在白名单内: %s"), *SlotName);
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Data,
             Game::DataErrorCodes::InvalidSlotName,
             FString::Printf(TEXT("槽位名称 '%s' 不在白名单中或非法"), *SlotName)
         );
     }
 
-    TGameStatusResult<TArray<uint8>> SerializeResult = BuildAndSerializeArchive(SlotName);
+    TGameResult<TArray<uint8>> SerializeResult = BuildAndSerializeArchive(SlotName);
     if (SerializeResult.IsFailure()) {
-        return TGameStatusResult<void>::Failure(SerializeResult.ExtractError());
+        return TGameResult<void>::Failure(SerializeResult.ExtractError());
     }
 
     ++AsyncLoadGenerations.FindOrAdd(SlotName);
     const uint64 SaveGeneration = FSaveGameFileIO::IssueSlotSaveGeneration(SlotName);
-    const TGameStatusResult<void> IoResult = FSaveGameFileIO::WriteSlotBytes(SlotName, SerializeResult.ExtractValue(), SaveGeneration);
+    const TGameResult<void> IoResult = FSaveGameFileIO::WriteSlotBytes(SlotName, SerializeResult.ExtractValue(), SaveGeneration);
     if (IoResult.IsSuccess()) {
         GAME_LOG(Log, TEXT("【存档子系统】同步保存槽位成功: %s"), *SlotName);
     } else {
@@ -169,7 +169,7 @@ bool USaveGameSubsystem::SaveGameToSlotAsync(const FString& SlotName) {
         return false;
     }
 
-    TGameStatusResult<TArray<uint8>> SerializeResult = BuildAndSerializeArchive(SlotName);
+    TGameResult<TArray<uint8>> SerializeResult = BuildAndSerializeArchive(SlotName);
     if (SerializeResult.IsFailure()) {
         OnSaveComplete.Broadcast(SlotName, false);
         return false;
@@ -219,34 +219,34 @@ bool USaveGameSubsystem::K2_LoadGameFromSlot(const FString& SlotName) {
  * @param SlotName 目标存档槽位名称
  * @return 成功返回 Success，失败返回含 Game::DataErrorCodes 的 Failure
  */
-TGameStatusResult<void> USaveGameSubsystem::LoadGameFromSlot(const FString& SlotName) {
+TGameResult<void> USaveGameSubsystem::LoadGameFromSlot(const FString& SlotName) {
     if (!IsSlotNameAllowed(SlotName)) {
         GAME_LOG(Warning, TEXT("【存档子系统】槽位名不合法或不在白名单内: %s"), *SlotName);
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Data,
             Game::DataErrorCodes::InvalidSlotName,
             FString::Printf(TEXT("槽位名称 '%s' 不在白名单中或非法"), *SlotName)
         );
     }
 
-    TGameStatusResult<TArray<uint8>> ReadResult = FSaveGameFileIO::ReadSlotBytes(SlotName);
+    TGameResult<TArray<uint8>> ReadResult = FSaveGameFileIO::ReadSlotBytes(SlotName);
     if (ReadResult.IsFailure()) {
         GAME_LOG(Warning, TEXT("【存档子系统】同步装载槽位失败: %s (%s)"), *SlotName, *ReadResult.GetError().Message);
-        return TGameStatusResult<void>::Failure(ReadResult.ExtractError());
+        return TGameResult<void>::Failure(ReadResult.ExtractError());
     }
 
-    TGameStatusResult<UGameSaveArchive*> ValidateResult = DeserializeAndValidateArchive(SlotName, ReadResult.GetValue());
+    TGameResult<UGameSaveArchive*> ValidateResult = DeserializeAndValidateArchive(SlotName, ReadResult.GetValue());
     if (ValidateResult.IsFailure()) {
-        return TGameStatusResult<void>::Failure(ValidateResult.ExtractError());
+        return TGameResult<void>::Failure(ValidateResult.ExtractError());
     }
 
-    const TGameStatusResult<void> ApplyResult = ApplyArchiveToSegments(SlotName, *ValidateResult.GetValue());
+    const TGameResult<void> ApplyResult = ApplyArchiveToSegments(SlotName, *ValidateResult.GetValue());
     if (ApplyResult.IsFailure()) {
         return ApplyResult;
     }
 
     GAME_LOG(Log, TEXT("【存档子系统】同步成功装载槽位: %s"), *SlotName);
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /**
@@ -265,7 +265,7 @@ bool USaveGameSubsystem::LoadGameFromSlotAsync(const FString& SlotName) {
     const FCancellationToken LifetimeToken = LifetimeCancelSource.GetToken();
     TWeakObjectPtr<USaveGameSubsystem> WeakThis(this);
     FGameThreadTaskRunner::Run(WeakThis, LifetimeToken, [WeakThis, LifetimeToken, SlotName, LoadGeneration]() {
-        TGameStatusResult<TArray<uint8>> ReadResult = FSaveGameFileIO::ReadSlotBytes(SlotName);
+        TGameResult<TArray<uint8>> ReadResult = FSaveGameFileIO::ReadSlotBytes(SlotName);
         FGameThreadTaskRunner::RunOnGameThread(
             WeakThis,
             [WeakThis, LifetimeToken, SlotName, LoadGeneration, ReadResult = MoveTemp(ReadResult)]() mutable {
@@ -286,12 +286,12 @@ bool USaveGameSubsystem::LoadGameFromSlotAsync(const FString& SlotName) {
  * @param Bytes 待校验的完整 USaveGame 字节流
  * @return 校验通过返回反序列化后的 Transient 归档对象指针（未 Root，须同帧消费或由调用方转入 UPROPERTY/TStrongObjectPtr 保活），失败返回含具体 Game::DataErrorCodes 的 Failure
  */
-TGameStatusResult<UGameSaveArchive*> USaveGameSubsystem::DeserializeAndValidateArchive(
+TGameResult<UGameSaveArchive*> USaveGameSubsystem::DeserializeAndValidateArchive(
     const FString& SlotName,
     const TArray<uint8>& Bytes
 ) const {
     if (!FSaveGameFileIO::HasValidSaveGameHeader(Bytes, SlotName)) {
-        return TGameStatusResult<UGameSaveArchive*>::Failure(
+        return TGameResult<UGameSaveArchive*>::Failure(
             Game::ModuleId::Data,
             Game::DataErrorCodes::CorruptedSaveFile,
             FString::Printf(TEXT("存档头校验失败: %s"), *SlotName)
@@ -301,7 +301,7 @@ TGameStatusResult<UGameSaveArchive*> USaveGameSubsystem::DeserializeAndValidateA
     USaveGame* LoadedObject = UGameplayStatics::LoadGameFromMemory(Bytes);
     if (LoadedObject == nullptr) {
         GAME_LOG(Error, TEXT("【存档子系统】存档反序列化失败: %s"), *SlotName);
-        return TGameStatusResult<UGameSaveArchive*>::Failure(
+        return TGameResult<UGameSaveArchive*>::Failure(
             Game::ModuleId::Data,
             Game::DataErrorCodes::SaveDeserializeFailed,
             FString::Printf(TEXT("反序列化存档对象失败: %s"), *SlotName)
@@ -310,7 +310,7 @@ TGameStatusResult<UGameSaveArchive*> USaveGameSubsystem::DeserializeAndValidateA
     if (!LoadedObject->IsA(SaveGameClass)) {
         GAME_LOG(Error, TEXT("【存档子系统】存档对象类型不匹配 '%s': 期望 %s, 实际为 %s"),
             *SlotName, *SaveGameClass->GetName(), *LoadedObject->GetClass()->GetName());
-        return TGameStatusResult<UGameSaveArchive*>::Failure(
+        return TGameResult<UGameSaveArchive*>::Failure(
             Game::ModuleId::Data,
             Game::DataErrorCodes::SaveTypeMismatch,
             FString::Printf(
@@ -326,7 +326,7 @@ TGameStatusResult<UGameSaveArchive*> USaveGameSubsystem::DeserializeAndValidateA
     if (Archive->Metadata.ArchiveVersion <= 0) {
         GAME_LOG(Error, TEXT("【存档子系统】存档版本 %d 非法（须为正整数），拒绝加载: %s"),
             Archive->Metadata.ArchiveVersion, *SlotName);
-        return TGameStatusResult<UGameSaveArchive*>::Failure(
+        return TGameResult<UGameSaveArchive*>::Failure(
             Game::ModuleId::Data,
             Game::DataErrorCodes::ArchiveVersionMismatch,
             FString::Printf(
@@ -338,7 +338,7 @@ TGameStatusResult<UGameSaveArchive*> USaveGameSubsystem::DeserializeAndValidateA
     if (Archive->Metadata.ArchiveVersion > UGameSaveArchive::CurrentArchiveVersion) {
         GAME_LOG(Error, TEXT("【存档子系统】存档版本 %d 高于当前支持版本 %d，拒绝加载: %s"),
             Archive->Metadata.ArchiveVersion, UGameSaveArchive::CurrentArchiveVersion, *SlotName);
-        return TGameStatusResult<UGameSaveArchive*>::Failure(
+        return TGameResult<UGameSaveArchive*>::Failure(
             Game::ModuleId::Data,
             Game::DataErrorCodes::ArchiveVersionMismatch,
             FString::Printf(
@@ -350,7 +350,7 @@ TGameStatusResult<UGameSaveArchive*> USaveGameSubsystem::DeserializeAndValidateA
     }
 
     GAME_TRY(SegmentRegistry.ValidateArchiveCompatibility(*Archive));
-    return TGameStatusResult<UGameSaveArchive*>::Success(Archive);
+    return TGameResult<UGameSaveArchive*>::Success(Archive);
 }
 
 /**
@@ -359,12 +359,12 @@ TGameStatusResult<UGameSaveArchive*> USaveGameSubsystem::DeserializeAndValidateA
  * @param Archive 已通过反序列化与版本校验的归档对象引用
  * @return 应用成功返回 Success，失败返回含 Game::DataErrorCodes 的 Failure
  */
-TGameStatusResult<void> USaveGameSubsystem::ApplyArchiveToSegments(
+TGameResult<void> USaveGameSubsystem::ApplyArchiveToSegments(
     const FString& SlotName,
     const UGameSaveArchive& Archive
 ) {
     return ApplyArchiveToSegmentsWithCommit(SlotName, Archive, []() {
-        return TGameStatusResult<void>::Success();
+        return TGameResult<void>::Success();
     });
 }
 
@@ -375,12 +375,12 @@ TGameStatusResult<void> USaveGameSubsystem::ApplyArchiveToSegments(
  * @param PostApplyCommit 段应用成功后执行的提交钩子（如原子换入暂存 .sav 文件）
  * @return 应用与提交均成功返回 Success，否则回滚内存并返回对应 Failure
  */
-TGameStatusResult<void> USaveGameSubsystem::ApplyArchiveToSegmentsWithCommit(
+TGameResult<void> USaveGameSubsystem::ApplyArchiveToSegmentsWithCommit(
     const FString& SlotName,
     const UGameSaveArchive& Archive,
-    TFunctionRef<TGameStatusResult<void>()> PostApplyCommit
+    TFunctionRef<TGameResult<void>()> PostApplyCommit
 ) {
-    const TGameStatusResult<void> ApplyResult = SegmentRegistry.ApplyArchiveWithCommit(SlotName, Archive, PostApplyCommit);
+    const TGameResult<void> ApplyResult = SegmentRegistry.ApplyArchiveWithCommit(SlotName, Archive, PostApplyCommit);
     if (ApplyResult.IsFailure()) {
         GAME_LOG(Warning, TEXT("【存档子系统】同步装载槽位段应用或提交失败: %s (%s)"), *SlotName, *ApplyResult.GetError().Message);
         return ApplyResult;
@@ -405,26 +405,26 @@ bool USaveGameSubsystem::K2_SaveObjectToSlot(const FString& SlotName, USaveGame*
  * @param SaveGameObject 待保存的 USaveGame 对象指针
  * @return 成功返回 Success，失败返回含 Game::DataErrorCodes 的 Failure
  */
-TGameStatusResult<void> USaveGameSubsystem::SaveObjectToSlot(const FString& SlotName, USaveGame* SaveGameObject) {
+TGameResult<void> USaveGameSubsystem::SaveObjectToSlot(const FString& SlotName, USaveGame* SaveGameObject) {
     if (SaveGameObject == nullptr) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Data,
             Game::DataErrorCodes::InvalidSaveObject,
             TEXT("SaveGameObject 为空")
         );
     }
     if (!IsSlotNameAllowed(SlotName)) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Data,
             Game::DataErrorCodes::InvalidSlotName,
             FString::Printf(TEXT("槽位名称 '%s' 不在白名单中或非法"), *SlotName)
         );
     }
 
-    TGameStatusResult<TArray<uint8>> SerializeResult = FSaveGameFileIO::SerializeObject(SaveGameObject);
+    TGameResult<TArray<uint8>> SerializeResult = FSaveGameFileIO::SerializeObject(SaveGameObject);
     if (SerializeResult.IsFailure()) {
         GAME_LOG(Error, TEXT("【存档子系统】自定义对象序列化失败: %s"), *SlotName);
-        return TGameStatusResult<void>::Failure(SerializeResult.ExtractError());
+        return TGameResult<void>::Failure(SerializeResult.ExtractError());
     }
 
     ++AsyncLoadGenerations.FindOrAdd(SlotName);
@@ -440,7 +440,7 @@ TGameStatusResult<void> USaveGameSubsystem::SaveObjectToSlot(const FString& Slot
  * @return 加载成功返回 true，否则返回 false
  */
 bool USaveGameSubsystem::K2_LoadObjectFromSlot(const FString& SlotName, TSubclassOf<USaveGame> SaveGameClassToLoad, USaveGame*& OutSaveGame) {
-    const TGameStatusResult<USaveGame*> Result = LoadObjectFromSlot(SlotName, SaveGameClassToLoad);
+    const TGameResult<USaveGame*> Result = LoadObjectFromSlot(SlotName, SaveGameClassToLoad);
     if (Result.IsSuccess()) {
         OutSaveGame = Result.GetValue();
         return true;
@@ -455,31 +455,31 @@ bool USaveGameSubsystem::K2_LoadObjectFromSlot(const FString& SlotName, TSubclas
  * @param SaveGameClassToLoad 目标加载的 USaveGame 类别
  * @return 成功返回加载对象的强类型指针（Transient 对象未 Root，须同帧消费或转入 UPROPERTY/TStrongObjectPtr 保活），失败返回含 Game::DataErrorCodes 的 Failure
  */
-TGameStatusResult<USaveGame*> USaveGameSubsystem::LoadObjectFromSlot(const FString& SlotName, TSubclassOf<USaveGame> SaveGameClassToLoad) {
+TGameResult<USaveGame*> USaveGameSubsystem::LoadObjectFromSlot(const FString& SlotName, TSubclassOf<USaveGame> SaveGameClassToLoad) {
     if (SaveGameClassToLoad == nullptr || SaveGameClassToLoad->HasAnyClassFlags(CLASS_Abstract)) {
-        return TGameStatusResult<USaveGame*>::Failure(
+        return TGameResult<USaveGame*>::Failure(
             Game::ModuleId::Data,
             Game::DataErrorCodes::InvalidSaveClass,
             TEXT("SaveGameClassToLoad 为空或为抽象类")
         );
     }
     if (!IsSlotNameAllowed(SlotName)) {
-        return TGameStatusResult<USaveGame*>::Failure(
+        return TGameResult<USaveGame*>::Failure(
             Game::ModuleId::Data,
             Game::DataErrorCodes::InvalidSlotName,
             FString::Printf(TEXT("槽位名称 '%s' 不在白名单中或非法"), *SlotName)
         );
     }
 
-    TGameStatusResult<TArray<uint8>> ReadResult = FSaveGameFileIO::ReadSlotBytes(SlotName);
+    TGameResult<TArray<uint8>> ReadResult = FSaveGameFileIO::ReadSlotBytes(SlotName);
     if (ReadResult.IsFailure()) {
-        return TGameStatusResult<USaveGame*>::Failure(ReadResult.ExtractError());
+        return TGameResult<USaveGame*>::Failure(ReadResult.ExtractError());
     }
 
     USaveGame* LoadedObject = UGameplayStatics::LoadGameFromMemory(ReadResult.ExtractValue());
     if (LoadedObject == nullptr) {
         GAME_LOG(Error, TEXT("【存档子系统】存档反序列化失败: %s"), *SlotName);
-        return TGameStatusResult<USaveGame*>::Failure(
+        return TGameResult<USaveGame*>::Failure(
             Game::ModuleId::Data,
             Game::DataErrorCodes::SaveDeserializeFailed,
             FString::Printf(TEXT("反序列化存档对象失败: %s"), *SlotName)
@@ -488,7 +488,7 @@ TGameStatusResult<USaveGame*> USaveGameSubsystem::LoadObjectFromSlot(const FStri
     if (!LoadedObject->IsA(SaveGameClassToLoad)) {
         GAME_LOG(Error, TEXT("【存档子系统】存档对象类型不匹配 '%s': 期望 %s, 实际为 %s"),
             *SlotName, *SaveGameClassToLoad->GetName(), *LoadedObject->GetClass()->GetName());
-        return TGameStatusResult<USaveGame*>::Failure(
+        return TGameResult<USaveGame*>::Failure(
             Game::ModuleId::Data,
             Game::DataErrorCodes::SaveTypeMismatch,
             FString::Printf(
@@ -500,7 +500,7 @@ TGameStatusResult<USaveGame*> USaveGameSubsystem::LoadObjectFromSlot(const FStri
         );
     }
 
-    return TGameStatusResult<USaveGame*>::Success(LoadedObject);
+    return TGameResult<USaveGame*>::Success(LoadedObject);
 }
 
 /**
@@ -529,16 +529,16 @@ bool USaveGameSubsystem::K2_DeleteSaveSlot(const FString& SlotName) {
  * @param SlotName 目标存档槽位名称
  * @return 成功删除返回 Success，未找到或删除失败返回含 Game::DataErrorCodes 的 Failure
  */
-TGameStatusResult<void> USaveGameSubsystem::DeleteSaveSlot(const FString& SlotName) {
+TGameResult<void> USaveGameSubsystem::DeleteSaveSlot(const FString& SlotName) {
     if (!IsSlotNameAllowed(SlotName)) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Data,
             Game::DataErrorCodes::InvalidSlotName,
             FString::Printf(TEXT("槽位名称 '%s' 不在白名单中或非法"), *SlotName)
         );
     }
     ++AsyncLoadGenerations.FindOrAdd(SlotName);
-    const TGameStatusResult<void> DeleteResult = FSaveGameFileIO::DeleteSaveSlot(SlotName);
+    const TGameResult<void> DeleteResult = FSaveGameFileIO::DeleteSaveSlot(SlotName);
     if (DeleteResult.IsSuccess() || DeleteResult.GetError().ErrorCode == Game::DataErrorCodes::SaveSlotNotFound) {
         SegmentRegistry.ClearPreservedSegmentsForSlot(SlotName);
     }
@@ -550,7 +550,7 @@ TGameStatusResult<void> USaveGameSubsystem::DeleteSaveSlot(const FString& SlotNa
  * @param Segment 待注册的存档段契约
  * @return 注册成功返回 Success，参数非法返回 InvalidSegment 失败
  */
-TGameStatusResult<void> USaveGameSubsystem::RegisterSegment(const FGameSaveSegment& Segment) {
+TGameResult<void> USaveGameSubsystem::RegisterSegment(const FGameSaveSegment& Segment) {
     return SegmentRegistry.RegisterSegment(Segment);
 }
 
@@ -559,7 +559,7 @@ TGameStatusResult<void> USaveGameSubsystem::RegisterSegment(const FGameSaveSegme
  * @param SegmentName 目标存档段名称
  * @return 成功注销返回 Success，未找到返回 SegmentNotFound 失败
  */
-TGameStatusResult<void> USaveGameSubsystem::UnregisterSegment(FName SegmentName) {
+TGameResult<void> USaveGameSubsystem::UnregisterSegment(FName SegmentName) {
     return SegmentRegistry.UnregisterSegment(SegmentName);
 }
 
@@ -577,11 +577,11 @@ bool USaveGameSubsystem::HasSegment(FName SegmentName) const {
  * @param SlotName 目标存档槽位名称
  * @return 成功返回二进制字节流，失败返回含 Game::DataErrorCodes 的 Failure
  */
-TGameStatusResult<TArray<uint8>> USaveGameSubsystem::BuildAndSerializeArchive(const FString& SlotName) const {
+TGameResult<TArray<uint8>> USaveGameSubsystem::BuildAndSerializeArchive(const FString& SlotName) const {
     UGameSaveArchive* Archive = NewObject<UGameSaveArchive>(GetTransientPackage(), SaveGameClass);
     GAME_TRY(SegmentRegistry.BuildArchive(SlotName, *Archive));
 
-    TGameStatusResult<TArray<uint8>> SerializeResult = FSaveGameFileIO::SerializeObject(Archive);
+    TGameResult<TArray<uint8>> SerializeResult = FSaveGameFileIO::SerializeObject(Archive);
     if (SerializeResult.IsFailure()) {
         GAME_LOG(Error, TEXT("【存档子系统】内存序列化失败: %s (%s)"), *SlotName, *SerializeResult.GetError().Message);
     }
@@ -597,7 +597,7 @@ TGameStatusResult<TArray<uint8>> USaveGameSubsystem::BuildAndSerializeArchive(co
 void USaveGameSubsystem::CompleteAsyncLoad(
     const FString& SlotName,
     uint64 LoadGeneration,
-    TGameStatusResult<TArray<uint8>> ReadResult
+    TGameResult<TArray<uint8>> ReadResult
 ) {
     const uint64* LatestGeneration = AsyncLoadGenerations.Find(SlotName);
     if (LatestGeneration == nullptr || *LatestGeneration != LoadGeneration) {
@@ -612,14 +612,14 @@ void USaveGameSubsystem::CompleteAsyncLoad(
         return;
     }
 
-    TGameStatusResult<UGameSaveArchive*> ValidateResult = DeserializeAndValidateArchive(SlotName, ReadResult.GetValue());
+    TGameResult<UGameSaveArchive*> ValidateResult = DeserializeAndValidateArchive(SlotName, ReadResult.GetValue());
     if (ValidateResult.IsFailure()) {
         GAME_LOG(Error, TEXT("【存档子系统】异步装载槽位校验失败: %s (%s)"), *SlotName, *ValidateResult.GetError().Message);
         OnLoadComplete.Broadcast(SlotName, false);
         return;
     }
 
-    const TGameStatusResult<void> ApplyResult = ApplyArchiveToSegments(SlotName, *ValidateResult.GetValue());
+    const TGameResult<void> ApplyResult = ApplyArchiveToSegments(SlotName, *ValidateResult.GetValue());
     if (ApplyResult.IsFailure()) {
         GAME_LOG(Error, TEXT("【存档子系统】异步装载槽位应用失败: %s (%s)"), *SlotName, *ApplyResult.GetError().Message);
         OnLoadComplete.Broadcast(SlotName, false);

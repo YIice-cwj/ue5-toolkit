@@ -8,7 +8,6 @@
 #include "CoreMinimal.h"
 
 #include <type_traits>
-#include <utility>
 
 /**
  * @brief 退出作用域时自动执行回滚或清理动作的事务守卫模型（支持动态取消与所有权转移）
@@ -21,15 +20,17 @@ public:
      * @brief 构造作用域守卫并接管清理回调
      * @param InFunc 待执行的清理动作
      */
-    explicit TCancelableScopeGuard(TFunc InFunc) noexcept
+    explicit TCancelableScopeGuard(TFunc InFunc) noexcept(std::is_nothrow_move_constructible_v<TFunc>)
         : Func(MoveTemp(InFunc))
-        , bActive(true) {}
+        , bActive(true) {
+    }
 
     /**
-     * @brief 析构时若未被主动取消则触发已注册的回调
+     * @brief 析构时若未被主动取消则先复位激活态再触发回调（防重入观测错误）
      */
     ~TCancelableScopeGuard() {
         if (bActive) {
+            bActive = false;
             ExecuteFunc();
         }
     }
@@ -41,20 +42,23 @@ public:
      * @brief 移动构造函数（转移回调并解除源对象激活状态）
      * @param Other 源作用域守卫
      */
-    TCancelableScopeGuard(TCancelableScopeGuard&& Other) noexcept
+    TCancelableScopeGuard(TCancelableScopeGuard&& Other) noexcept(std::is_nothrow_move_constructible_v<TFunc>)
         : Func(MoveTemp(Other.Func))
         , bActive(Other.bActive) {
         Other.bActive = false;
     }
 
     /**
-     * @brief 移动赋值运算符（若自身处于激活态则先执行自身回调，再接管源对象状态）
+     * @brief 移动赋值运算符（若自身处于激活态则先复位激活态并执行自身回调，再接管源对象状态）
      * @param Other 源作用域守卫
      * @return 自身引用
      */
-    TCancelableScopeGuard& operator=(TCancelableScopeGuard&& Other) noexcept {
+    TCancelableScopeGuard& operator=(TCancelableScopeGuard&& Other) noexcept(
+        std::is_nothrow_invocable_v<TFunc&> && std::is_nothrow_move_assignable_v<TFunc>
+    ) {
         if (this != &Other) {
             if (bActive) {
+                bActive = false;
                 ExecuteFunc();
             }
             Func = MoveTemp(Other.Func);
@@ -93,6 +97,7 @@ private:
         }
     }
 
+private:
     TFunc Func;
     bool bActive = false;
 };

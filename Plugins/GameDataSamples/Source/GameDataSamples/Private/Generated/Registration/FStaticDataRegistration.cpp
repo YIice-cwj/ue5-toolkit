@@ -21,7 +21,7 @@ FAutoConsoleCommandWithWorldArgsAndOutputDevice GExportStaticDataBinCommand(
     TEXT("将静态数据 JSON 全量导出为运行期 .bin（Cook 前置，编辑器专用）。"),
     FConsoleCommandWithWorldArgsAndOutputDeviceDelegate::CreateLambda(
         []([[maybe_unused]] const TArray<FString>& CommandArguments, [[maybe_unused]] UWorld* World, FOutputDevice& OutputDevice) {
-            const TGameStatusResult<void> Result = UStaticDataSubsystem::ExportStaticDataBin();
+            const TGameResult<void> Result = UStaticDataSubsystem::ExportStaticDataBin();
             if (Result.IsFailure()) {
                 OutputDevice.Logf(TEXT("Game.ExportStaticDataBin: 导出失败 [%d] %s"), Result.GetError().ErrorCode, *Result.GetError().Message);
             }

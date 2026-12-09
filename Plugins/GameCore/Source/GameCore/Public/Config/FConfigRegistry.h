@@ -3,54 +3,36 @@
  * @brief 通用配置注册表（零依赖，跨项目复用）：读写分离 + 纯值语义 + 响应式订阅
  *
  * 设计思路：
- * - 并发：FRWLock 读写分离；全部读接口在锁内完成值拷贝后立即出锁，调用方处于绝对零锁状态，
- *   从根上消灭跨帧持锁死锁与裸指针悬垂两类心智负担；
- * - 类型安全：键不存在按 Fallback 正常回退；键存在但类型不匹配在非 Shipping 下 ensureMsgf 强警告，
- *   Shipping 仅回退不炸，严禁静默吞错掩盖幽灵 Bug；
- * - 只读键：Env.* 恒只读，Shipping 下 Dev.* / Feature.GM 只读，SetConfig 统一入口拦截；
- * - 响应式：WatchConfig 返回 FObserverSubscription（RAII 守卫，析构即退订）；
- * 广播时序铁律——SetConfig 在写锁内改值后必须出锁再派发回调，持锁严禁调用任何用户回调。
+ * - 并发：FRWLock 读写分离；全部读接口在锁内完成值拷贝后立即出锁；
+ * - 类型安全：键不存在按 Fallback 正常回退；键存在但类型不匹配在非 Shipping 下 ensureAlwaysMsgf 告警；
+ * - 只读键：Env.* 恒只读（不区分大小写），Shipping 下 Dev.* 只读，禁 GM 构建下 Feature.GM 只读；
+ * - 响应式：WatchConfig 返回 [[nodiscard]] FObserverSubscription；锁内完成通知入队（保提交序）、出锁后由实例独立 FNotificationDispatcher 排空。
  */
 
 #pragma once
 
 #include "CoreMinimal.h"
-#include "GameplayTagContainer.h"
 #include "Misc/ScopeRWLock.h"
 
 #include "Config/FConfigVariant.h"
+#include "Listener/FNotificationDispatcher.h"
 #include "Listener/FObserverSubscription.h"
 
 /**
- * @brief 全局配置注册表（函数局部静态单例：C++11 线程安全初始化，无堆分配）
- *
- * 功能：注册默认值（仅未注册时生效）、运行时覆盖（版本号自增并广播订阅）、
- * 强类型按值取值（未注册返回 Fallback）与响应式订阅（WatchConfig）。
- * 作用域边界：支持基于 World 上下文的多实例沙盒隔离（传入有效 WorldContextObject 时自动按 UWorld 分离并继承全局默认项，脱离 World 时回退全局根单例）。
+ * @brief 配置注册表（进程级全局根实例 + 基于 World 上下文的多实例 PIE 隔离）
  */
 class GAMECORE_API FConfigRegistry {
 public:
-    /**
-     * @brief 类型擦除配置变体别名
-     */
     using FConfigVariant = Game::Config::FConfigVariant;
 
-private:
-    /**
-     * @brief 注册项数据结构（包含值变体、版本号及只读标记）
-     */
-    struct FEntry {
-        FConfigVariant Value;
-        uint32 Version = 0;
-        bool bReadOnly = false;
-    };
+    FConfigRegistry() = default;
+    ~FConfigRegistry();
 
-    /**
-     * @brief 单键订阅状态（懒创建，随注册表生命周期常驻）
-     */
-    class FWatcherState;
+    FConfigRegistry(const FConfigRegistry&) = delete;
+    FConfigRegistry& operator=(const FConfigRegistry&) = delete;
+    FConfigRegistry(FConfigRegistry&&) = delete;
+    FConfigRegistry& operator=(FConfigRegistry&&) = delete;
 
-public:
     /**
      * @brief 注册默认值（仅未注册时写入，已有值不覆盖）
      * @tparam T 支持类型
@@ -78,7 +60,7 @@ public:
      * @return 当前值或 Fallback
      */
     template<typename T>
-    T GetConfig(FName Name, T FallbackValue = T{}) const;
+    [[nodiscard]] T GetConfig(FName Name, T FallbackValue = T{}) const;
 
     /**
      * @brief 按值取值（可选语义，未命中返回未设置）
@@ -87,7 +69,7 @@ public:
      * @return 值可选对象
      */
     template<typename T>
-    TOptional<T> GetConfigOptional(FName Name) const;
+    [[nodiscard]] TOptional<T> GetConfigOptional(FName Name) const;
 
     /**
      * @brief 订阅键变更（响应式热调，零轮询）
@@ -97,7 +79,7 @@ public:
      * @return RAII 订阅守卫，业务方必须持有；析构守卫即退订
      */
     template<typename T>
-    TSharedRef<FObserverSubscription> WatchConfig(FName Name, TFunction<void(const T&)> OnChanged);
+    [[nodiscard]] TSharedRef<FObserverSubscription> WatchConfig(FName Name, TFunction<void(const T&)> OnChanged);
 
     /**
      * @brief 获取已注册配置项总数
@@ -140,43 +122,57 @@ public:
     [[nodiscard]] TOptional<FConfigVariant> GetRawConfigOptional(FName Name) const;
 
     /**
-     * @brief 获取全局版本号（每次注册/覆盖自增）
+     * @brief 获取全局版本号（每次注册/覆盖/新增继承自增）
      * @return 当前版本号
      */
     [[nodiscard]] uint32 GetVersion() const noexcept;
 
     /**
-     * @brief 从另一个配置注册表继承已注册条目（用于 PIE 实例继承全局默认配置）
+     * @brief 从另一个配置注册表增量继承缺失条目（保留本表已有覆盖值，保持版本号单调递增并通知新增键订阅者）
      * @param Other 源注册表引用
      */
     void InheritFrom(const FConfigRegistry& Other);
 
     /**
-     * @brief 获取配置注册表的共享指针（推荐跨帧或持久持有使用，完全杜绝 World 销毁导致的悬垂崩溃）
+     * @brief 获取配置注册表的共享指针（推荐跨帧或持久持有，杜绝 World 销毁导致的悬垂崩溃）
      * @param WorldContextObject 关联的世界上下文对象（为空时返回全局根注册表）
      * @return 对应的配置注册表强引用共享指针
      */
-    static TSharedPtr<FConfigRegistry> GetShared(const UObject* WorldContextObject = nullptr);
+    [[nodiscard]] static TSharedPtr<FConfigRegistry> GetShared(const UObject* WorldContextObject = nullptr);
 
     /**
      * @brief 获取配置注册表（支持 World 上下文路由与多实例隔离）
      * @param WorldContextObject 关联的世界上下文对象（为空时返回全局根注册表）
      * @return 对应的配置注册表引用
-     * @warning 返回的裸引用生命周期与对应 UWorld 绑定，随 World 销毁可能失效，仅限当前调用栈或单帧内临时使用，严禁跨帧持久缓存！需要持久持有请使用 GetShared()。
+     * @warning 返回裸引用随 World 销毁可能失效，仅限当前调用栈临时使用，持久持有请用 GetShared()。
      */
-    static FConfigRegistry& Get(const UObject* WorldContextObject = nullptr);
+    [[nodiscard]] static FConfigRegistry& Get(const UObject* WorldContextObject = nullptr);
 
     /**
-     * @brief 清空所有已缓存的 World 隔离注册表（供自动化测试清理）
+     * @brief 模块启动时在主线程初始化世界销毁清理委托
+     */
+    static void InitializeWorldCleanup();
+
+#if WITH_AUTOMATION_TESTS
+    /**
+     * @brief 清空所有已缓存的 World 隔离注册表（专供自动化测试清理）
      */
     static void ClearWorldRegistriesForTesting();
+#endif
 
     /**
-     * @brief 模块卸载清理：解绑世界销毁全局委托并释放所有 World 隔离注册表
+     * @brief 模块卸载清理：解绑世界销毁全局委托、释放全部 World 注册表并重置全局根表
      */
     static void Shutdown();
 
 private:
+    struct FEntry {
+        FConfigVariant Value;
+        bool bReadOnly = false;
+    };
+
+    class FWatcherState;
+
     /**
      * @brief 注册默认值（仅未注册时写入）
      * @param Name 配置键
@@ -201,6 +197,11 @@ private:
     TSharedRef<FObserverSubscription> AddWatcher(FName Name, TFunction<void(const FConfigVariant&)> InListener);
 
     /**
+     * @brief 清理全表条目与订阅状态（模块关闭及析构安全收口）
+     */
+    void ResetAll();
+
+    /**
      * @brief 组装类型不匹配告警文案
      * @tparam T 期望类型
      * @param Name 配置键
@@ -210,18 +211,12 @@ private:
     template<typename T>
     static FString DescribeMismatch(FName Name, const FConfigVariant& InValue);
 
-    /**
-     * @brief 取变体当前承载的类型名（诊断用）
-     * @param InVariant 源变体
-     * @return 类型名文案
-     */
-    static FString VariantTypeName(const FConfigVariant& InVariant);
-
 private:
     mutable FRWLock RwLock;
     TMap<FName, FEntry> Entries;
     TMap<FName, TSharedPtr<FWatcherState>> Watchers;
     uint32 GlobalVersion = 0;
+    mutable FNotificationDispatcher Dispatcher;
 };
 
 template<typename T>
@@ -246,7 +241,7 @@ TOptional<T> FConfigRegistry::GetConfigOptional(FName Name) const {
     if (Entry == nullptr) {
         return TOptional<T>();
     }
-    if (const T* Value = Game::Config::FindVariantValue<T>(Entry->Value)) {
+    if (const T* Value = Entry->Value.template TryGet<T>()) {
         return TOptional<T>(*Value);
     }
     ensureAlwaysMsgf(false, TEXT("%s"), *DescribeMismatch<T>(Name, Entry->Value));
@@ -261,14 +256,14 @@ TSharedRef<FObserverSubscription> FConfigRegistry::WatchConfig(FName Name, TFunc
     {
         FReadScopeLock ReadLock(RwLock);
         if (const FEntry* Entry = Entries.Find(Name)) {
-            if (Game::Config::FindVariantValue<T>(Entry->Value) == nullptr) {
+            if (Entry->Value.template TryGet<T>() == nullptr) {
                 ensureAlwaysMsgf(false, TEXT("%s"), *DescribeMismatch<T>(Name, Entry->Value));
                 return MakeShared<FObserverSubscription>();
             }
         }
     }
     return AddWatcher(Name, [Name, Callback = MoveTemp(OnChanged)](const FConfigVariant& InValue) {
-        if (const T* Value = Game::Config::FindVariantValue<T>(InValue)) {
+        if (const T* Value = InValue.template TryGet<T>()) {
             Callback(*Value);
         } else {
             ensureAlwaysMsgf(false, TEXT("%s"), *FConfigRegistry::DescribeMismatch<T>(Name, InValue));
@@ -279,6 +274,10 @@ TSharedRef<FObserverSubscription> FConfigRegistry::WatchConfig(FName Name, TFunc
 template<typename T>
 FString FConfigRegistry::DescribeMismatch(FName Name, const FConfigVariant& InValue) {
     const FConfigVariant ExpectedProbe(TInPlaceType<T>{}, T{});
-    return FString::Printf(TEXT("【配置注册表】键 [%s] 类型不匹配：已注册类型 %s，本次期望类型 %s，已回退 Fallback。"),
-        *Name.ToString(), *VariantTypeName(InValue), *VariantTypeName(ExpectedProbe));
+    return FString::Printf(
+        TEXT("【配置注册表】键 [%s] 类型不匹配：已注册类型 %s，本次期望类型 %s，已回退默认值。"),
+        *Name.ToString(),
+        Game::Config::GetVariantTypeName(InValue),
+        Game::Config::GetVariantTypeName(ExpectedProbe)
+    );
 }

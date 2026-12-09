@@ -1,14 +1,14 @@
 # USaveGameSubsystem API 参考
 
 > **一句话**：零业务字段的通用分段存档调度器，负责段注册、版本校验、原子落盘与灾备恢复。
-> **头文件**：`Save/USaveGameSubsystem.h`、`Save/FSaveGameFileIO.h`、`Save/FSaveGameSegmentRegistry.h`、`Save/GameSaveArchive.h`、`Save/GameSaveTypes.h`、`Core/DataErrorCodes.h` · **线程**：段注册、同步存读与蓝图外观仅限 GameThread；异步存读在主线程捕获/序列化，后台读写文件，回 GameThread 应用与广播 · **失败语义**：`TGameStatusResult<T>` + `Game::ModuleId::Data` / `Game::DataErrorCodes`（`10020`–`10037`），蓝图外观返回 `bool`
+> **头文件**：`Save/USaveGameSubsystem.h`、`Save/FSaveGameFileIO.h`、`Save/FSaveGameSegmentRegistry.h`、`Save/GameSaveArchive.h`、`Save/GameSaveTypes.h`、`Core/DataErrorCodes.h` · **线程**：段注册、同步存读与蓝图外观仅限 GameThread；异步存读在主线程捕获/序列化，后台读写文件，回 GameThread 应用与广播 · **失败语义**：`TGameResult<T>` + `Game::ModuleId::Data` / `Game::DataErrorCodes`（`10020`–`10037`），蓝图外观返回 `bool`
 
 ## 30 秒速览
 
 - 业务方注册 `FGameSaveSegment`（段名、段版本、`Save` / `Load` 委托），子系统不感知任何业务字段。
 - 所有写入先落 `.sav.tmp`，再原子换入正式 `.sav`；正式档损坏或缺失时自动从临时档抢救。
 - 槽位级代次单调递增；`DeleteSaveSlot` 在同一把槽位锁内推进高水位并删文件，阻止在途异步写复活槽位。
-- 同步接口返回 `TGameStatusResult`；`SaveGameToSlotAsync` / `LoadGameFromSlotAsync` 返回 `bool`，并通过 `OnSaveComplete` / `OnLoadComplete` 广播。
+- 同步接口返回 `TGameResult`；`SaveGameToSlotAsync` / `LoadGameFromSlotAsync` 返回 `bool`，并通过 `OnSaveComplete` / `OnLoadComplete` 广播。
 - 云存档复用 `DeserializeAndValidateArchive` + `ApplyArchiveToSegments` 实现先验后落盘与零二次读盘。
 
 ## API 速查
@@ -89,28 +89,28 @@ void Deinitialize() override;
 void SetSaveGameClass(TSubclassOf<UGameSaveArchive> InSaveGameClass);
 TSubclassOf<UGameSaveArchive> GetSaveGameClass() const;
 
-[[nodiscard]] TGameStatusResult<void> RegisterSegment(const FGameSaveSegment& Segment);
-[[nodiscard]] TGameStatusResult<void> UnregisterSegment(FName SegmentName);
+[[nodiscard]] TGameResult<void> RegisterSegment(const FGameSaveSegment& Segment);
+[[nodiscard]] TGameResult<void> UnregisterSegment(FName SegmentName);
 [[nodiscard]] bool HasSegment(FName SegmentName) const;
 
 void SetAllowedSlotNames(const TArray<FString>& InAllowedSlotNames);
 bool IsSlotNameAllowed(const FString& SlotName) const;
 
-[[nodiscard]] TGameStatusResult<void> SaveGameToSlot(const FString& SlotName);
+[[nodiscard]] TGameResult<void> SaveGameToSlot(const FString& SlotName);
 bool SaveGameToSlotAsync(const FString& SlotName);
-[[nodiscard]] TGameStatusResult<void> LoadGameFromSlot(const FString& SlotName);
+[[nodiscard]] TGameResult<void> LoadGameFromSlot(const FString& SlotName);
 bool LoadGameFromSlotAsync(const FString& SlotName);
 
-[[nodiscard]] TGameStatusResult<UGameSaveArchive*> DeserializeAndValidateArchive(const FString& SlotName, const TArray<uint8>& Bytes) const;
-[[nodiscard]] TGameStatusResult<void> ApplyArchiveToSegments(const FString& SlotName, const UGameSaveArchive& Archive);
+[[nodiscard]] TGameResult<UGameSaveArchive*> DeserializeAndValidateArchive(const FString& SlotName, const TArray<uint8>& Bytes) const;
+[[nodiscard]] TGameResult<void> ApplyArchiveToSegments(const FString& SlotName, const UGameSaveArchive& Archive);
 
-[[nodiscard]] TGameStatusResult<void> SaveObjectToSlot(const FString& SlotName, USaveGame* SaveGameObject);
-[[nodiscard]] TGameStatusResult<USaveGame*> LoadObjectFromSlot(const FString& SlotName, TSubclassOf<USaveGame> SaveGameClassToLoad);
+[[nodiscard]] TGameResult<void> SaveObjectToSlot(const FString& SlotName, USaveGame* SaveGameObject);
+[[nodiscard]] TGameResult<USaveGame*> LoadObjectFromSlot(const FString& SlotName, TSubclassOf<USaveGame> SaveGameClassToLoad);
 template <typename TSaveGameClass>
-[[nodiscard]] TGameStatusResult<TSaveGameClass*> LoadObjectFromSlot(const FString& SlotName);
+[[nodiscard]] TGameResult<TSaveGameClass*> LoadObjectFromSlot(const FString& SlotName);
 
 [[nodiscard]] bool DoesSaveSlotExist(const FString& SlotName) const;
-[[nodiscard]] TGameStatusResult<void> DeleteSaveSlot(const FString& SlotName);
+[[nodiscard]] TGameResult<void> DeleteSaveSlot(const FString& SlotName);
 
 [[nodiscard]] static USaveGameSubsystem* GetPtr(const UObject* WorldContextObject);
 [[nodiscard]] static USaveGameSubsystem& Get(const UObject* WorldContextObject);
@@ -128,16 +128,16 @@ FOnAsyncLoadComplete OnLoadComplete;
 | :--- | :--- | :--- | :--- |
 | `RegisterSegment` | `Segment` | `Success` / `Failure(InvalidSegment)` | 按段名覆盖注册；校验段名非空、`SegmentVersion > 0`、读写委托均有效 |
 | `UnregisterSegment` | `SegmentName` | `Success` / `Failure(SegmentNotFound)` | 注销未注册段名返回 `SegmentNotFound` |
-| `SaveGameToSlot` | `SlotName` | `TGameStatusResult<void>` | 主线程逐段捕获并原子写盘 |
+| `SaveGameToSlot` | `SlotName` | `TGameResult<void>` | 主线程逐段捕获并原子写盘 |
 | `SaveGameToSlotAsync` | `SlotName` | `bool` | 主线程捕获段字节，后台写盘；完成后广播 `OnSaveComplete` |
-| `LoadGameFromSlot` | `SlotName` | `TGameStatusResult<void>` | 同步读取、校验并逐段应用；损坏或版本不兼容返回具体错误码 |
+| `LoadGameFromSlot` | `SlotName` | `TGameResult<void>` | 同步读取、校验并逐段应用；损坏或版本不兼容返回具体错误码 |
 | `LoadGameFromSlotAsync` | `SlotName` | `bool` | 后台读盘，回主线程反序列化并逐段应用；同槽位仅最新请求可应用 |
-| `DeserializeAndValidateArchive` | `SlotName`、`Bytes` | `TGameStatusResult<UGameSaveArchive*>` | 纯内存反序列化与版本预检，零磁盘 I/O；返回未 Root 的 Transient 指针，须同帧消费或转存强引用 |
-| `ApplyArchiveToSegments` | `SlotName`、`Archive` | `TGameStatusResult<void>` | 事务性应用已校验内存归档（失败回滚内存段），消除落盘后的二次读盘 |
-| `SaveObjectToSlot` | `SlotName`、`SaveGameObject` | `TGameStatusResult<void>` | 任意 `USaveGame` 对象的存取逃生口，不走段注册 |
-| `LoadObjectFromSlot` | `SlotName`、`SaveGameClassToLoad` | `TGameStatusResult<USaveGame*>` | 类型不匹配返回 `SaveTypeMismatch`；返回未 Root 的 Transient 指针，须同帧消费或转存强引用 |
+| `DeserializeAndValidateArchive` | `SlotName`、`Bytes` | `TGameResult<UGameSaveArchive*>` | 纯内存反序列化与版本预检，零磁盘 I/O；返回未 Root 的 Transient 指针，须同帧消费或转存强引用 |
+| `ApplyArchiveToSegments` | `SlotName`、`Archive` | `TGameResult<void>` | 事务性应用已校验内存归档（失败回滚内存段），消除落盘后的二次读盘 |
+| `SaveObjectToSlot` | `SlotName`、`SaveGameObject` | `TGameResult<void>` | 任意 `USaveGame` 对象的存取逃生口，不走段注册 |
+| `LoadObjectFromSlot` | `SlotName`、`SaveGameClassToLoad` | `TGameResult<USaveGame*>` | 类型不匹配返回 `SaveTypeMismatch`；返回未 Root 的 Transient 指针，须同帧消费或转存强引用 |
 | `DoesSaveSlotExist` | `SlotName` | `bool` | 正式 `.sav` 或任意 `.sav.tmp` 物理文件存在即 `true`，不校验内容 |
-| `DeleteSaveSlot` | `SlotName` | `TGameStatusResult<void>` | 同锁内推进代次高水位并删除正式与临时文件 |
+| `DeleteSaveSlot` | `SlotName` | `TGameResult<void>` | 同锁内推进代次高水位并删除正式与临时文件 |
 
 - **失败语义**：`SaveGameToSlotAsync` / `LoadGameFromSlotAsync` 的前置校验失败返回 `false`；异步加载的过期请求以 `OnLoadComplete(SlotName, false)` 取消。
 - **生命周期**：`Deinitialize` 经 `FCancellationTokenSource` 取消在途异步回调，并清空段注册表、白名单与异步加载代次。
@@ -162,7 +162,7 @@ UFUNCTION(BlueprintCallable, Category = "GameData|Save", meta = (DisplayName = "
 bool K2_DeleteSaveSlot(const FString& SlotName);
 ```
 
-- 蓝图外观内部转发到对应的 `TGameStatusResult` 接口并返回 `bool`，错误码需通过日志或 C++ 接口获取。
+- 蓝图外观内部转发到对应的 `TGameResult` 接口并返回 `bool`，错误码需通过日志或 C++ 接口获取。
 - `K2_LoadObjectFromSlot` 失败时把 `OutSaveGame` 置为 `nullptr`。
 
 ### 最小示例
@@ -180,7 +180,7 @@ PlayerSegment.Load = [this](FArchive& Ar, int32 StoredVersion) {
 };
 SaveSys->RegisterSegment(PlayerSegment);
 
-const TGameStatusResult<void> SaveResult = SaveSys->SaveGameToSlot(TEXT("Slot_01"));
+const TGameResult<void> SaveResult = SaveSys->SaveGameToSlot(TEXT("Slot_01"));
 ```
 
 ## 底层文件 I/O `FSaveGameFileIO`
@@ -195,21 +195,21 @@ public:
 
     [[nodiscard]] static bool IsSlotNameAllowed(const FString& SlotName, const TSet<FString>& AllowedSlotNames);
     [[nodiscard]] static bool DoesSaveSlotExist(const FString& SlotName);
-    [[nodiscard]] static TGameStatusResult<void> DeleteSaveSlot(const FString& SlotName);
+    [[nodiscard]] static TGameResult<void> DeleteSaveSlot(const FString& SlotName);
 
-    [[nodiscard]] static TGameStatusResult<TArray<uint8>> SerializeObject(USaveGame* SaveGameObject);
+    [[nodiscard]] static TGameResult<TArray<uint8>> SerializeObject(USaveGame* SaveGameObject);
 
     [[nodiscard]] static uint64 IssueSlotSaveGeneration(const FString& SlotName);
     static void InvalidateSlotSaveGeneration(const FString& SlotName);
     [[nodiscard]] static bool IsSlotSaveGenerationSuperseded(const FString& SlotName, uint64 SaveGeneration);
 
-    [[nodiscard]] static TGameStatusResult<void> WriteSlotBytes(
+    [[nodiscard]] static TGameResult<void> WriteSlotBytes(
         const FString& SlotName,
         const TArray<uint8>& Bytes,
         uint64 SaveGeneration = 0,
         bool* bOutSkippedStale = nullptr
     );
-    [[nodiscard]] static TGameStatusResult<TArray<uint8>> ReadSlotBytes(const FString& SlotName);
+    [[nodiscard]] static TGameResult<TArray<uint8>> ReadSlotBytes(const FString& SlotName);
     [[nodiscard]] static bool HasValidSaveGameHeader(const TArray<uint8>& Bytes, const FString& SlotName);
 };
 ```
@@ -228,13 +228,13 @@ public:
 ```cpp
 class GAMEDATACORE_API FSaveGameSegmentRegistry {
 public:
-    [[nodiscard]] TGameStatusResult<void> RegisterSegment(const FGameSaveSegment& Segment);
-    [[nodiscard]] TGameStatusResult<void> UnregisterSegment(FName SegmentName);
+    [[nodiscard]] TGameResult<void> RegisterSegment(const FGameSaveSegment& Segment);
+    [[nodiscard]] TGameResult<void> UnregisterSegment(FName SegmentName);
     [[nodiscard]] bool HasSegment(FName SegmentName) const;
 
-    [[nodiscard]] TGameStatusResult<void> ValidateArchiveCompatibility(const UGameSaveArchive& Archive) const;
-    [[nodiscard]] TGameStatusResult<void> BuildArchive(const FString& SlotName, UGameSaveArchive& OutArchive) const;
-    [[nodiscard]] TGameStatusResult<void> ApplyArchive(const FString& SlotName, const UGameSaveArchive& Archive);
+    [[nodiscard]] TGameResult<void> ValidateArchiveCompatibility(const UGameSaveArchive& Archive) const;
+    [[nodiscard]] TGameResult<void> BuildArchive(const FString& SlotName, UGameSaveArchive& OutArchive) const;
+    [[nodiscard]] TGameResult<void> ApplyArchive(const FString& SlotName, const UGameSaveArchive& Archive);
     void ClearPreservedSegmentsForSlot(const FString& SlotName);
     void Reset();
 };

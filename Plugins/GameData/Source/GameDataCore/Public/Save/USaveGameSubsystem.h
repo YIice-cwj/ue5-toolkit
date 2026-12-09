@@ -109,7 +109,7 @@ public:
      * @param SlotName 目标存档槽位名称
      * @return 成功返回 Success，失败返回含 Game::DataErrorCodes 的 Failure
      */
-    [[nodiscard]] TGameStatusResult<void> SaveGameToSlot(const FString& SlotName);
+    [[nodiscard]] TGameResult<void> SaveGameToSlot(const FString& SlotName);
 
     /**
      * @brief 异步保存全部已注册段至指定槽位（主线程捕获与序列化，后台仅写文件，完成后回主线程广播）
@@ -132,7 +132,7 @@ public:
      * @param SlotName 目标存档槽位名称
      * @return 成功返回 Success，失败返回含 Game::DataErrorCodes 的 Failure
      */
-    [[nodiscard]] TGameStatusResult<void> LoadGameFromSlot(const FString& SlotName);
+    [[nodiscard]] TGameResult<void> LoadGameFromSlot(const FString& SlotName);
 
     /**
      * @brief 异步从指定槽位读取分段归档（后台读文件，主线程仅应用最新请求）
@@ -148,7 +148,7 @@ public:
      * @param Bytes 待校验的完整 USaveGame 字节流
      * @return 校验通过返回反序列化后的 Transient 归档对象指针（未 Root，须同帧消费或由调用方转入 UPROPERTY/TStrongObjectPtr 保活），失败返回含具体 Game::DataErrorCodes 的 Failure
      */
-    [[nodiscard]] TGameStatusResult<UGameSaveArchive*> DeserializeAndValidateArchive(
+    [[nodiscard]] TGameResult<UGameSaveArchive*> DeserializeAndValidateArchive(
         const FString& SlotName,
         const TArray<uint8>& Bytes
     ) const;
@@ -159,7 +159,7 @@ public:
      * @param Archive 已通过反序列化与版本校验的归档对象引用
      * @return 应用成功返回 Success，失败返回含 Game::DataErrorCodes 的 Failure
      */
-    [[nodiscard]] TGameStatusResult<void> ApplyArchiveToSegments(
+    [[nodiscard]] TGameResult<void> ApplyArchiveToSegments(
         const FString& SlotName,
         const UGameSaveArchive& Archive
     );
@@ -171,10 +171,10 @@ public:
      * @param PostApplyCommit 段应用成功后执行的提交钩子（如原子换入暂存 .sav 文件）
      * @return 应用与提交均成功返回 Success，否则回滚内存并返回对应 Failure
      */
-    [[nodiscard]] TGameStatusResult<void> ApplyArchiveToSegmentsWithCommit(
+    [[nodiscard]] TGameResult<void> ApplyArchiveToSegmentsWithCommit(
         const FString& SlotName,
         const UGameSaveArchive& Archive,
-        TFunctionRef<TGameStatusResult<void>()> PostApplyCommit
+        TFunctionRef<TGameResult<void>()> PostApplyCommit
     );
 
     /**
@@ -192,7 +192,7 @@ public:
      * @param SaveGameObject 待保存的 USaveGame 对象指针
      * @return 成功返回 Success，失败返回含 Game::DataErrorCodes 的 Failure
      */
-    [[nodiscard]] TGameStatusResult<void> SaveObjectToSlot(const FString& SlotName, USaveGame* SaveGameObject);
+    [[nodiscard]] TGameResult<void> SaveObjectToSlot(const FString& SlotName, USaveGame* SaveGameObject);
 
     /**
      * @brief 从指定槽位同步加载任意派生自 USaveGame 的对象（蓝图专用外观方法）
@@ -210,7 +210,7 @@ public:
      * @param SaveGameClassToLoad 目标加载的 USaveGame 类别
      * @return 成功返回加载对象的强类型指针（Transient 对象未 Root，须同帧消费或转入 UPROPERTY/TStrongObjectPtr 保活），失败返回含 Game::DataErrorCodes 的 Failure
      */
-    [[nodiscard]] TGameStatusResult<USaveGame*> LoadObjectFromSlot(const FString& SlotName, TSubclassOf<USaveGame> SaveGameClassToLoad);
+    [[nodiscard]] TGameResult<USaveGame*> LoadObjectFromSlot(const FString& SlotName, TSubclassOf<USaveGame> SaveGameClassToLoad);
 
     /**
      * @brief 从指定槽位同步加载指定类型的 USaveGame 对象（强类型模板版本）
@@ -219,7 +219,7 @@ public:
      * @return 成功返回强类型指针，失败返回含 Game::DataErrorCodes 的 Failure
      */
     template <typename TSaveGameClass>
-    [[nodiscard]] TGameStatusResult<TSaveGameClass*> LoadObjectFromSlot(const FString& SlotName);
+    [[nodiscard]] TGameResult<TSaveGameClass*> LoadObjectFromSlot(const FString& SlotName);
 
     /**
      * @brief 检查指定槽位的磁盘物理存档文件是否存在（含 .sav 与 .sav.tmp，不做正文完整性校验）
@@ -242,21 +242,21 @@ public:
      * @param SlotName 目标存档槽位名称
      * @return 成功删除返回 Success，未找到或删除失败返回含 Game::DataErrorCodes 的 Failure
      */
-    [[nodiscard]] TGameStatusResult<void> DeleteSaveSlot(const FString& SlotName);
+    [[nodiscard]] TGameResult<void> DeleteSaveSlot(const FString& SlotName);
 
     /**
      * @brief 注册（或覆盖）具名存档段契约
      * @param Segment 待注册的存档段契约
      * @return 注册成功返回 Success，参数非法返回 InvalidSegment 失败
      */
-    [[nodiscard]] TGameStatusResult<void> RegisterSegment(const FGameSaveSegment& Segment);
+    [[nodiscard]] TGameResult<void> RegisterSegment(const FGameSaveSegment& Segment);
 
     /**
      * @brief 注销指定名称的存档段契约
      * @param SegmentName 目标存档段名称
      * @return 成功注销返回 Success，未找到返回 SegmentNotFound 失败
      */
-    [[nodiscard]] TGameStatusResult<void> UnregisterSegment(FName SegmentName);
+    [[nodiscard]] TGameResult<void> UnregisterSegment(FName SegmentName);
 
     /**
      * @brief 查询指定名称的存档段是否已注册
@@ -283,7 +283,7 @@ private:
      * @param SlotName 目标存档槽位名称
      * @return 成功返回二进制字节流，失败返回含 Game::DataErrorCodes 的 Failure
      */
-    [[nodiscard]] TGameStatusResult<TArray<uint8>> BuildAndSerializeArchive(const FString& SlotName) const;
+    [[nodiscard]] TGameResult<TArray<uint8>> BuildAndSerializeArchive(const FString& SlotName) const;
 
     /**
      * @brief 主线程结算异步加载结果（校验代次最新性、反序列化并应用内存段、输出日志与广播事件）
@@ -294,7 +294,7 @@ private:
     void CompleteAsyncLoad(
         const FString& SlotName,
         uint64 LoadGeneration,
-        TGameStatusResult<TArray<uint8>> ReadResult
+        TGameResult<TArray<uint8>> ReadResult
     );
 
     UPROPERTY()
@@ -307,19 +307,19 @@ private:
 };
 
 template <typename TSaveGameClass>
-TGameStatusResult<TSaveGameClass*> USaveGameSubsystem::LoadObjectFromSlot(const FString& SlotName) {
+TGameResult<TSaveGameClass*> USaveGameSubsystem::LoadObjectFromSlot(const FString& SlotName) {
     static_assert(TIsDerivedFrom<TSaveGameClass, USaveGame>::Value, "TSaveGameClass must derive from USaveGame");
-    TGameStatusResult<USaveGame*> BaseResult = LoadObjectFromSlot(SlotName, TSaveGameClass::StaticClass());
+    TGameResult<USaveGame*> BaseResult = LoadObjectFromSlot(SlotName, TSaveGameClass::StaticClass());
     if (BaseResult.IsFailure()) {
-        return TGameStatusResult<TSaveGameClass*>::Failure(BaseResult.ExtractError());
+        return TGameResult<TSaveGameClass*>::Failure(BaseResult.ExtractError());
     }
     TSaveGameClass* TypedObj = Cast<TSaveGameClass>(BaseResult.GetValue());
     if (TypedObj == nullptr) {
-        return TGameStatusResult<TSaveGameClass*>::Failure(
+        return TGameResult<TSaveGameClass*>::Failure(
             Game::ModuleId::Data,
             Game::DataErrorCodes::SaveTypeMismatch,
             FString::Printf(TEXT("加载的存档对象类型不匹配目标类型 %s"), *TSaveGameClass::StaticClass()->GetName())
         );
     }
-    return TGameStatusResult<TSaveGameClass*>::Success(TypedObj);
+    return TGameResult<TSaveGameClass*>::Success(TypedObj);
 }

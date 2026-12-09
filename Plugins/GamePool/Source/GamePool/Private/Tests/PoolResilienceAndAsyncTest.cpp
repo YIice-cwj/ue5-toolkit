@@ -66,8 +66,8 @@ bool FGamePoolAsyncUObjectPrewarmTest::RunTest([[maybe_unused]] const FString& P
     TestEqual(TEXT("池空闲实例为6"), Snapshot.TotalIdleCount, 6);
     TestEqual(TEXT("池活跃实例为0"), Snapshot.TotalActiveCount, 0);
 
-    TGameStatusResult<UGamePoolableTestObject*> Acq1 = Subsystem->AcquireObject<UGamePoolableTestObject>(TargetClass);
-    TGameStatusResult<UGamePoolableTestObject*> Acq2 = Subsystem->AcquireObject<UGamePoolableTestObject>(TargetClass);
+    TGameResult<UGamePoolableTestObject*> Acq1 = Subsystem->AcquireObject<UGamePoolableTestObject>(TargetClass);
+    TGameResult<UGamePoolableTestObject*> Acq2 = Subsystem->AcquireObject<UGamePoolableTestObject>(TargetClass);
 
     TestTrue(TEXT("借出第1个UObject成功"), Acq1.IsSuccess());
     TestTrue(TEXT("借出第2个UObject成功"), Acq2.IsSuccess());
@@ -88,7 +88,7 @@ bool FGamePoolAsyncUObjectPrewarmTest::RunTest([[maybe_unused]] const FString& P
     TestEqual(TEXT("全部归还后活跃实例恢复为0"), FinalSnapshot.TotalActiveCount, 0);
     TestEqual(TEXT("全部归还后空闲实例恢复为6"), FinalSnapshot.TotalIdleCount, 6);
 
-    TaskSubsystem->SetFrameBudgetMilliseconds(FTimeSliceScheduler::DEFAULT_FRAME_BUDGET_MS);
+    TaskSubsystem->SetFrameBudgetMilliseconds(FTimeSliceScheduler::DefaultFrameBudgetMs);
     Subsystem->ClearAllPools();
     return true;
 }

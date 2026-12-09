@@ -8,6 +8,8 @@
 #include "CoreMinimal.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
+#include "FThrottledTickTypes.generated.h"
+
 class UThrottledTickerSubsystem;
 
 /**

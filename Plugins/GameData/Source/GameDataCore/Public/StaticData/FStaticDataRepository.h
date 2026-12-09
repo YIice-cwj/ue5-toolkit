@@ -56,15 +56,15 @@ public:
      * @return 成功返回 Success；未登记读写器或任一行序列化失败返回含 Game::DataErrorCodes 的 Failure
      */
     template <typename TRowType>
-    [[nodiscard]] TGameStatusResult<void> AddTable(const TMap<FName, TRowType>& InRows);
+    [[nodiscard]] TGameResult<void> AddTable(const TMap<FName, TRowType>& InRows);
 
     /**
      * @brief 提取一表（空表亦校验读写器是否已登记）
      * @tparam TRowType 行结构体类型（以 StaticStruct 名匹配仓库内镜像）
-     * @return 成功返回包含行表的 TGameStatusResult，失败返回含 Game::DataErrorCodes 的 Failure
+     * @return 成功返回包含行表的 TGameResult，失败返回含 Game::DataErrorCodes 的 Failure
      */
     template <typename TRowType>
-    [[nodiscard]] TGameStatusResult<TMap<FName, TRowType>> ExtractTable() const;
+    [[nodiscard]] TGameResult<TMap<FName, TRowType>> ExtractTable() const;
 
     /**
      * @brief 查询当前装载表数
@@ -82,14 +82,14 @@ public:
      * @param FilePath 目标文件绝对路径
      * @return 成功返回 Success；编码或写盘失败返回含 Game::DataErrorCodes 的 Failure
      */
-    [[nodiscard]] TGameStatusResult<void> ExportToFile(const FString& FilePath) const;
+    [[nodiscard]] TGameResult<void> ExportToFile(const FString& FilePath) const;
 
     /**
      * @brief 自 .bin 文件装载全部表（校验 Magic / 版本 / CRC，失败保持原状）
      * @param FilePath 源文件绝对路径
      * @return 成功返回装载表数，失败返回含 Game::DataErrorCodes 的 Failure
      */
-    [[nodiscard]] TGameStatusResult<int32> ImportFromFile(const FString& FilePath);
+    [[nodiscard]] TGameResult<int32> ImportFromFile(const FString& FilePath);
 
     /**
      * @brief 计算仓库内容摘要（与装载顺序无关，供双通道数据一致性对拍）
@@ -133,11 +133,11 @@ void FStaticDataRepository::RegisterRowSerializer(FRowPayloadFunc PayloadFunc) {
 }
 
 template <typename TRowType>
-TGameStatusResult<void> FStaticDataRepository::AddTable(const TMap<FName, TRowType>& InRows) {
+TGameResult<void> FStaticDataRepository::AddTable(const TMap<FName, TRowType>& InRows) {
     const FName StructName(TRowType::StaticStruct()->GetName());
     const FRowPayloadFunc PayloadFunc = FindRowSerializer(StructName);
     if (PayloadFunc == nullptr) {
-        return TGameStatusResult<void>::Failure(FStaticDataBinCodec::MakeError(EStaticDataBinError::SerializerNotFound));
+        return TGameResult<void>::Failure(FStaticDataBinCodec::MakeError(EStaticDataBinError::SerializerNotFound));
     }
 
     FStaticDataBinaryTable Table;
@@ -145,28 +145,28 @@ TGameStatusResult<void> FStaticDataRepository::AddTable(const TMap<FName, TRowTy
     Table.Rows.Reserve(InRows.Num());
     for (const TPair<FName, TRowType>& Pair : InRows) {
         if (Pair.Key.IsNone()) {
-            return TGameStatusResult<void>::Failure(FStaticDataBinCodec::MakeError(EStaticDataBinError::IoFailure));
+            return TGameResult<void>::Failure(FStaticDataBinCodec::MakeError(EStaticDataBinError::IoFailure));
         }
         TArray<uint8>& Payload = Table.Rows.Emplace(Pair.Key);
         if (!SerializeRowWithFunc(PayloadFunc, const_cast<TRowType*>(&Pair.Value), Payload)) {
-            return TGameStatusResult<void>::Failure(FStaticDataBinCodec::MakeError(EStaticDataBinError::IoFailure));
+            return TGameResult<void>::Failure(FStaticDataBinCodec::MakeError(EStaticDataBinError::IoFailure));
         }
     }
     Tables.Add(StructName, MoveTemp(Table));
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 template <typename TRowType>
-TGameStatusResult<TMap<FName, TRowType>> FStaticDataRepository::ExtractTable() const {
+TGameResult<TMap<FName, TRowType>> FStaticDataRepository::ExtractTable() const {
     const FName StructName(TRowType::StaticStruct()->GetName());
     const FStaticDataBinaryTable* Table = Tables.Find(StructName);
     if (Table == nullptr) {
-        return TGameStatusResult<TMap<FName, TRowType>>::Failure(FStaticDataBinCodec::MakeError(EStaticDataBinError::TableNotFound));
+        return TGameResult<TMap<FName, TRowType>>::Failure(FStaticDataBinCodec::MakeError(EStaticDataBinError::TableNotFound));
     }
 
     const FRowPayloadFunc PayloadFunc = FindRowSerializer(StructName);
     if (PayloadFunc == nullptr) {
-        return TGameStatusResult<TMap<FName, TRowType>>::Failure(FStaticDataBinCodec::MakeError(EStaticDataBinError::SerializerNotFound));
+        return TGameResult<TMap<FName, TRowType>>::Failure(FStaticDataBinCodec::MakeError(EStaticDataBinError::SerializerNotFound));
     }
 
     TMap<FName, TRowType> Built;
@@ -174,9 +174,9 @@ TGameStatusResult<TMap<FName, TRowType>> FStaticDataRepository::ExtractTable() c
     for (const TPair<FName, TArray<uint8>>& Pair : Table->Rows) {
         TRowType Row{};
         if (!DeserializeRowWithFunc(PayloadFunc, Pair.Value, &Row)) {
-            return TGameStatusResult<TMap<FName, TRowType>>::Failure(FStaticDataBinCodec::MakeError(EStaticDataBinError::RowDeserializeFailed));
+            return TGameResult<TMap<FName, TRowType>>::Failure(FStaticDataBinCodec::MakeError(EStaticDataBinError::RowDeserializeFailed));
         }
         Built.Add(Pair.Key, MoveTemp(Row));
     }
-    return TGameStatusResult<TMap<FName, TRowType>>::Success(MoveTemp(Built));
+    return TGameResult<TMap<FName, TRowType>>::Success(MoveTemp(Built));
 }

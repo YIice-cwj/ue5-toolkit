@@ -82,7 +82,7 @@ void UCombatVfxDirector::PlayTransientComboVfx(const TSoftObjectPtr<UObject>& Vf
 
 - 单资产 / 类：`LoadAsync<TAsset>`、`LoadClassAsync<TClass>` 返回 `FGameAssetLoadHandle`，完成回调交付强类型指针或 `TSubclassOf<TClass>`。
 - 批量：`LoadBatchAsync` 支持路径预热与强类型数组两种重载，内部做 $O(N)$ 路径去重，结果与输入顺序 1:1 对齐。
-- 同步：`LoadSync<TAsset>` / `LoadClassSync<TClass>` 返回 `TGameStatusResult<T>`，已驻留时零流式开销直返。
+- 同步：`LoadSync<TAsset>` / `LoadClassSync<TClass>` 返回 `TGameResult<T>`，已驻留时零流式开销直返。
 - 类型与宿主安全：类加载强制 `LoadedClass->IsChildOf(TClass::StaticClass())`，过滤 `MarkAsGarbage` 濒死对象；`Owner` 为弱引用，宿主销毁后自动丢弃回调。
 
 ### 事件驱动 C++20 协程
@@ -102,7 +102,7 @@ void UCombatVfxDirector::PlayTransientComboVfx(const TSoftObjectPtr<UObject>& Vf
 
 - `FPinnedAssetStorage` 使用 `std::construct_at` 原地构造，免疫静态析构顺序（SIOF）问题。
 - 单一 `FGCObject` 收集器向引擎上报全部 `TObjectPtr<UObject>` 强引用，涵盖无磁盘包体的动态内存对象。
-- `PinAsset` 直接返回 `TGameStatusResult<UObject*>`；`FScopedPinnedAsset` 在已驻留热路径仅需 1 次加锁即可缓存原生指针。
+- `PinAsset` 直接返回 `TGameResult<UObject*>`；`FScopedPinnedAsset` 在已驻留热路径仅需 1 次加锁即可缓存原生指针。
 - 已 Pin 资产的增减计数与查询支持多线程；未 Pin 资产的首次 `PinAsset` 与未驻留资产的 `LoadSync` 仅限 GameThread（非主线程调用返回 `InvalidThread (3005)`）。
 
 ### 蓝图集成

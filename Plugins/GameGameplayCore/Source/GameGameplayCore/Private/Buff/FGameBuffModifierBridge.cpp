@@ -144,7 +144,7 @@ void FGameBuffModifierBridge::Register(
     FAppliedModifierArray AppliedHandles;
     AppliedHandles.Reserve(ValidScaledSpecs.Num());
     for (const FGameStatModifierSpec& ScaledSpec : ValidScaledSpecs) {
-        const TGameStatusResult<FGameStatModifierHandle> AddResult =
+        const TGameResult<FGameStatModifierHandle> AddResult =
             InStatComponent.AddStatModifier(ScaledSpec.StatTag, ScaledSpec.Modifier);
         if (AddResult.IsSuccess()) {
             AppliedHandles.Add(FGameBuffAppliedModifier{ScaledSpec.StatTag, AddResult.GetValue(), ScaledSpec.Modifier});

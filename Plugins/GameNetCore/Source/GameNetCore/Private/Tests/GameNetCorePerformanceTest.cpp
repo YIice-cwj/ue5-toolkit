@@ -375,7 +375,7 @@ bool FGameNetMemoryArchiveRoundTripPerfTest::RunTest([[maybe_unused]] const FStr
         IterationsPerRound,
         [&Serializer, &Source, &SerializedBuffer, &DecodedTarget](int32 Count) {
             for (int32 Index = 0; Index < Count; ++Index) {
-                const TGameStatusResult<void> EncRes = Serializer.SerializeStructTo(Source, SerializedBuffer);
+                const TGameResult<void> EncRes = Serializer.SerializeStructTo(Source, SerializedBuffer);
                 if (EncRes.IsSuccess()) {
                     (void)Serializer.DeserializeStructTo(SerializedBuffer, DecodedTarget);
                 }
@@ -428,7 +428,7 @@ bool FGameNetJsonRoundTripPerfTest::RunTest([[maybe_unused]] const FString& Para
         IterationsPerRound,
         [&Serializer, &Source, &JsonBuffer, &DecodedTarget](int32 Count) {
             for (int32 Index = 0; Index < Count; ++Index) {
-                const TGameStatusResult<void> EncRes = Serializer.SerializeStructTo(Source, JsonBuffer);
+                const TGameResult<void> EncRes = Serializer.SerializeStructTo(Source, JsonBuffer);
                 if (EncRes.IsSuccess()) {
                     (void)Serializer.DeserializeStructTo(JsonBuffer, DecodedTarget);
                 }

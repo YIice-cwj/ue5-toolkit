@@ -6,28 +6,34 @@
 #include "Cache/FCachePolicy.h"
 
 #include "Config/FConfigRegistry.h"
-
-DEFINE_LOG_CATEGORY_STATIC(LogGameCoreCache, Log, All);
+#include "Logging/GameCoreLog.h"
+#include "Misc/StringBuilder.h"
 
 namespace {
 
 /**
- * @brief 拼接缓存域配置键（格式：Cache.{Domain}.{Suffix}）
+ * @brief 栈上拼接缓存域配置键（格式：Cache.{Domain}.{Suffix}）
  * @param Domain 缓存域名称
  * @param Suffix 配置项后缀
  * @return 完整配置键名
  */
 FName BuildCacheKey(const FName& Domain, const TCHAR* Suffix) {
-    return FName(*FString::Printf(TEXT("Cache.%s.%s"), *Domain.ToString(), Suffix));
+    TStringBuilder<128> KeyBuilder;
+    KeyBuilder.Append(TEXT("Cache."));
+    Domain.AppendString(KeyBuilder);
+    KeyBuilder.AppendChar(TEXT('.'));
+    KeyBuilder.Append(Suffix);
+    return FName(KeyBuilder.ToView());
 }
 
 /**
  * @brief 将字符串策略名称解析为 ECacheStrategy 枚举值
  * @param InStrategy 策略配置字符串
- * @return 解析后的策略枚举（未知字符串记录 Warning 并回退为 Automatic）
+ * @return 解析后的策略枚举（未知字符串记录告警并回退为 Automatic）
  */
 ECacheStrategy ParseStrategy(const FString& InStrategy) {
-    if (InStrategy.Equals(TEXT("auto"), ESearchCase::IgnoreCase) || InStrategy.Equals(TEXT("automatic"), ESearchCase::IgnoreCase)) {
+    if (InStrategy.Equals(TEXT("auto"), ESearchCase::IgnoreCase)
+        || InStrategy.Equals(TEXT("automatic"), ESearchCase::IgnoreCase)) {
         return ECacheStrategy::Automatic;
     }
     if (InStrategy.Equals(TEXT("eager"), ESearchCase::IgnoreCase)) {
@@ -39,7 +45,12 @@ ECacheStrategy ParseStrategy(const FString& InStrategy) {
     if (InStrategy.Equals(TEXT("lru"), ESearchCase::IgnoreCase)) {
         return ECacheStrategy::Lru;
     }
-    UE_LOG(LogGameCoreCache, Warning, TEXT("【缓存策略】无法识别的策略配置 [%s]，回退为 automatic。"), *InStrategy);
+    GAMECORE_LOG(
+        LogGameCoreCache,
+        Warning,
+        TEXT("【缓存策略】无法识别的策略配置 [%s]，回退为 automatic。"),
+        *InStrategy
+    );
     return ECacheStrategy::Automatic;
 }
 
@@ -51,13 +62,60 @@ ECacheStrategy ParseStrategy(const FString& InStrategy) {
  * @return 解析并完成边界钳制后的缓存策略实例
  */
 FCachePolicy FCachePolicy::Resolve(const FName& Domain) {
-    ensureMsgf(!Domain.IsNone(), TEXT("FCachePolicy::Resolve should be called with a valid, non-None Domain."));
+    if (Domain.IsNone()) {
+        ensureMsgf(false, TEXT("FCachePolicy::Resolve 收到无效的空域名 NAME_None，已返回默认缓存策略。"));
+        GAMECORE_LOG(LogGameCoreCache, Warning, TEXT("【缓存策略】Resolve 收到空域名 NAME_None，已回退为默认策略。"));
+        return FCachePolicy();
+    }
+
     FConfigRegistry& Registry = FConfigRegistry::Get();
     FCachePolicy Policy;
     Policy.Strategy = ParseStrategy(Registry.GetConfig<FString>(BuildCacheKey(Domain, TEXT("Strategy")), TEXT("auto")));
-    Policy.LazyMinRows = FMath::Max<int64>(0, Registry.GetConfig<int64>(BuildCacheKey(Domain, TEXT("LazyMinRows")), MAX_int64));
-    Policy.LruMinRows = FMath::Max<int64>(0, Registry.GetConfig<int64>(BuildCacheKey(Domain, TEXT("LruMinRows")), MAX_int64));
+
+    const int64 RawLazyMinRows = Registry.GetConfig<int64>(BuildCacheKey(Domain, TEXT("LazyMinRows")), MAX_int64);
+    const int64 RawLruMinRows = Registry.GetConfig<int64>(BuildCacheKey(Domain, TEXT("LruMinRows")), MAX_int64);
     const int64 RawCapacity = Registry.GetConfig<int64>(BuildCacheKey(Domain, TEXT("LruCapacity")), DefaultLruCapacity);
+
+    if (RawLazyMinRows < 0 || RawLruMinRows < 0) {
+        GAMECORE_LOG(
+            LogGameCoreCache,
+            Warning,
+            TEXT("【缓存策略】域 [%s] 存在负数行阈值 (LazyMinRows=%lld, LruMinRows=%lld)，已自动钳制为 >= 0。"),
+            *Domain.ToString(),
+            RawLazyMinRows,
+            RawLruMinRows
+        );
+    }
+    if (RawCapacity < MinLruCapacity || RawCapacity > MaxLruCapacity) {
+        GAMECORE_LOG(
+            LogGameCoreCache,
+            Warning,
+            TEXT("【缓存策略】域 [%s] 的 LruCapacity=%lld 超出有效区间 [%lld, %lld]，已自动钳制。"),
+            *Domain.ToString(),
+            RawCapacity,
+            MinLruCapacity,
+            MaxLruCapacity
+        );
+    }
+
+    Policy.LazyMinRows = FMath::Max<int64>(0, RawLazyMinRows);
+    Policy.LruMinRows = FMath::Max<int64>(0, RawLruMinRows);
     Policy.LruCapacity = FMath::Clamp(RawCapacity, MinLruCapacity, MaxLruCapacity);
     return Policy;
+}
+
+/**
+ * @brief 向全局 FConfigRegistry 幂等注册指定业务域的缓存策略默认键（Cache.{Domain}.*）
+ * @param Domain 缓存业务域名称（为 NAME_None 时输出告警并忽略）
+ */
+void FCachePolicy::RegisterDomainDefaults(const FName& Domain) {
+    if (Domain.IsNone()) {
+        GAMECORE_LOG(LogGameCoreCache, Warning, TEXT("【缓存策略】注册缓存域默认键失败：域名为 NAME_None，已忽略。"));
+        return;
+    }
+    FConfigRegistry& Registry = FConfigRegistry::Get();
+    Registry.RegisterConfig<FString>(BuildCacheKey(Domain, TEXT("Strategy")), TEXT("auto"));
+    Registry.RegisterConfig<int64>(BuildCacheKey(Domain, TEXT("LazyMinRows")), MAX_int64);
+    Registry.RegisterConfig<int64>(BuildCacheKey(Domain, TEXT("LruMinRows")), MAX_int64);
+    Registry.RegisterConfig<int64>(BuildCacheKey(Domain, TEXT("LruCapacity")), DefaultLruCapacity);
 }

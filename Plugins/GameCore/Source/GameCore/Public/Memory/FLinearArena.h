@@ -21,8 +21,8 @@
  */
 class GAMECORE_API FLinearArena {
 public:
-    static constexpr size_t DEFAULT_CHUNK_SIZE = 64 * 1024;
-    static constexpr size_t MIN_CHUNK_SIZE = 1024;
+    static constexpr size_t DefaultChunkSizeBytes = 64 * 1024;
+    static constexpr size_t MinChunkSizeBytes = 1024;
 
     /**
      * @brief 作用域回退标记（RAII 守卫，严格遵循 LIFO 嵌套回退）
@@ -51,9 +51,9 @@ private:
         FMemoryChunk(size_t InCapacity, FMemoryChunk* InNext, size_t InAlignment = alignof(std::max_align_t))
             : Buffer(static_cast<uint8*>(FMemory::Malloc(
                   InCapacity,
-                  static_cast<uint32>(FMath::Max<size_t>(InAlignment, alignof(std::max_align_t)))
+                  static_cast<uint32>(FMath::Clamp<size_t>(InAlignment, alignof(std::max_align_t), static_cast<size_t>(1) << 30))
               )))
-            , Capacity(InCapacity)
+            , Capacity(Buffer != nullptr ? InCapacity : 0)
             , Cursor(0)
             , NextChunk(InNext) {
         }
@@ -73,10 +73,10 @@ private:
 
 public:
     /**
-     * @brief 构造函数：预分配指定大小的初始内存块（下限钳制为 MIN_CHUNK_SIZE = 1024 字节）
+     * @brief 构造函数：预分配指定大小的初始内存块（下限钳制为 MinChunkSizeBytes = 1024 字节）
      * @param InDefaultChunkSize 默认内存块大小（字节，默认 64KB）
      */
-    explicit FLinearArena(size_t InDefaultChunkSize = DEFAULT_CHUNK_SIZE);
+    explicit FLinearArena(size_t InDefaultChunkSize = DefaultChunkSizeBytes);
 
     /**
      * @brief 析构函数：执行所有析构链并释放所有内存块
@@ -184,6 +184,11 @@ public:
      * @brief 重置整个分配器状态（执行所有非平凡析构并重置游标，同时使此前未销毁的 FScopeMarker 安全失效）
      */
     void Reset();
+
+    /**
+     * @brief 释放当前活跃块之后保留的冗余扩展块（用于在峰值帧后回收多余堆内存）
+     */
+    void Shrink();
 
     /**
      * @brief 创建当前游标位置的 RAII 作用域标记（须遵循 LIFO 顺序析构；若父级标记或 Reset 先行回退，子标记析构将安全退化为空操作）

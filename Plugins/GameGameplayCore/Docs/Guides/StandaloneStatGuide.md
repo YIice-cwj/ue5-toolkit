@@ -92,7 +92,7 @@ Standalone 模式支持装备 / 天赋 / Buff 的临时属性修正，无需改�
 ```cpp
 const FGameplayTag CritTag = FGameplayTag::RequestGameplayTag(TEXT("Attribute.CritChance"));
 
-const TGameStatusResult<FGameStatModifierHandle> CritRes = StatComp->AddStatModifier(
+const TGameResult<FGameStatModifierHandle> CritRes = StatComp->AddStatModifier(
     CritTag,
     FGameStatModifier(0.15f, EGameStatModifierOp::Add));
 

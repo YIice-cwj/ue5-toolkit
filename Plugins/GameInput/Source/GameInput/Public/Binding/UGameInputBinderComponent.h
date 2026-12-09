@@ -75,7 +75,7 @@ public:
      * @param Config 输入 Tag 映射配置资产
      * @return 成功绑定的动作条目总数；缺少输入组件或配置无效返回 Failure
      */
-    TGameStatusResult<int32> BindToInputComponent(
+    TGameResult<int32> BindToInputComponent(
         UEnhancedInputComponent* InputComponent,
         const UGameInputConfig* Config
     );

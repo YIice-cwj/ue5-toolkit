@@ -367,7 +367,7 @@ bool FGameVitalTagSwitchAndBoundaryTest::RunTest([[maybe_unused]] const FString&
 
     StatComp->SetStatCurrent(TinyHealthTag, 5.0e-5f);
     TestTrue(TEXT("修正器路径测试前残血 5e-5f 存活"), VitalComp->IsVitalAlive());
-    const TGameStatusResult<FGameStatModifierHandle> DirectDebuffRes = StatComp->AddStatModifier(
+    const TGameResult<FGameStatModifierHandle> DirectDebuffRes = StatComp->AddStatModifier(
         TinyHealthTag,
         FGameStatModifier(-10.0f, EGameStatModifierOp::Add, true, false)
     );
@@ -382,7 +382,7 @@ bool FGameVitalTagSwitchAndBoundaryTest::RunTest([[maybe_unused]] const FString&
     FGameStatModifierHandle BatchDebuff;
     {
         UGameStatComponent::FScopedModifierBatch Batch(*StatComp);
-        const TGameStatusResult<FGameStatModifierHandle> BatchDebuffRes = StatComp->AddStatModifier(
+        const TGameResult<FGameStatModifierHandle> BatchDebuffRes = StatComp->AddStatModifier(
             TinyHealthTag,
             FGameStatModifier(0.0f, EGameStatModifierOp::Override, true, false)
         );

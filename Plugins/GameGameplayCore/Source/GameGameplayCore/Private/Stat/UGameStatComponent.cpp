@@ -144,9 +144,9 @@ bool UGameStatComponent::K2_UnregisterStat(const FGameplayTag& InStatTag) {
  * @param InStatTag 属性标签
  * @return 成功返回 Success；参数非法返回 InvalidParameter，非权威返回 NotAuthority，未找到返回 StatNotFound
  */
-TGameStatusResult<void> UGameStatComponent::UnregisterStat(const FGameplayTag& InStatTag) {
+TGameResult<void> UGameStatComponent::UnregisterStat(const FGameplayTag& InStatTag) {
     if (!InStatTag.IsValid()) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Gameplay,
             Game::GameplayCoreErrorCodes::InvalidParameter,
             TEXT("Invalid StatTag")
@@ -161,7 +161,7 @@ TGameStatusResult<void> UGameStatComponent::UnregisterStat(const FGameplayTag& I
             TEXT("非权威端拒绝移除属性: %s"),
             *InStatTag.ToString()
         );
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Gameplay,
             Game::GameplayCoreErrorCodes::NotAuthority,
             TEXT("Not authority")
@@ -170,7 +170,7 @@ TGameStatusResult<void> UGameStatComponent::UnregisterStat(const FGameplayTag& I
 
     const int32 Index = ResolveStatIndex(InStatTag);
     if (Index == INDEX_NONE) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Gameplay,
             Game::GameplayCoreErrorCodes::StatNotFound,
             TEXT("Stat not found")
@@ -195,7 +195,7 @@ TGameStatusResult<void> UGameStatComponent::UnregisterStat(const FGameplayTag& I
         *GetNameSafe(GetOwner()),
         *InStatTag.ToString()
     );
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /**
@@ -266,7 +266,7 @@ float UGameStatComponent::GetStatPercent(const FGameplayTag& InStatTag) const {
  * @return 属性已注册返回 true，未注册返回 false
  */
 bool UGameStatComponent::K2_GetStatValue(const FGameplayTag& InStatTag, FGameStatValue& OutValue) const {
-    const TGameStatusResult<FGameStatValue> Result = GetStatValue(InStatTag);
+    const TGameResult<FGameStatValue> Result = GetStatValue(InStatTag);
     if (Result.IsSuccess()) {
         OutValue = Result.GetValue();
         return true;
@@ -279,16 +279,16 @@ bool UGameStatComponent::K2_GetStatValue(const FGameplayTag& InStatTag, FGameSta
  * @param InStatTag 属性标签
  * @return 成功返回数值结构体，未注册返回 StatNotFound
  */
-TGameStatusResult<FGameStatValue> UGameStatComponent::GetStatValue(const FGameplayTag& InStatTag) const {
+TGameResult<FGameStatValue> UGameStatComponent::GetStatValue(const FGameplayTag& InStatTag) const {
     const FGameStatValue* FoundStat = FindStat(InStatTag);
     if (FoundStat == nullptr) {
-        return TGameStatusResult<FGameStatValue>::Failure(
+        return TGameResult<FGameStatValue>::Failure(
             Game::ModuleId::Gameplay,
             Game::GameplayCoreErrorCodes::StatNotFound,
             TEXT("Stat not found")
         );
     }
-    return TGameStatusResult<FGameStatValue>::Success(*FoundStat);
+    return TGameResult<FGameStatValue>::Success(*FoundStat);
 }
 
 /**
@@ -298,7 +298,7 @@ TGameStatusResult<FGameStatValue> UGameStatComponent::GetStatValue(const FGamepl
  * @return 成功返回非零打包句柄，失败返回 0
  */
 int64 UGameStatComponent::K2_AddStatModifier(const FGameplayTag& InStatTag, const FGameStatModifier& InModifier) {
-    const TGameStatusResult<FGameStatModifierHandle> Result = AddStatModifier(InStatTag, InModifier);
+    const TGameResult<FGameStatModifierHandle> Result = AddStatModifier(InStatTag, InModifier);
     return Result.IsSuccess() ? static_cast<int64>(Result.GetValue().PackUInt64()) : 0;
 }
 
@@ -308,7 +308,7 @@ int64 UGameStatComponent::K2_AddStatModifier(const FGameplayTag& InStatTag, cons
  * @param InModifier 修正器规则数据（Value 须为有限浮点）
  * @return 成功返回强类型代际句柄，参数非法返回 InvalidParameter
  */
-TGameStatusResult<FGameStatModifierHandle> UGameStatComponent::AddStatModifier(
+TGameResult<FGameStatModifierHandle> UGameStatComponent::AddStatModifier(
     const FGameplayTag& InStatTag,
     const FGameStatModifier& InModifier
 ) {
@@ -319,7 +319,7 @@ TGameStatusResult<FGameStatModifierHandle> UGameStatComponent::AddStatModifier(
             TEXT("拒绝注册属性修正器：标签无效或修正值非有限浮点 (Tag=%s)。"),
             *InStatTag.ToString()
         );
-        return TGameStatusResult<FGameStatModifierHandle>::Failure(
+        return TGameResult<FGameStatModifierHandle>::Failure(
             Game::ModuleId::Gameplay,
             Game::GameplayCoreErrorCodes::InvalidParameter,
             TEXT("Invalid StatTag or non-finite modifier value")
@@ -332,7 +332,7 @@ TGameStatusResult<FGameStatModifierHandle> UGameStatComponent::AddStatModifier(
 
     const FGameStatModifierHandle Handle = ModifierContainer.AddModifier(InStatTag, InModifier);
     NotifyAfterModifierMutation(InStatTag, FoundStat, bHasBaseline, OldEffective);
-    return TGameStatusResult<FGameStatModifierHandle>::Success(Handle);
+    return TGameResult<FGameStatModifierHandle>::Success(Handle);
 }
 
 /**
@@ -361,13 +361,13 @@ bool UGameStatComponent::K2_UpdateStatModifier(
  * @param InNewModifier 新的修正器规则数据（Value 须为有限浮点）
  * @return 成功返回 Success；参数非法返回 InvalidParameter，句柄未找到返回 ModifierHandleNotFound
  */
-TGameStatusResult<void> UGameStatComponent::UpdateStatModifier(
+TGameResult<void> UGameStatComponent::UpdateStatModifier(
     const FGameplayTag& InStatTag,
     FGameStatModifierHandle InHandle,
     const FGameStatModifier& InNewModifier
 ) {
     if (!InStatTag.IsValid() || !FMath::IsFinite(InNewModifier.Value)) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Gameplay,
             Game::GameplayCoreErrorCodes::InvalidParameter,
             TEXT("Invalid StatTag or non-finite modifier value")
@@ -379,7 +379,7 @@ TGameStatusResult<void> UGameStatComponent::UpdateStatModifier(
     const bool bHasBaseline = PreparePreModifierBaseline(InStatTag, FoundStat, OldEffective);
 
     if (!ModifierContainer.UpdateModifier(InStatTag, InHandle, InNewModifier)) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Gameplay,
             Game::GameplayCoreErrorCodes::ModifierHandleNotFound,
             TEXT("Modifier handle not found")
@@ -387,7 +387,7 @@ TGameStatusResult<void> UGameStatComponent::UpdateStatModifier(
     }
 
     NotifyAfterModifierMutation(InStatTag, FoundStat, bHasBaseline, OldEffective);
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /**
@@ -410,7 +410,7 @@ bool UGameStatComponent::K2_RemoveStatModifier(const FGameplayTag& InStatTag, in
  * @param InHandle 修正器代际句柄
  * @return 成功注销返回 Success，未找到句柄返回 ModifierHandleNotFound
  */
-TGameStatusResult<void> UGameStatComponent::RemoveStatModifier(
+TGameResult<void> UGameStatComponent::RemoveStatModifier(
     const FGameplayTag& InStatTag,
     FGameStatModifierHandle InHandle
 ) {
@@ -419,7 +419,7 @@ TGameStatusResult<void> UGameStatComponent::RemoveStatModifier(
     const bool bHasBaseline = PreparePreModifierBaseline(InStatTag, FoundStat, OldEffective);
 
     if (!ModifierContainer.RemoveModifier(InStatTag, InHandle)) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Gameplay,
             Game::GameplayCoreErrorCodes::ModifierHandleNotFound,
             TEXT("Modifier handle not found")
@@ -427,7 +427,7 @@ TGameStatusResult<void> UGameStatComponent::RemoveStatModifier(
     }
 
     NotifyAfterModifierMutation(InStatTag, FoundStat, bHasBaseline, OldEffective);
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /**

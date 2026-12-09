@@ -154,7 +154,7 @@ void UGameVitalComponent::ReviveVital(float FillPercent) {
         return;
     }
 
-    const TGameStatusResult<FGameStatValue> StatResult = StatComp->GetStatValue(PrimaryVitalTag);
+    const TGameResult<FGameStatValue> StatResult = StatComp->GetStatValue(PrimaryVitalTag);
     if (StatResult.IsFailure()) {
         GAME_GAMEPLAY_LOG(
             LogGameVital,
@@ -215,7 +215,7 @@ void UGameVitalComponent::EvaluateVitalState() {
         return;
     }
 
-    const TGameStatusResult<FGameStatValue> StatResult = StatComp->GetStatValue(PrimaryVitalTag);
+    const TGameResult<FGameStatValue> StatResult = StatComp->GetStatValue(PrimaryVitalTag);
     if (StatResult.IsFailure()) {
         return;
     }

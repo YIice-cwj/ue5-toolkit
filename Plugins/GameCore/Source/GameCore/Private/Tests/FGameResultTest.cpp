@@ -114,20 +114,20 @@ bool FGameResultFailureAndHomogeneousTest::RunTest([[maybe_unused]] const FStrin
     TestTrue(TEXT("TGameResult<void> 失败态正确保存无默认构造错误对象"), VoidErr.IsFailure());
     TestEqual(TEXT("TGameResult<void> 提取无默认构造错误码一致"), VoidErr.GetError().Code, 503);
 
-    auto InnerFailInt = []() -> TGameStatusResult<int32> {
-        return TGameStatusResult<int32>::Failure(404, TEXT("ResourceMissing"));
+    auto InnerFailInt = []() -> TGameResult<int32> {
+        return TGameResult<int32>::Failure(404, TEXT("ResourceMissing"));
     };
-    auto OuterPropagateToString = [&InnerFailInt]() -> TGameStatusResult<FString> {
-        TGameStatusResult<int32> LValueResult = InnerFailInt();
+    auto OuterPropagateToString = [&InnerFailInt]() -> TGameResult<FString> {
+        TGameResult<int32> LValueResult = InnerFailInt();
         GAME_TRY_CTX(LValueResult, TEXT("OuterStringStage"));
-        return TGameStatusResult<FString>::Success(TEXT("Unreachable"));
+        return TGameResult<FString>::Success(TEXT("Unreachable"));
     };
-    auto TopPropagateToVoid = [&OuterPropagateToString]() -> TGameStatusResult<void> {
+    auto TopPropagateToVoid = [&OuterPropagateToString]() -> TGameResult<void> {
         GAME_TRY_CTX(OuterPropagateToString(), TEXT("TopVoidStage"));
-        return TGameStatusResult<void>::Success();
+        return TGameResult<void>::Success();
     };
 
-    const TGameStatusResult<void> PropagatedVoid = TopPropagateToVoid();
+    const TGameResult<void> PropagatedVoid = TopPropagateToVoid();
     TestTrue(TEXT("GAME_TRY_CTX 支持左值与跨不同 TSuccess/void 返回类型链式传播失败"), PropagatedVoid.IsFailure());
     TestEqual(TEXT("跨类型传播后错误码保持一致"), PropagatedVoid.GetError().ErrorCode, 404);
     TestTrue(
@@ -136,12 +136,12 @@ bool FGameResultFailureAndHomogeneousTest::RunTest([[maybe_unused]] const FStrin
             PropagatedVoid.GetError().Message.Contains(TEXT("TopVoidStage"))
     );
 
-    auto ConstRefPropagate = []() -> TGameStatusResult<int32> {
-        const TGameStatusResult<FString> ConstFailed = TGameStatusResult<FString>::Failure(502, TEXT("ConstFail"));
+    auto ConstRefPropagate = []() -> TGameResult<int32> {
+        const TGameResult<FString> ConstFailed = TGameResult<FString>::Failure(502, TEXT("ConstFail"));
         GAME_TRY(ConstFailed);
-        return TGameStatusResult<int32>::Success(1);
+        return TGameResult<int32>::Success(1);
     };
-    const TGameStatusResult<int32> ConstTryResult = ConstRefPropagate();
+    const TGameResult<int32> ConstTryResult = ConstRefPropagate();
     TestTrue(TEXT("GAME_TRY 支持常量左值引用向上传播"), ConstTryResult.IsFailure());
     TestEqual(TEXT("常量引用传播错误码一致"), ConstTryResult.GetError().ErrorCode, 502);
     TestEqual(TEXT("常量引用传播错误文案一致"), ConstTryResult.GetError().Message, FString(TEXT("ConstFail")));
@@ -177,17 +177,17 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
  * @return 全部断言通过返回 true
  */
 bool FGameResultMonadicOperatorsTest::RunTest([[maybe_unused]] const FString& Parameters) {
-    const TGameStatusResult<int32> InitialOk = TGameStatusResult<int32>::Success(21);
-    const TGameStatusResult<int32> MappedOk = InitialOk.Map([](int32 V) { return V * 2; });
+    const TGameResult<int32> InitialOk = TGameResult<int32>::Success(21);
+    const TGameResult<int32> MappedOk = InitialOk.Map([](int32 V) { return V * 2; });
     TestTrue(TEXT("Map 变换后保持成功态"), MappedOk.IsSuccess());
     TestEqual(TEXT("Map 变换后值翻倍为 42"), MappedOk.GetValue(), 42);
 
-    const TGameStatusResult<void> MappedToVoid = InitialOk.Map([](int32) {});
+    const TGameResult<void> MappedToVoid = InitialOk.Map([](int32) {});
     TestTrue(TEXT("Map 映射为 void 返回成功态 TGameResult<void>"), MappedToVoid.IsSuccess());
 
-    const TGameStatusResult<int32> InitialFail = TGameStatusResult<int32>::Failure(500, TEXT("InternalErr"));
+    const TGameResult<int32> InitialFail = TGameResult<int32>::Failure(500, TEXT("InternalErr"));
     bool bMapInvokedOnFail = false;
-    const TGameStatusResult<int32> MappedFail = InitialFail.Map([&bMapInvokedOnFail](int32 V) {
+    const TGameResult<int32> MappedFail = InitialFail.Map([&bMapInvokedOnFail](int32 V) {
         bMapInvokedOnFail = true;
         return V * 2;
     });
@@ -195,22 +195,22 @@ bool FGameResultMonadicOperatorsTest::RunTest([[maybe_unused]] const FString& Pa
     TestTrue(TEXT("失败态 Map 保持失败"), MappedFail.IsFailure());
     TestEqual(TEXT("失败态 Map 错误码保持不变"), MappedFail.GetError().ErrorCode, 500);
 
-    const TGameStatusResult<FString> ChainedOk = TGameStatusResult<int32>::Success(100)
-        .AndThen([](int32 V) -> TGameStatusResult<float> {
-            return TGameStatusResult<float>::Success(static_cast<float>(V) * 0.5f);
+    const TGameResult<FString> ChainedOk = TGameResult<int32>::Success(100)
+        .AndThen([](int32 V) -> TGameResult<float> {
+            return TGameResult<float>::Success(static_cast<float>(V) * 0.5f);
         })
-        .AndThen([](float V) -> TGameStatusResult<FString> {
-            return TGameStatusResult<FString>::Success(FString::Printf(TEXT("Val=%.1f"), V));
+        .AndThen([](float V) -> TGameResult<FString> {
+            return TGameResult<FString>::Success(FString::Printf(TEXT("Val=%.1f"), V));
         });
     TestTrue(TEXT("AndThen 连续两级链式调用成功"), ChainedOk.IsSuccess());
     TestEqual(TEXT("AndThen 最终计算结果符合预期"), ChainedOk.GetValue(), FString(TEXT("Val=50.0")));
 
-    const TGameStatusResult<FString> ShortCircuited = TGameStatusResult<int32>::Success(100)
-        .AndThen([](int32) -> TGameStatusResult<float> {
-            return TGameStatusResult<float>::Failure(403, TEXT("ForbiddenMiddle"));
+    const TGameResult<FString> ShortCircuited = TGameResult<int32>::Success(100)
+        .AndThen([](int32) -> TGameResult<float> {
+            return TGameResult<float>::Failure(403, TEXT("ForbiddenMiddle"));
         })
-        .AndThen([](float) -> TGameStatusResult<FString> {
-            return TGameStatusResult<FString>::Success(TEXT("ShouldNotReach"));
+        .AndThen([](float) -> TGameResult<FString> {
+            return TGameResult<FString>::Success(TEXT("ShouldNotReach"));
         });
     TestTrue(TEXT("中间步骤失败时 AndThen 链路自动短路"), ShortCircuited.IsFailure());
     TestEqual(TEXT("短路后错误码来自中间失败步骤"), ShortCircuited.GetError().ErrorCode, 403);
@@ -222,34 +222,34 @@ bool FGameResultMonadicOperatorsTest::RunTest([[maybe_unused]] const FString& Pa
     TestTrue(TEXT("MapError 转换后为失败态"), CustomErrResult.IsFailure());
     TestEqual(TEXT("MapError 生成新错误格式"), CustomErrResult.GetError(), FString(TEXT("Mapped[500]:InternalErr")));
 
-    const TGameStatusResult<int32> Recovered = InitialFail.OrElse([](const FGameError& Err) {
+    const TGameResult<int32> Recovered = InitialFail.OrElse([](const FGameError& Err) {
         if (Err.ErrorCode == 500) {
-            return TGameStatusResult<int32>::Success(999);
+            return TGameResult<int32>::Success(999);
         }
-        return TGameStatusResult<int32>::Failure(Err);
+        return TGameResult<int32>::Failure(Err);
     });
     TestTrue(TEXT("OrElse 成功将 500 错误降级转正为成功态"), Recovered.IsSuccess());
     TestEqual(TEXT("OrElse 恢复后的兜底数值正确"), Recovered.GetValue(), 999);
 
-    const TGameStatusResult<int32> UnneededRecovery = InitialOk.OrElse([](const FGameError&) {
-        return TGameStatusResult<int32>::Success(0);
+    const TGameResult<int32> UnneededRecovery = InitialOk.OrElse([](const FGameError&) {
+        return TGameResult<int32>::Success(0);
     });
     TestEqual(TEXT("成功态调用 OrElse 原样保留"), UnneededRecovery.GetValue(), 21);
 
-    const TGameStatusResult<void> VoidStart = TGameStatusResult<void>::Success();
-    const TGameStatusResult<int32> VoidToVal = VoidStart.Map([]() { return 123; });
+    const TGameResult<void> VoidStart = TGameResult<void>::Success();
+    const TGameResult<int32> VoidToVal = VoidStart.Map([]() { return 123; });
     TestTrue(TEXT("void.Map 返回成功态"), VoidToVal.IsSuccess());
     TestEqual(TEXT("void.Map 生成新值"), VoidToVal.GetValue(), 123);
 
-    const TGameStatusResult<int32> VoidAndThen = VoidStart.AndThen([]() -> TGameStatusResult<int32> {
-        return TGameStatusResult<int32>::Success(456);
+    const TGameResult<int32> VoidAndThen = VoidStart.AndThen([]() -> TGameResult<int32> {
+        return TGameResult<int32>::Success(456);
     });
     TestTrue(TEXT("void.AndThen 成功"), VoidAndThen.IsSuccess());
     TestEqual(TEXT("void.AndThen 生成新值"), VoidAndThen.GetValue(), 456);
 
-    const TGameStatusResult<void> VoidFail = TGameStatusResult<void>::Failure(400, TEXT("VoidFail"));
-    const TGameStatusResult<void> VoidRecovered = VoidFail.OrElse([](const FGameError&) {
-        return TGameStatusResult<void>::Success();
+    const TGameResult<void> VoidFail = TGameResult<void>::Failure(400, TEXT("VoidFail"));
+    const TGameResult<void> VoidRecovered = VoidFail.OrElse([](const FGameError&) {
+        return TGameResult<void>::Success();
     });
     TestTrue(TEXT("void.OrElse 成功恢复"), VoidRecovered.IsSuccess());
 
@@ -263,22 +263,22 @@ bool FGameResultMonadicOperatorsTest::RunTest([[maybe_unused]] const FString& Pa
     TestEqual(TEXT("仅移动类型解引用计算值精确匹配 (888+12=900)"), MoveOnlyFinal.GetValue(), 900);
 
     {
-        const TGameStatusResult<int32> ValueFail = TGameStatusResult<int32>::Failure(501, TEXT("ValFail"));
+        const TGameResult<int32> ValueFail = TGameResult<int32>::Failure(501, TEXT("ValFail"));
         TestEqual(
             TEXT("TGameResult<int32> 左值 AndThen 失败透传错误码"),
-            ValueFail.AndThen([](int32 V) { return TGameStatusResult<int32>::Success(V); }).GetError().ErrorCode,
+            ValueFail.AndThen([](int32 V) { return TGameResult<int32>::Success(V); }).GetError().ErrorCode,
             501
         );
         TestEqual(
             TEXT("TGameResult<int32> 左值 AndThen 转换为 void 失败透传错误码"),
-            ValueFail.AndThen([](int32) { return TGameStatusResult<void>::Success(); }).GetError().ErrorCode,
+            ValueFail.AndThen([](int32) { return TGameResult<void>::Success(); }).GetError().ErrorCode,
             501
         );
 
-        const TGameStatusResult<void> VoidFailConst = TGameStatusResult<void>::Failure(502, TEXT("VoidConstFail"));
+        const TGameResult<void> VoidFailConst = TGameResult<void>::Failure(502, TEXT("VoidConstFail"));
         TestEqual(
             TEXT("TGameResult<void> 左值 AndThen 失败透传错误码"),
-            VoidFailConst.AndThen([]() { return TGameStatusResult<int32>::Success(1); }).GetError().ErrorCode,
+            VoidFailConst.AndThen([]() { return TGameResult<int32>::Success(1); }).GetError().ErrorCode,
             502
         );
         TestEqual(
@@ -288,8 +288,8 @@ bool FGameResultMonadicOperatorsTest::RunTest([[maybe_unused]] const FString& Pa
         );
         TestTrue(
             TEXT("TGameResult<void> 左值 OrElse 成功态原样返回"),
-            TGameStatusResult<void>::Success().OrElse([](const FGameError&) {
-                return TGameStatusResult<void>::Failure(599, TEXT("Unused"));
+            TGameResult<void>::Success().OrElse([](const FGameError&) {
+                return TGameResult<void>::Failure(599, TEXT("Unused"));
             }).IsSuccess()
         );
     }

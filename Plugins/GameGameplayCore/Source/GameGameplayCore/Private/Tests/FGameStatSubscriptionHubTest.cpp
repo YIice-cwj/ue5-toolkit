@@ -238,7 +238,7 @@ bool FGameStatUnregisterSubscriptionCleanupTest::RunTest([[maybe_unused]] const 
     );
     TestEqual(TEXT("初次订阅回放 1 次"), CallbackCount, 1);
 
-    const TGameStatusResult<void> UnregResult = Comp->UnregisterStat(TempTag);
+    const TGameResult<void> UnregResult = Comp->UnregisterStat(TempTag);
     TestTrue(TEXT("成功注销属性"), UnregResult.IsSuccess());
 
     Comp->RegisterStat(TempTag, 100.0f, 100.0f, 0.0f);

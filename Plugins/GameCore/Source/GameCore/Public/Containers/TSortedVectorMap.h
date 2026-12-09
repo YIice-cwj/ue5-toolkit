@@ -24,6 +24,8 @@
  */
 template <typename KeyType, typename ValueType, int32 InlineCapacity = 16>
 class TSortedVectorMap {
+    static_assert(InlineCapacity > 0, "TSortedVectorMap InlineCapacity 必须大于 0");
+
 public:
     /**
      * @brief 扁平键值对存储条目
@@ -119,6 +121,16 @@ public:
      * @param Value 待移动设置数值
      * @return 若为新插入返回 true，若为更新旧值返回 false
      */
+    bool Add(const KeyType& Key, ValueType&& Value) {
+        return Emplace(Key, MoveTemp(Value));
+    }
+
+    /**
+     * @brief 插入或更新键值对（右值键值移动语义）
+     * @param Key 目标键右值
+     * @param Value 待移动设置数值
+     * @return 若为新插入返回 true，若为更新旧值返回 false
+     */
     bool Add(KeyType&& Key, ValueType&& Value) {
         int32 InsertIndex = 0;
         const int32 ExistingIndex = LowerBoundInternal(Key, InsertIndex);
@@ -127,6 +139,25 @@ public:
             return false;
         }
         Entries.Insert(FEntry(MoveTemp(Key), MoveTemp(Value)), InsertIndex);
+        return true;
+    }
+
+    /**
+     * @brief 原地构造或更新键值对（键若已存在则原地重赋值，否则在有序位置构造插入）
+     * @tparam TArgs 值构造实参类型包
+     * @param Key 目标键
+     * @param Args 构造实参
+     * @return 若为新插入返回 true，若为更新旧值返回 false
+     */
+    template <typename... TArgs>
+    bool Emplace(const KeyType& Key, TArgs&&... Args) {
+        int32 InsertIndex = 0;
+        const int32 ExistingIndex = LowerBoundInternal(Key, InsertIndex);
+        if (ExistingIndex != INDEX_NONE) {
+            Entries[ExistingIndex].Value = ValueType(Forward<TArgs>(Args)...);
+            return false;
+        }
+        Entries.Insert(FEntry(Key, ValueType(Forward<TArgs>(Args)...)), InsertIndex);
         return true;
     }
 
@@ -161,7 +192,7 @@ public:
      */
     const ValueType& operator[](const KeyType& Key) const {
         const ValueType* Found = Find(Key);
-        checkf(Found != nullptr, TEXT("TSortedVectorMap::operator[] const key not found"));
+        checkf(Found != nullptr, TEXT("【Containers】TSortedVectorMap::operator[] const 目标键不存在"));
         return *Found;
     }
 
@@ -289,7 +320,7 @@ public:
         const int32 StartIndex = LowerBoundIndex(MinKey);
         const int32 EndIndex = UpperBoundIndex(MaxKey);
         for (int32 Index = StartIndex; Index < EndIndex; ++Index) {
-            if constexpr (std::is_invocable_r_v<bool, TFunc, const KeyType&, ValueType&>) {
+            if constexpr (std::is_same_v<std::invoke_result_t<TFunc, const KeyType&, ValueType&>, bool>) {
                 if (!Func(Entries[Index].Key, Entries[Index].Value)) {
                     break;
                 }
@@ -314,7 +345,7 @@ public:
         const int32 StartIndex = LowerBoundIndex(MinKey);
         const int32 EndIndex = UpperBoundIndex(MaxKey);
         for (int32 Index = StartIndex; Index < EndIndex; ++Index) {
-            if constexpr (std::is_invocable_r_v<bool, TFunc, const KeyType&, const ValueType&>) {
+            if constexpr (std::is_same_v<std::invoke_result_t<TFunc, const KeyType&, const ValueType&>, bool>) {
                 if (!Func(Entries[Index].Key, Entries[Index].Value)) {
                     break;
                 }
@@ -370,7 +401,7 @@ public:
     template <typename TFunc>
     void ForEach(TFunc&& Func) {
         for (FEntry& Entry : Entries) {
-            if constexpr (std::is_invocable_r_v<bool, TFunc, const KeyType&, ValueType&>) {
+            if constexpr (std::is_same_v<std::invoke_result_t<TFunc, const KeyType&, ValueType&>, bool>) {
                 if (!Func(Entry.Key, Entry.Value)) {
                     break;
                 }
@@ -388,7 +419,7 @@ public:
     template <typename TFunc>
     void ForEach(TFunc&& Func) const {
         for (const FEntry& Entry : Entries) {
-            if constexpr (std::is_invocable_r_v<bool, TFunc, const KeyType&, const ValueType&>) {
+            if constexpr (std::is_same_v<std::invoke_result_t<TFunc, const KeyType&, const ValueType&>, bool>) {
                 if (!Func(Entry.Key, Entry.Value)) {
                     break;
                 }

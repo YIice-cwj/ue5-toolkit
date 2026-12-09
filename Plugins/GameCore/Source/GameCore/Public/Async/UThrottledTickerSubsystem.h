@@ -55,7 +55,7 @@ public:
      * @param Callback 心跳回调闭包（入参为自上次触发以来的实际累积流逝时间）
      * @return 可操作句柄
      */
-    FThrottledTickHandle RegisterTick(
+    [[nodiscard]] FThrottledTickHandle RegisterTick(
         TWeakObjectPtr<UObject> Owner,
         EThrottledRate Rate,
         FThrottledTickCallback Callback
@@ -68,7 +68,7 @@ public:
      * @param Callback 心跳回调闭包
      * @return 可操作句柄
      */
-    FThrottledTickHandle RegisterIntervalTick(
+    [[nodiscard]] FThrottledTickHandle RegisterIntervalTick(
         TWeakObjectPtr<UObject> Owner,
         float IntervalSeconds,
         FThrottledTickCallback Callback

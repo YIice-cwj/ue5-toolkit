@@ -1,4 +1,7 @@
-// Copyright Epic Games, Inc. All Rights Reserved.
+/**
+ * @file FByteSpanWriter.h
+ * @brief 零堆分配连续内存二进制切片写入器（支持 LEB128/ZigZag、零拷贝 UTF-8 直写与黏性错误短路）
+ */
 
 #pragma once
 
@@ -33,7 +36,7 @@ public:
     template <typename T>
     requires std::is_trivially_copyable_v<T>
     bool Write(const T& Value) noexcept {
-        if (static_cast<int32>(sizeof(T)) > (Buffer.Num() - WriteOffset)) {
+        if (bHasError || static_cast<int32>(sizeof(T)) > (Buffer.Num() - WriteOffset)) {
             bHasError = true;
             return false;
         }
@@ -46,10 +49,10 @@ public:
      * @brief 批量写入原始字节数据
      * @param Data 源数据指针
      * @param ByteCount 写入字节数
-     * @return 成功写入返回 true，负数长度、空指针或空间不足返回 false
+     * @return 成功写入返回 true，负数长度、空指针、已有错误或空间不足返回 false
      */
     bool WriteBytes(const void* Data, int32 ByteCount) noexcept {
-        if (ByteCount < 0) {
+        if (bHasError || ByteCount < 0) {
             bHasError = true;
             return false;
         }
@@ -66,13 +69,18 @@ public:
     }
 
     /**
-     * @brief 写入 LEB128 变长 32 位无符号整数（针对小型长度和 ID 优化）
+     * @brief 写入 LEB128 变长 32 位无符号整数（失败时自动回滚写入游标）
      * @param Value 待编码 32 位无符号整数
-     * @return 成功写入返回 true，容量不足返回 false
+     * @return 成功写入返回 true，容量不足或已有错误返回 false
      */
     bool WriteVarUInt32(uint32 Value) noexcept {
+        if (bHasError) {
+            return false;
+        }
+        const int32 SavedOffset = WriteOffset;
         while (Value >= 0x80U) {
             if (WriteOffset >= Buffer.Num()) {
+                WriteOffset = SavedOffset;
                 bHasError = true;
                 return false;
             }
@@ -80,6 +88,7 @@ public:
             Value >>= 7;
         }
         if (WriteOffset >= Buffer.Num()) {
+            WriteOffset = SavedOffset;
             bHasError = true;
             return false;
         }
@@ -98,11 +107,15 @@ public:
     }
 
     /**
-     * @brief 写入 LEB128 变长 64 位无符号整数
+     * @brief 写入 LEB128 变长 64 位无符号整数（失败时自动回滚写入游标）
      * @param Value 待编码 64 位无符号整数
-     * @return 成功写入返回 true，容量不足返回 false
+     * @return 成功写入返回 true，容量不足或已有错误返回 false
      */
     bool WriteVarUInt64(uint64 Value) noexcept {
+        if (bHasError) {
+            return false;
+        }
+        const int32 SavedOffset = WriteOffset;
         do {
             uint8 Byte = static_cast<uint8>(Value & 0x7FULL);
             Value >>= 7;
@@ -110,6 +123,7 @@ public:
                 Byte |= 0x80;
             }
             if (WriteOffset >= Buffer.Num()) {
+                WriteOffset = SavedOffset;
                 bHasError = true;
                 return false;
             }
@@ -129,23 +143,21 @@ public:
     }
 
     /**
-     * @brief 写入 UTF-8 格式字符串切片（带变长 32 位字节长度前缀，失败时自动回滚写入游标）
-     * @param Str 字符串视图
-     * @return 成功写入返回 true，容量不足返回 false
+     * @brief 零堆分配写入已有 UTF-8 字节视图（带变长 32 位字节长度前缀，失败时自动回滚游标）
+     * @param Utf8View UTF-8 只读字节切片
+     * @return 成功写入返回 true，容量不足或已有错误返回 false
      */
-    bool WriteString(FStringView Str) noexcept {
-        const int32 SavedOffset = WriteOffset;
-        const int32 Length = Str.Len();
-        if (Length == 0) {
-            return WriteVarUInt32(0U);
+    bool WriteUtf8Span(TConstArrayView<UTF8CHAR> Utf8View) noexcept {
+        if (bHasError) {
+            return false;
         }
-        const auto Utf8 = StringCast<UTF8CHAR>(Str.GetData(), Length);
-        const int32 ByteLen = Utf8.Length();
-        if (!WriteVarUInt32(static_cast<uint32>(ByteLen))) {
+        const int32 SavedOffset = WriteOffset;
+        const uint32 ByteLen = static_cast<uint32>(Utf8View.Num());
+        if (!WriteVarUInt32(ByteLen)) {
             WriteOffset = SavedOffset;
             return false;
         }
-        if (!WriteBytes(Utf8.Get(), ByteLen)) {
+        if (!WriteBytes(Utf8View.GetData(), Utf8View.Num())) {
             WriteOffset = SavedOffset;
             return false;
         }
@@ -153,7 +165,36 @@ public:
     }
 
     /**
-     * @brief 流式写入平凡标量运算符（支持链式连续序列化）
+     * @brief 真正零堆分配原位转码并写入 UTF-8 格式字符串切片（失败时自动回滚写入游标）
+     * @param Str 字符串视图
+     * @return 成功写入返回 true，容量不足或已有错误返回 false
+     */
+    bool WriteString(FStringView Str) noexcept {
+        if (bHasError) {
+            return false;
+        }
+        const int32 Length = Str.Len();
+        if (Length == 0) {
+            return WriteVarUInt32(0U);
+        }
+        const int32 SavedOffset = WriteOffset;
+        const int32 ByteLen = FPlatformString::ConvertedLength<UTF8CHAR>(Str.GetData(), Length);
+        if (!WriteVarUInt32(static_cast<uint32>(ByteLen))) {
+            WriteOffset = SavedOffset;
+            return false;
+        }
+        if (ByteLen > (Buffer.Num() - WriteOffset)) {
+            WriteOffset = SavedOffset;
+            bHasError = true;
+            return false;
+        }
+        FPlatformString::Convert(reinterpret_cast<UTF8CHAR*>(Buffer.GetData() + WriteOffset), ByteLen, Str.GetData(), Length);
+        WriteOffset += ByteLen;
+        return true;
+    }
+
+    /**
+     * @brief 流式写入平凡标量运算符（支持链式连续序列化，已有错误状态时立即短路）
      * @tparam T 平凡可复制类型
      * @param Value 待写入值
      * @return 自身引用
@@ -161,27 +202,33 @@ public:
     template <typename T>
     requires std::is_trivially_copyable_v<T>
     FByteSpanWriter& operator<<(const T& Value) noexcept {
-        Write(Value);
+        if (!bHasError) {
+            Write(Value);
+        }
         return *this;
     }
 
     /**
-     * @brief 流式写入字符串视图运算符
+     * @brief 流式写入字符串视图运算符（已有错误状态时立即短路）
      * @param Str 字符串视图
      * @return 自身引用
      */
     FByteSpanWriter& operator<<(FStringView Str) noexcept {
-        WriteString(Str);
+        if (!bHasError) {
+            WriteString(Str);
+        }
         return *this;
     }
 
     /**
-     * @brief 流式写入 FString 运算符
+     * @brief 流式写入 FString 运算符（已有错误状态时立即短路）
      * @param Str 字符串引用
      * @return 自身引用
      */
     FByteSpanWriter& operator<<(const FString& Str) noexcept {
-        WriteString(FStringView(Str));
+        if (!bHasError) {
+            WriteString(FStringView(Str));
+        }
         return *this;
     }
 

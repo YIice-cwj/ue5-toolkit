@@ -37,10 +37,10 @@ Segment.Load = [this](FArchive& Ar, int32 StoredVersion) {
     return true;
 };
 
-if (const TGameStatusResult<void> RegRes = SaveSubsystem->RegisterSegment(Segment); RegRes.IsFailure()) {
+if (const TGameResult<void> RegRes = SaveSubsystem->RegisterSegment(Segment); RegRes.IsFailure()) {
     GAME_LOG(Error, TEXT("注册段失败: %s"), *RegRes.GetError().Message);
 }
-if (const TGameStatusResult<void> SaveRes = SaveSubsystem->SaveGameToSlot(TEXT("Slot_1")); SaveRes.IsFailure()) {
+if (const TGameResult<void> SaveRes = SaveSubsystem->SaveGameToSlot(TEXT("Slot_1")); SaveRes.IsFailure()) {
     GAME_LOG(Error, TEXT("同步保存失败: %s"), *SaveRes.GetError().Message);
 }
 ```
@@ -75,7 +75,7 @@ if (const TGameStatusResult<void> SaveRes = SaveSubsystem->SaveGameToSlot(TEXT("
 
 ### 错误码与基准工具
 
-- 静态数据与持久化错误集中在 `Game::DataErrorCodes`，接口统一返回 `TGameStatusResult`。
+- 静态数据与持久化错误集中在 `Game::DataErrorCodes`，接口统一返回 `TGameResult`。
 - `GameDataBenchmarkUtils` 提供共享的微基准采样与统计工具，供静态数据与存档性能用例复用。
 
 ## 架构与依赖

@@ -6,7 +6,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Types/FGameTypeFingerprint.h"
+#include "Types/GameHashUtils.h"
 
 /**
  * @brief 强类型代际句柄模板（不同 TTag 之间编译期类型隔离，零运行时开销）
@@ -18,7 +18,7 @@ public:
     using TagType = TTag;
 
 public:
-    static constexpr uint32 INVALID_INDEX = MAX_uint32;
+    static constexpr uint32 InvalidIndex = MAX_uint32;
 
 public:
     constexpr TGameHandle() noexcept = default;
@@ -38,7 +38,7 @@ public:
      * @return 格式合法返回 true
      */
     [[nodiscard]] constexpr bool IsValid() const noexcept {
-        return Index != INVALID_INDEX && Generation != 0u;
+        return Index != InvalidIndex && Generation != 0u;
     }
 
     /**
@@ -77,7 +77,7 @@ public:
      * @brief 重置为无效空句柄
      */
     constexpr void Reset() noexcept {
-        Index = INVALID_INDEX;
+        Index = InvalidIndex;
         Generation = 0u;
     }
 
@@ -89,12 +89,12 @@ public:
     [[nodiscard]] constexpr bool operator==(const TGameHandle& Other) const noexcept = default;
 
     /**
-     * @brief 严格弱序小于比较操作符（支持直接存入有序容器或调用 Algo::Sort）
+     * @brief 三路比较操作符（支持直接存入有序容器或调用 Algo::Sort）
      * @param Other 待比较句柄
-     * @return 64 位打包数值小于对方返回 true
+     * @return 64 位打包数值比较结果
      */
-    [[nodiscard]] constexpr bool operator<(const TGameHandle& Other) const noexcept {
-        return PackUInt64() < Other.PackUInt64();
+    [[nodiscard]] constexpr auto operator<=>(const TGameHandle& Other) const noexcept {
+        return PackUInt64() <=> Other.PackUInt64();
     }
 
 public:
@@ -108,7 +108,7 @@ public:
     }
 
 private:
-    uint32 Index = INVALID_INDEX;
+    uint32 Index = InvalidIndex;
     uint32 Generation = 0u;
 };
 

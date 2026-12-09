@@ -17,6 +17,8 @@
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 
+#include <limits>
+
 namespace {
 
 UWorld* FindTestWorldForRandom() {
@@ -404,7 +406,7 @@ bool FRandomSubsystemIsolationAndArchiveTest::RunTest([[maybe_unused]] const FSt
         TArray<uint8> BadMagicBytes;
         FMemoryWriter Writer(BadMagicBytes);
         uint32 BadMagic = 0xDEADBEEFu;
-        uint32 Ver = URandomSubsystem::ARCHIVE_VERSION;
+        uint32 Ver = URandomSubsystem::ArchiveVersion;
         int32 Count = 0;
         Writer << BadMagic;
         Writer << Ver;
@@ -415,9 +417,9 @@ bool FRandomSubsystemIsolationAndArchiveTest::RunTest([[maybe_unused]] const FSt
     {
         TArray<uint8> ExcessiveCountBytes;
         FMemoryWriter Writer(ExcessiveCountBytes);
-        uint32 Magic = URandomSubsystem::ARCHIVE_MAGIC;
-        uint32 Ver = URandomSubsystem::ARCHIVE_VERSION;
-        int32 Count = URandomSubsystem::MAX_IMPORT_STREAMS + 1;
+        uint32 Magic = URandomSubsystem::ArchiveMagic;
+        uint32 Ver = URandomSubsystem::ArchiveVersion;
+        int32 Count = URandomSubsystem::MaxImportStreams + 1;
         Writer << Magic;
         Writer << Ver;
         Writer << Count;
@@ -427,8 +429,8 @@ bool FRandomSubsystemIsolationAndArchiveTest::RunTest([[maybe_unused]] const FSt
     {
         TArray<uint8> TruncatedBytes;
         FMemoryWriter Writer(TruncatedBytes);
-        uint32 Magic = URandomSubsystem::ARCHIVE_MAGIC;
-        uint32 Ver = URandomSubsystem::ARCHIVE_VERSION;
+        uint32 Magic = URandomSubsystem::ArchiveMagic;
+        uint32 Ver = URandomSubsystem::ArchiveVersion;
         int32 Count = 2;
         Writer << Magic;
         Writer << Ver;
@@ -453,7 +455,76 @@ bool FRandomSubsystemIsolationAndArchiveTest::RunTest([[maybe_unused]] const FSt
     const uint32 Val2 = SharedStream->NextUInt32();
     TestNotEqual(TEXT("持有共享引用在通道移除后仍可安全继续推进状态且内存有效"), Val2, Val1);
 
+    {
+        Subsystem.InitializeStreamFromInt32Seed(TEXT("BlueprintChannel"), 13579);
+        const bool bAlwaysHit = Subsystem.RollChanceInChannel(TEXT("BlueprintChannel"), 1.0f);
+        const bool bNeverHit = Subsystem.RollChanceInChannel(TEXT("BlueprintChannel"), 0.0f);
+        const int32 BpInt = Subsystem.RandRangeInChannel(TEXT("BlueprintChannel"), 10, 20);
+        const float BpFloat = Subsystem.FRandRangeInChannel(TEXT("BlueprintChannel"), -5.0f, 5.0f);
+        TestTrue(TEXT("蓝图接口 RollChanceInChannel(1.0f) 命中"), bAlwaysHit);
+        TestFalse(TEXT("蓝图接口 RollChanceInChannel(0.0f) 未命中"), bNeverHit);
+        TestTrue(TEXT("蓝图接口 RandRangeInChannel 返回值位于 [10, 20]"), BpInt >= 10 && BpInt <= 20);
+        TestTrue(TEXT("蓝图接口 FRandRangeInChannel 返回值位于 [-5.0, 5.0]"), BpFloat >= -5.0f && BpFloat <= 5.0f);
+    }
+
     Subsystem.ClearAllStreams();
+
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FGameRandomPrecisionAndEdgeTest,
+    "Game.Core.Random.PrecisionAndEdgeGuards",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+/**
+ * @brief 验证 64 位输出、双精度采样与极小概率 PRD 及 NaN 圆锥采样安全兜底
+ * @param Parameters 自动化测试参数
+ * @return 全部断言通过返回 true
+ */
+bool FGameRandomPrecisionAndEdgeTest::RunTest([[maybe_unused]] const FString& Parameters) {
+    FGameRandomStream StreamA(987654321ULL);
+    FGameRandomStream StreamB(987654321ULL);
+    for (int32 Step = 0; Step < 8; ++Step) {
+        const uint64 Out64A = StreamA.NextUInt64();
+        const uint64 Out64B = StreamB.NextUInt64();
+        TestEqual(TEXT("同种子 NextUInt64 跨实例确定性完全一致"), Out64A, Out64B);
+
+        const double DVal = StreamA.DRand();
+        TestTrue(TEXT("DRand 输出落在 [0.0, 1.0) 区间"), FMath::IsFinite(DVal) && DVal >= 0.0 && DVal < 1.0);
+        [[maybe_unused]] const double DiscardB = StreamB.DRand();
+    }
+
+    TestFalse(TEXT("RollChanceDouble(0.0) 恒为 false"), StreamA.RollChanceDouble(0.0));
+    TestTrue(TEXT("RollChanceDouble(1.0) 恒为 true"), StreamA.RollChanceDouble(1.0));
+    for (int32 Step = 0; Step < 32; ++Step) {
+        [[maybe_unused]] const bool UnusedMicroRoll = StreamA.RollChanceDouble(1e-5);
+    }
+
+    const float LargeSpanVal = StreamA.FRandRange(-1.0e30f, 1.0e30f);
+    TestTrue(TEXT("超大跨度 FRandRange 不发生无穷溢出且落在区间内"), FMath::IsFinite(LargeSpanVal) && LargeSpanVal >= -1.0e30f && LargeSpanVal <= 1.0e30f);
+
+    const float NanVal = std::numeric_limits<float>::quiet_NaN();
+    const FVector NanAngleDir = StreamA.RandomVectorInConeRad(FVector::ForwardVector, NanVal);
+    TestTrue(TEXT("RandomVectorInConeRad 半角为 NaN 时退化返回归一化轴向"), !NanAngleDir.ContainsNaN() && NanAngleDir.Equals(FVector::ForwardVector, 1e-4));
+    const FVector NanAxisDir = StreamA.RandomVectorInConeRad(FVector(NanVal, 0.0, 0.0), 0.5f);
+    TestTrue(TEXT("RandomVectorInConeRad 轴向包含 NaN 时回退有限零向量"), NanAxisDir.ContainsNaN() == false && NanAxisDir.IsZero());
+
+    const double TinyConstant = FPseudoRandomDistribution::CalculatePreciseConstantForProbability(1e-5);
+    TestTrue(TEXT("极小标称概率 1e-5 求解步长常数 C 为正有限值"), FMath::IsFinite(TinyConstant) && TinyConstant > 0.0 && TinyConstant < 1e-5);
+
+    FPseudoRandomDistribution TinyPrd(1e-5f);
+    TestTrue(TEXT("极小概率 PRD 初始下击概率大于 0 且有限"), TinyPrd.GetNextRollProbability() > 0.0f && FMath::IsFinite(TinyPrd.GetNextRollProbability()));
+
+    FProperty* NominalProp = FPseudoRandomDistribution::StaticStruct()->FindPropertyByName(TEXT("NominalProbability"));
+    TestNotNull(TEXT("反射定位 NominalProbability 属性"), NominalProp);
+    if (NominalProp != nullptr) {
+        float DirectEditedProb = 0.5f;
+        NominalProp->SetValue_InContainer(&TinyPrd, &DirectEditedProb);
+        const float NextAfterEdit = TinyPrd.GetNextRollProbability();
+        TestTrue(TEXT("直接改写 NominalProbability 后自动重算递增步长 C（约 0.3021）"), NextAfterEdit > 0.25f && NextAfterEdit < 0.35f);
+    }
 
     return true;
 }

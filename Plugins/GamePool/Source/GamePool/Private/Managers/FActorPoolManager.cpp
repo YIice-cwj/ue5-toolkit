@@ -117,11 +117,11 @@ void FActorPoolManager::Prewarm(TSubclassOf<AActor> ActorClass, const int32 Prew
  * @param ActorClass 目标 Actor 类
  * @return 成功生成并入池返回 Success，失败返回带 Game::ModuleId::Pool 的 Failure
  */
-TGameStatusResult<void> FActorPoolManager::SpawnIdleActorToPool(TSubclassOf<AActor> ActorClass) {
+TGameResult<void> FActorPoolManager::SpawnIdleActorToPool(TSubclassOf<AActor> ActorClass) {
     UClass* RawClass = ActorClass.Get();
     TPoolBucket<AActor>& Bucket = FindOrCreateBucket(RawClass);
     if (Bucket.MaxIdleCount > 0 && Bucket.GetIdleCount() >= Bucket.MaxIdleCount) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::CapacityLimitReached, TEXT("Actor pool reached MaxIdleCount limit"))
         );
     }
@@ -130,7 +130,7 @@ TGameStatusResult<void> FActorPoolManager::SpawnIdleActorToPool(TSubclassOf<AAct
     SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
     AActor* SpawnedActor = World->SpawnActor<AActor>(RawClass, FTransform::Identity, SpawnParams);
     if (SpawnedActor == nullptr) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::SpawnFailed, TEXT("Failed to spawn idle Actor instance"))
         );
     }
@@ -141,7 +141,7 @@ TGameStatusResult<void> FActorPoolManager::SpawnIdleActorToPool(TSubclassOf<AAct
     DeactivateActorForPool(SpawnedActor);
     Bucket.PushIdle(SpawnedActor, FPlatformTime::Seconds());
     INC_DWORD_STAT(STAT_GamePool_IdleActors);
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /**
@@ -334,7 +334,7 @@ FPoolStats FActorPoolManager::GetPoolStats(TSubclassOf<AActor> ActorClass) const
  * @param Payload 可选业务载荷视图
  * @return 成功返回 Actor 原生指针，失败返回带 Game::ModuleId::Pool 的 Failure
  */
-TGameStatusResult<AActor*> FActorPoolManager::AcquireActor(
+TGameResult<AActor*> FActorPoolManager::AcquireActor(
     TSubclassOf<AActor> ActorClass,
     const FTransform& SpawnTransform,
     const FPoolAcquirePayload Payload
@@ -345,12 +345,12 @@ TGameStatusResult<AActor*> FActorPoolManager::AcquireActor(
     UClass* RawClass = ActorClass.Get();
     if (!IsValidPoolableActorClass(RawClass)) {
         GAME_LOG(Warning, TEXT("【Actor对象池】借出 Actor 失败：ActorClass 无效或为抽象类。"));
-        return TGameStatusResult<AActor*>::Failure(
+        return TGameResult<AActor*>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::InvalidClass, TEXT("ActorClass is null or abstract"))
         );
     }
     if (World == nullptr) {
-        return TGameStatusResult<AActor*>::Failure(
+        return TGameResult<AActor*>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::InvalidContext, TEXT("World context is null"))
         );
     }
@@ -378,7 +378,7 @@ TGameStatusResult<AActor*> FActorPoolManager::AcquireActor(
         ResultActor = World->SpawnActor<AActor>(RawClass, SpawnTransform, SpawnParams);
         if (ResultActor == nullptr) {
             GAME_LOG(Error, TEXT("【Actor对象池】生成 Actor 实例失败：类=[%s]"), *RawClass->GetName());
-            return TGameStatusResult<AActor*>::Failure(
+            return TGameResult<AActor*>::Failure(
                 FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::SpawnFailed, TEXT("Failed to spawn Actor instance"))
             );
         }
@@ -436,7 +436,7 @@ TGameStatusResult<AActor*> FActorPoolManager::AcquireActor(
         if (!IsValid(ResultActor) && GenerationTracker != nullptr) {
             GenerationTracker->RemoveGeneration(ResultActor);
         }
-        return TGameStatusResult<AActor*>::Failure(
+        return TGameResult<AActor*>::Failure(
             FGameError::Make(
                 Game::ModuleId::Pool,
                 Game::PoolErrorCodes::InvalidatedDuringAcquire,
@@ -453,7 +453,7 @@ TGameStatusResult<AActor*> FActorPoolManager::AcquireActor(
         PostAcquireBucket->GetActiveCount(),
         PostAcquireBucket->GetIdleCount()
     );
-    return TGameStatusResult<AActor*>::Success(ResultActor);
+    return TGameResult<AActor*>::Success(ResultActor);
 }
 
 /**
@@ -461,13 +461,13 @@ TGameStatusResult<AActor*> FActorPoolManager::AcquireActor(
  * @param Actor 待归还的实例
  * @return 成功归还返回 Success，未借出或已销毁返回 Failure
  */
-TGameStatusResult<void> FActorPoolManager::ReleaseActor(AActor* Actor) {
+TGameResult<void> FActorPoolManager::ReleaseActor(AActor* Actor) {
     SCOPE_CYCLE_COUNTER(STAT_GamePool_ReleaseActor);
     TRACE_CPUPROFILER_EVENT_SCOPE(GamePool_ReleaseActor);
 
     if (!IsValid(Actor)) {
         GAME_LOG(Warning, TEXT("【Actor对象池】归还 Actor 失败：Actor 无效。"));
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::InvalidInstance, TEXT("Actor is null or pending kill"))
         );
     }
@@ -481,7 +481,7 @@ TGameStatusResult<void> FActorPoolManager::ReleaseActor(AActor* Actor) {
             TEXT("【Actor对象池】归还警告：Actor [%s] 不是当前活跃池属实例，已忽略归还。"),
             *GetNameSafe(Actor)
         );
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::NotOwnedActiveInstance, TEXT("Actor is not an active member of this pool"))
         );
     }
@@ -497,7 +497,7 @@ TGameStatusResult<void> FActorPoolManager::ReleaseActor(AActor* Actor) {
         if (GenerationTracker != nullptr) {
             GenerationTracker->RemoveGeneration(Actor);
         }
-        return TGameStatusResult<void>::Success();
+        return TGameResult<void>::Success();
     }
 
     Actor->DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
@@ -519,7 +519,7 @@ TGameStatusResult<void> FActorPoolManager::ReleaseActor(AActor* Actor) {
         if (GenerationTracker != nullptr) {
             GenerationTracker->RemoveGeneration(Actor);
         }
-        return TGameStatusResult<void>::Success();
+        return TGameResult<void>::Success();
     }
 
     DeactivateActorForPool(Actor);
@@ -546,7 +546,7 @@ TGameStatusResult<void> FActorPoolManager::ReleaseActor(AActor* Actor) {
             PostReleaseBucket->GetIdleCount()
         );
     }
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /**

@@ -263,16 +263,19 @@ bool FGameTaskRunnerFlushTest::RunTest([[maybe_unused]] const FString& Parameter
         TestTrue(TEXT("后台线程调用 FlushInFlightTasks 事件驱动排空成功"), bFlushedFromWorker.load(std::memory_order_acquire));
 
         std::atomic<bool> bClearedEpochSkipped{false};
+        FEventRef EpochStarted(EEventMode::AutoReset);
         FEventRef EpochGate(EEventMode::ManualReset);
         FGameThreadTaskRunner::Run(
             FCancellationToken::None(),
-            [&EpochGate, &bClearedEpochSkipped]() {
+            [&EpochStarted, &EpochGate, &bClearedEpochSkipped]() {
+                EpochStarted->Trigger();
                 EpochGate->Wait(5000);
                 FGameThreadTaskRunner::RunOnGameThread([&bClearedEpochSkipped]() {
                     bClearedEpochSkipped.store(true, std::memory_order_release);
                 });
             }
         );
+        TestTrue(TEXT("旧纪元后台任务已启动"), EpochStarted->Wait(2000));
         FGameThreadTaskRunner::CancelAllPendingTasks();
         EpochGate->Trigger();
         TestTrue(TEXT("CancelAllPendingTasks 后旧纪元 任务排空成功"), FGameThreadTaskRunner::FlushInFlightTasks(5.0));

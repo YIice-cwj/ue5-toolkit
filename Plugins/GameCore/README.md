@@ -146,14 +146,14 @@ TaskSub.EnqueueBatch(
 
 ### 缓存与异步调度
 
-- `FVersionedCache` / `FCachePolicy` / `FLruIndexPool`：Eager / Lazy / LRU（Clock 二次机会热度位）三策略与代次守卫。
+- `TVersionedCache` / `FCachePolicy` / `FLruIndexPool`：Eager / Lazy / LRU（Clock 二次机会热度位）三策略与代次守卫。
 - `UTimeSlicedTaskSubsystem` / `FTimeSliceScheduler`：按毫秒帧预算推进，`EnqueueBatch` 支持跨帧续跑与收尾回调。
 - `UThrottledTickerSubsystem` / `FThrottledTickScheduler`：分相交错削峰，宿主弱引用守卫。
 - `FCancellationToken` / `FCancellationTokenSource` 提供级联取消，`FGameThreadTaskRunner` 提供在飞任务计数与弱引用续体，`TGameCoroTask` 提供 `BindContext` / `RunOnBackground` / `NextFrame` 与挂起点双重自毁守卫。
 
 ### 性能评测与服务定位
 
-- `FScopedCpuTimer` / `GAME_SCOPED_CPU_TIMER` / `FMovingAverageSampler`：RAII 微秒计时与固定窗口滑动平均，Shipping 下宏擦除。
+- `FScopedCpuTimer` / `GAME_SCOPED_CPU_TIMER` / `TMovingAverageSampler`：RAII 微秒计时与固定窗口滑动平均，Shipping 下宏擦除。
 - `FGameServiceLocator`：零 RTTI 的 64 位编译期类型指纹、类型 / 具名双寻址、`FRWLock` 读写分离。
 - `FGameCoreModule`：模块关停时排空后台任务并对称注销。
 
@@ -161,7 +161,7 @@ TaskSub.EnqueueBatch(
 
 - **依赖**：仅引擎 `Core`、`CoreUObject`、`Engine`、`GameplayTags`；零其他业务插件依赖，C++20。
 - **分层**：Level 0，位于所有插件依赖链末端；上层插件可单独引入，GameCore 不反向依赖任何插件。
-- **关键类**：配置 `FConfigRegistry` / `FConfigSourceBridge`；原语 `TGameResult` / `TSlotMap` / `TLockFreeRingBuffer`；通信 `FListenerHub`；缓存 `FVersionedCache`；调度 `UTimeSlicedTaskSubsystem` / `TGameCoroTask`；服务 `FGameServiceLocator`。
+- **关键类**：配置 `FConfigRegistry` / `FConfigSourceBridge`；原语 `TGameResult` / `TSlotMap` / `TLockFreeRingBuffer`；通信 `FListenerHub`；缓存 `TVersionedCache`；调度 `UTimeSlicedTaskSubsystem` / `TGameCoroTask`；服务 `FGameServiceLocator`。
 
 <details>
 <summary><b>展开 12 组件与关键原语索引</b></summary>
@@ -177,7 +177,7 @@ TaskSub.EnqueueBatch(
 | **07** | **State** | `TGameStateMachine`, `TPriorityArbitrator`<br>编译期类型安全有限状态机（延迟队列防重入）、抢占/累加/乘算多源属性仲裁器 | [State.md](Docs/API/State.md) |
 | **08** | **Math** | `FGameMath`, `FGameQuantization`<br>半衰期指数衰减阻尼、临界弹簧平滑与 64 位高精度向量压缩量化 | [Math.md](Docs/API/Math.md) |
 | **09** | **Listener** | `FListenerHub`, `FValueObserver<T>`, `FNotificationDispatcher`<br>64 位类型指纹 COW 快照事件总线、响应式属性观察、单 Drainer 防重入派发器 | [ListenerHub.md](Docs/API/ListenerHub.md) |
-| **10** | **Cache** | `FVersionedCache`, `FCachePolicy`, `FLruIndexPool`<br>Eager 全量预热 / Lazy / LRU（Clock 二次机会热度位）三策略自适应与代次守卫 | [Cache.md](Docs/API/Cache.md) |
+| **10** | **Cache** | `TVersionedCache`, `FCachePolicy`, `FLruIndexPool`<br>Eager 全量预热 / Lazy / LRU（Clock 二次机会热度位）三策略自适应与代次守卫 | [Cache.md](Docs/API/Cache.md) |
 | **11** | **Async** | `FGameThreadTaskRunner`, `UTimeSlicedTaskSubsystem`, `UThrottledTickerSubsystem`, `TGameCoroTask`<br>后台任务与主线程安全续体、帧预算切片、分相交错节流、C++20 协程双重自毁防 UAF | [Async.md](Docs/API/Async.md) |
 | **12** | **Profiling & Service** | `FScopedCpuTimer`, `FGameServiceLocator`, `FGameCoreModule`<br>零开销微秒 RAII 计时（Shipping 完全擦除）、滑动平均、纯 C++ 服务定位容器、关停排空 | [ProfilingAndService.md](Docs/API/ProfilingAndService.md) |
 
@@ -217,7 +217,7 @@ graph TD
     end
 
     subgraph Runtime["基础缓存、调度与协程底座 (10, 11)"]
-        VersionedCache["多策略缓存 FVersionedCache<br>(Eager / Lazy / LRU / Clock 二次机会 / 代次守卫)"]
+        VersionedCache["多策略缓存 TVersionedCache<br>(Eager / Lazy / LRU / Clock 二次机会 / 代次守卫)"]
         TimeSlice["时间切片调度 FTimeSliceScheduler / UTimeSlicedTaskSubsystem<br>(毫秒预算防掉帧 / O(1) 紧凑出队)"]
         ThrottledTicker["分级交错节流 FThrottledTickScheduler / UThrottledTickerSubsystem<br>(分相削峰平摊 / 宿主弱引用守卫)"]
         TaskRunner["异步任务执行器 FGameThreadTaskRunner<br>(在飞计数追踪 / 弱引用安全续体)"]
@@ -225,7 +225,7 @@ graph TD
     end
 
     subgraph Diagnostics["性能评测与服务定位 (12)"]
-        Timer["零开销计时器 FScopedCpuTimer / FMovingAverageSampler<br>(Shipping 宏擦除 / 滑动平均)"]
+        Timer["零开销计时器 FScopedCpuTimer / TMovingAverageSampler<br>(Shipping 宏擦除 / 滑动平均)"]
         Locator["依赖注入定位器 FGameServiceLocator<br>(零 RTTI 编译期指纹 / 读写分离锁)"]
         ModuleLife["主模块生命周期 FGameCoreModule<br>(关停排空后台任务 / 对称注销)"]
     end
@@ -259,14 +259,14 @@ Plugins/GameCore/
 │       ├── Public/
 │       │   ├── GameCore.h
 │       │   ├── Async/         # 异步取消令牌、C++20 协程原语、跨线程任务与主线程帧切片/节流调度
-│       │   ├── Cache/         # FVersionedCache 三策略版本化缓存与 FLruIndexPool
+│       │   ├── Cache/         # TVersionedCache 三策略版本化缓存与 FLruIndexPool
 │       │   ├── Config/        # 编译开关、FConfigRegistry、TCachedConfigHandle、FConfigSourceBridge 与 FGameCoreRegistration
 │       │   ├── Containers/    # TSlotMap 代际槽位表、TLockFreeRingBuffer MPMC 无锁队列、TSortedVectorMap、TScratchArray 与 FFastTagBitmask
 │       │   ├── Determinism/   # FFixedTimestepAccumulator、TRewindSnapshotBuffer、FStateChecksumBuilder 与 FDesyncDetector
 │       │   ├── Listener/      # FListenerHub 纯 C++ 事件总线、FValueObserver 与 FNotificationDispatcher
 │       │   ├── Math/          # FGameMath 帧率无关数学与 FGameQuantization 量化压缩
 │       │   ├── Memory/        # FLinearArena、TFixedBlockAllocator、TFixedSizePool、FScopedFrameScratchpad 与 FByteSpanReader/Writer
-│       │   ├── Profiling/     # FScopedCpuTimer 性能计时器与 FMovingAverageSampler 滑动平均统计器
+│       │   ├── Profiling/     # FScopedCpuTimer 性能计时器与 TMovingAverageSampler 滑动平均统计器
 │       │   ├── Random/        # PCG32 确定性随机流、PRD、洗牌袋、权重抽取与 URandomSubsystem
 │       │   ├── Service/       # FGameServiceLocator 纯 C++ 线程安全服务定位与依赖注入容器
 │       │   ├── State/         # TGameStateMachine 有限状态机与 TPriorityArbitrator 多源优先级仲裁器
@@ -301,13 +301,13 @@ Plugins/GameCore/
 | `TFixedSizePool` New/Free | ~5.1 ns/op（194 Mops/s） | < 200 ns/op |
 | `TWeightedPicker` 32 项 Vose 别名表 | ~6.7 ns/op（150 Mops/s） | < 150 ns/op |
 | `TPriorityArbitrator` 8 通道仲裁 | ~7.3 ns/op（137 Mops/s） | < 500 ns/op |
-| `FVersionedCache::FindShared` Eager 快照 | ~8.9 ns/op（112 Mops/s） | < 2000 ns/op |
+| `TVersionedCache::FindShared` Eager 快照 | ~8.9 ns/op（112 Mops/s） | < 2000 ns/op |
 | `TRewindSnapshotBuffer` 128 帧二分插值 | ~9.3 ns/op（108 Mops/s） | < 300 ns/op |
 | `FListenerHub::Emit` 单订阅广播 | ~13.9 ns/op（72 Mops/s） | < 5000 ns/op |
 | `FStateChecksumBuilder` Mix64 状态混入 | ~25.8 ns/op（38.8 Mops/s） | < 500 ns/op |
 | `TScratchArray` 128 元素全周期 | ~79.9 ns/op（2.96× vs Heap） | < 2000 ns/op |
 | `FGameServiceLocator::Resolve` 并发读 | 100% 成功 | 零数据撕裂与死锁 |
-| `FMovingAverageSampler` 滑动平均 | < 1 ns/op | 纯栈计算零堆分配 |
+| `TMovingAverageSampler` 滑动平均 | < 1 ns/op | 纯栈计算零堆分配 |
 
 </details>
 

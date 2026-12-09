@@ -48,7 +48,7 @@ bool FGameObjectPoolAcquireAndReleaseTest::RunTest([[maybe_unused]] const FStrin
     Pool->ClearPool(AGamePoolableTestActor::StaticClass());
 
     const FTransform SpawnTransform(FVector(100.0f, 200.0f, 300.0f));
-    const TGameStatusResult<AGamePoolableTestActor*> FirstActorRes = Pool->AcquireActor<AGamePoolableTestActor>(
+    const TGameResult<AGamePoolableTestActor*> FirstActorRes = Pool->AcquireActor<AGamePoolableTestActor>(
         AGamePoolableTestActor::StaticClass(),
         SpawnTransform
     );
@@ -74,7 +74,7 @@ bool FGameObjectPoolAcquireAndReleaseTest::RunTest([[maybe_unused]] const FStrin
     TestEqual(TEXT("归还后空闲数为 1"), Stats2.IdleCount, 1);
 
     const FTransform SecondTransform(FVector(500.0f, 600.0f, 700.0f));
-    const TGameStatusResult<AGamePoolableTestActor*> ReusedActorRes = Pool->AcquireActor<AGamePoolableTestActor>(
+    const TGameResult<AGamePoolableTestActor*> ReusedActorRes = Pool->AcquireActor<AGamePoolableTestActor>(
         AGamePoolableTestActor::StaticClass(),
         SecondTransform
     );
@@ -164,7 +164,7 @@ bool FGameObjectPoolExternalDestroyAutoHealingTest::RunTest([[maybe_unused]] con
 
     Pool->ClearPool(AGamePoolableTestActor::StaticClass());
 
-    const TGameStatusResult<AGamePoolableTestActor*> ActorRes = Pool->AcquireActor<AGamePoolableTestActor>(
+    const TGameResult<AGamePoolableTestActor*> ActorRes = Pool->AcquireActor<AGamePoolableTestActor>(
         AGamePoolableTestActor::StaticClass(),
         FTransform::Identity
     );
@@ -232,7 +232,7 @@ bool FGameObjectPoolExternalReleaseTest::RunTest([[maybe_unused]] const FString&
         return false;
     }
 
-    const TGameStatusResult<void> ReleaseRes = Pool->ReleaseActor(ExternalActor);
+    const TGameResult<void> ReleaseRes = Pool->ReleaseActor(ExternalActor);
     TestTrue(TEXT("外部归还返回失败"), ReleaseRes.IsFailure());
     TestEqual(TEXT("错误归属 ModuleId::Pool"), ReleaseRes.GetError().ModuleId, Game::ModuleId::Pool);
     TestEqual(TEXT("错误码为 NotOwnedActiveInstance"), ReleaseRes.GetError().ErrorCode, Game::PoolErrorCodes::NotOwnedActiveInstance);
@@ -275,7 +275,7 @@ bool FGameObjectPoolReleaseOnAcquireTest::RunTest([[maybe_unused]] const FString
 
     const TSubclassOf<AActor> ActorClass = AGamePoolableTestActor::StaticClass();
     Pool->ClearPool(ActorClass);
-    const TGameStatusResult<AGamePoolableTestActor*> ActorRes = Pool->AcquireActor<AGamePoolableTestActor>(ActorClass);
+    const TGameResult<AGamePoolableTestActor*> ActorRes = Pool->AcquireActor<AGamePoolableTestActor>(ActorClass);
     TestTrue(TEXT("首次借出成功"), ActorRes.IsSuccess());
     AGamePoolableTestActor* Actor = ActorRes.GetValue();
     TestNotNull(TEXT("首次借出用于安装重入回调"), Actor);
@@ -287,7 +287,7 @@ bool FGameObjectPoolReleaseOnAcquireTest::RunTest([[maybe_unused]] const FString
     };
     TestTrue(TEXT("归还成功"), Pool->ReleaseActor(Actor).IsSuccess());
 
-    const TGameStatusResult<AGamePoolableTestActor*> ReenteredActorRes = Pool->AcquireActor<AGamePoolableTestActor>(ActorClass);
+    const TGameResult<AGamePoolableTestActor*> ReenteredActorRes = Pool->AcquireActor<AGamePoolableTestActor>(ActorClass);
     TestTrue(TEXT("OnAcquire 内自归还导致借出失败"), ReenteredActorRes.IsFailure());
     TestEqual(TEXT("错误码为 InvalidatedDuringAcquire"), ReenteredActorRes.GetError().ErrorCode, Game::PoolErrorCodes::InvalidatedDuringAcquire);
 
@@ -301,7 +301,7 @@ bool FGameObjectPoolReleaseOnAcquireTest::RunTest([[maybe_unused]] const FString
         (void)Pool->ReleaseActor(InActor);
     };
     const int32 PayloadVal = 123;
-    const TGameStatusResult<AGamePoolableTestActor*> PayloadReenterRes =
+    const TGameResult<AGamePoolableTestActor*> PayloadReenterRes =
         Pool->AcquireActorWithPayload<AGamePoolableTestActor>(ActorClass, FTransform::Identity, PayloadVal);
     TestTrue(TEXT("OnAcquireFromPoolWithPayload 内自归还同样被拦截为失败"), PayloadReenterRes.IsFailure());
     TestEqual(TEXT("载荷回调自归还错误码一致"), PayloadReenterRes.GetError().ErrorCode, Game::PoolErrorCodes::InvalidatedDuringAcquire);
@@ -338,7 +338,7 @@ bool FGameObjectPoolDestroyOnAcquireTest::RunTest([[maybe_unused]] const FString
 
     const TSubclassOf<AActor> ActorClass = AGamePoolableTestActor::StaticClass();
     Pool->ClearPool(ActorClass);
-    const TGameStatusResult<AGamePoolableTestActor*> ActorRes = Pool->AcquireActor<AGamePoolableTestActor>(ActorClass);
+    const TGameResult<AGamePoolableTestActor*> ActorRes = Pool->AcquireActor<AGamePoolableTestActor>(ActorClass);
     TestTrue(TEXT("首次借出成功"), ActorRes.IsSuccess());
     AGamePoolableTestActor* Actor = ActorRes.GetValue();
     TestNotNull(TEXT("首次借出用于安装销毁回调"), Actor);
@@ -350,7 +350,7 @@ bool FGameObjectPoolDestroyOnAcquireTest::RunTest([[maybe_unused]] const FString
     };
     TestTrue(TEXT("归还成功"), Pool->ReleaseActor(Actor).IsSuccess());
 
-    const TGameStatusResult<AGamePoolableTestActor*> ReenteredActorRes = Pool->AcquireActor<AGamePoolableTestActor>(ActorClass);
+    const TGameResult<AGamePoolableTestActor*> ReenteredActorRes = Pool->AcquireActor<AGamePoolableTestActor>(ActorClass);
     TestTrue(TEXT("回调内已销毁导致借出失败"), ReenteredActorRes.IsFailure());
     TestEqual(TEXT("错误码为 InvalidatedDuringAcquire"), ReenteredActorRes.GetError().ErrorCode, Game::PoolErrorCodes::InvalidatedDuringAcquire);
 
@@ -390,7 +390,7 @@ bool FGameObjectPoolPayloadAndDetachmentTest::RunTest([[maybe_unused]] const FSt
     Pool->ClearPool(AGamePoolableTestActor::StaticClass());
 
     const int32 CustomPayload = 999;
-    const TGameStatusResult<AGamePoolableTestActor*> ActorWithPayloadRes = Pool->AcquireActorWithPayload<AGamePoolableTestActor>(
+    const TGameResult<AGamePoolableTestActor*> ActorWithPayloadRes = Pool->AcquireActorWithPayload<AGamePoolableTestActor>(
         AGamePoolableTestActor::StaticClass(),
         FTransform::Identity,
         CustomPayload
@@ -454,13 +454,13 @@ bool FGameObjectPoolFacadeAndContractsTest::RunTest([[maybe_unused]] const FStri
 
     Pool->ClearAllPools();
 
-    const TGameStatusResult<APawn*> MismatchRes = Pool->AcquireActor<APawn>(AGamePoolableTestActor::StaticClass());
+    const TGameResult<APawn*> MismatchRes = Pool->AcquireActor<APawn>(AGamePoolableTestActor::StaticClass());
     TestTrue(TEXT("类型不匹配借出返回失败"), MismatchRes.IsFailure());
     TestEqual(TEXT("错误归属 ModuleId::Pool"), MismatchRes.GetError().ModuleId, Game::ModuleId::Pool);
     TestEqual(TEXT("错误码为 TypeMismatch"), MismatchRes.GetError().ErrorCode, Game::PoolErrorCodes::TypeMismatch);
     TestEqual(TEXT("类型不匹配拦截后零活跃实例泄漏"), Pool->GetPoolStats(AGamePoolableTestActor::StaticClass()).ActiveCount, 0);
 
-    const TGameStatusResult<AActor*> NullClassRes = Pool->AcquireActor<AActor>(nullptr);
+    const TGameResult<AActor*> NullClassRes = Pool->AcquireActor<AActor>(nullptr);
     TestTrue(TEXT("空 ActorClass 返回失败"), NullClassRes.IsFailure());
     TestEqual(TEXT("空类错误码为 InvalidClass"), NullClassRes.GetError().ErrorCode, Game::PoolErrorCodes::InvalidClass);
 
@@ -496,13 +496,13 @@ bool FGameObjectPoolFacadeAndContractsTest::RunTest([[maybe_unused]] const FStri
         AActor* SpawnedDuringAcquire = nullptr;
         AActor* SpawnedDuringRelease = nullptr;
         ReenterHost->AcquireCallback = [Pool, &SpawnedDuringAcquire](AGamePoolableTestActor*) {
-            TGameStatusResult<APawn*> NestedPawn = Pool->AcquireActor<APawn>(APawn::StaticClass());
+            TGameResult<APawn*> NestedPawn = Pool->AcquireActor<APawn>(APawn::StaticClass());
             if (NestedPawn.IsSuccess()) {
                 SpawnedDuringAcquire = NestedPawn.GetValue();
             }
         };
         ReenterHost->ReleaseCallback = [Pool, &SpawnedDuringRelease](AGamePoolableTestActor*) {
-            TGameStatusResult<AActor*> NestedActor = Pool->AcquireActor<AActor>(AActor::StaticClass());
+            TGameResult<AActor*> NestedActor = Pool->AcquireActor<AActor>(AActor::StaticClass());
             if (NestedActor.IsSuccess()) {
                 SpawnedDuringRelease = NestedActor.GetValue();
             }
@@ -510,7 +510,7 @@ bool FGameObjectPoolFacadeAndContractsTest::RunTest([[maybe_unused]] const FStri
         TestTrue(TEXT("归还宿主时回调内重入新类别不导致 TMap 桶悬空"), Pool->ReleaseActor(ReenterHost).IsSuccess());
         TestNotNull(TEXT("OnReleaseToPool 内重入借出新类别成功"), SpawnedDuringRelease);
 
-        TGameStatusResult<AGamePoolableTestActor*> ReacquiredHost =
+        TGameResult<AGamePoolableTestActor*> ReacquiredHost =
             Pool->AcquireActor<AGamePoolableTestActor>(AGamePoolableTestActor::StaticClass());
         TestTrue(TEXT("复用借出宿主时回调内重入新类别不导致 TMap 桶悬空"), ReacquiredHost.IsSuccess());
         TestNotNull(TEXT("OnAcquireFromPool 内重入借出新类别成功"), SpawnedDuringAcquire);
@@ -547,7 +547,7 @@ bool FGameObjectPoolFacadeAndContractsTest::RunTest([[maybe_unused]] const FStri
             }
         })
     );
-    TGameStatusResult<AGamePoolableTestActor*> SpawnReenterResult =
+    TGameResult<AGamePoolableTestActor*> SpawnReenterResult =
         Pool->AcquireActor<AGamePoolableTestActor>(AGamePoolableTestActor::StaticClass());
     World->RemoveOnActorSpawnedHandler(SpawnReenterHandle);
     TestTrue(TEXT("SpawnActor 期间跨类重入触发 PoolMap 多次扩容后借出仍成功无悬垂"), bReenteredDuringSpawn && SpawnReenterResult.IsSuccess());
@@ -590,7 +590,7 @@ bool FGameObjectPoolFacadeAndContractsTest::RunTest([[maybe_unused]] const FStri
     if (AGamePoolableTestActor* GarbageIdle = Pool->AcquireActor<AGamePoolableTestActor>(AGamePoolableTestActor::StaticClass()).GetValue()) {
         TestTrue(TEXT("借出后归还进入空闲池"), Pool->ReleaseActor(GarbageIdle).IsSuccess());
         GarbageIdle->MarkAsGarbage();
-        const TGameStatusResult<AGamePoolableTestActor*> FreshAfterGarbageIdle =
+        const TGameResult<AGamePoolableTestActor*> FreshAfterGarbageIdle =
             Pool->AcquireActor<AGamePoolableTestActor>(AGamePoolableTestActor::StaticClass());
         TestTrue(TEXT("跳过已标记垃圾空闲 Actor 并重新生成有效 Actor"), FreshAfterGarbageIdle.IsSuccess() && IsValid(FreshAfterGarbageIdle.GetValue()));
         (void)Pool->ReleaseActor(FreshAfterGarbageIdle.GetValue());
@@ -635,7 +635,7 @@ bool FGameObjectPoolFacadeAndContractsTest::RunTest([[maybe_unused]] const FStri
             Self->AcquireCallback = nullptr;
         };
         TestTrue(TEXT("先归还待复用自毁 Actor"), Pool->ReleaseActor(SelfGarbageOnAcquire).IsSuccess());
-        const TGameStatusResult<AGamePoolableTestActor*> SelfInvalidAcquireRes =
+        const TGameResult<AGamePoolableTestActor*> SelfInvalidAcquireRes =
             Pool->AcquireActor<AGamePoolableTestActor>(AGamePoolableTestActor::StaticClass());
         TestTrue(TEXT("OnAcquireFromPool 期间标记垃圾返回 InvalidatedDuringAcquire"), SelfInvalidAcquireRes.IsFailure());
         TestEqual(

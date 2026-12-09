@@ -5,9 +5,8 @@
 
 #include "Containers/FFastTagDictionary.h"
 
+#include "Logging/GameCoreLog.h"
 #include "Misc/ScopeRWLock.h"
-
-DEFINE_LOG_CATEGORY_STATIC(LogGameFastTag, Log, All);
 
 /**
  * @brief 获取全局单例字典实例
@@ -33,10 +32,10 @@ int32 FFastTagDictionary::RegisterOrFindTagUnderWriteLock(FName TagName) {
     }
 
     if (RegisteredTagNames.Num() >= MaxTagCount) {
-        UE_LOG(
-            LogGameFastTag,
+        GAMECORE_LOG(
+            LogGameCoreContainers,
             Warning,
-            TEXT("FFastTagDictionary::RegisterOrFindTag failed: Tag limit (%d) reached when registering '%s'."),
+            TEXT("【Containers】FFastTagDictionary 注册标签失败：已达最大容量上限 (%d)，无法注册 '%s'。"),
             MaxTagCount,
             *TagName.ToString()
         );
@@ -107,21 +106,60 @@ FName FFastTagDictionary::FindTagName(int32 BitIndex) const {
  * @return 聚合位掩码
  */
 FFastTagBitmask FFastTagDictionary::MakeMask(TConstArrayView<FName> TagNames, bool* OutAllSucceeded) {
-    FFastTagBitmask Mask;
-    bool bAllSucceeded = true;
+    bool bAllFoundFast = false;
+    FFastTagBitmask Mask = FindMask(TagNames, &bAllFoundFast);
+    if (bAllFoundFast) {
+        if (OutAllSucceeded != nullptr) {
+            *OutAllSucceeded = true;
+        }
+        return Mask;
+    }
 
-    FWriteScopeLock WriteLock(RwLock);
-    for (const FName& Name : TagNames) {
-        const int32 Index = RegisterOrFindTagUnderWriteLock(Name);
-        if (Index != INDEX_NONE) {
-            Mask.AddTag(Index);
-        } else {
-            bAllSucceeded = false;
+    Mask = FFastTagBitmask();
+    bool bAllSucceeded = true;
+    {
+        FWriteScopeLock WriteLock(RwLock);
+        for (const FName& Name : TagNames) {
+            const int32 Index = RegisterOrFindTagUnderWriteLock(Name);
+            if (Index != INDEX_NONE) {
+                Mask.AddTag(Index);
+            } else {
+                bAllSucceeded = false;
+            }
         }
     }
 
     if (OutAllSucceeded != nullptr) {
         *OutAllSucceeded = bAllSucceeded;
+    }
+    return Mask;
+}
+
+/**
+ * @brief 仅基于已注册标签构建位掩码（纯只读读锁查询，不会隐式注册未知标签）
+ * @param TagNames 标签名称视图
+ * @param OutAllFound 可选输出标志：若所有标签均非空且已注册则置为 true，否则置为 false
+ * @return 已注册标签对应的聚合位掩码
+ */
+FFastTagBitmask FFastTagDictionary::FindMask(TConstArrayView<FName> TagNames, bool* OutAllFound) const {
+    FFastTagBitmask Mask;
+    bool bAllFound = true;
+
+    FReadScopeLock ReadLock(RwLock);
+    for (const FName& Name : TagNames) {
+        if (Name.IsNone()) {
+            bAllFound = false;
+            continue;
+        }
+        if (const int32* FoundIndex = TagNameToIndexMap.Find(Name)) {
+            Mask.AddTag(*FoundIndex);
+        } else {
+            bAllFound = false;
+        }
+    }
+
+    if (OutAllFound != nullptr) {
+        *OutAllFound = bAllFound;
     }
     return Mask;
 }

@@ -73,7 +73,7 @@ sequenceDiagram
 ## 4. 加载与迁移流程
 
 1. 读取 `.sav`；缺失或文件内容截断/损坏时自动尝试 `.sav.tmp` 抢救。
-2. 校验文件类型 tag 与最小长度（`>= 64` 字节），失败返回带 `Game::DataErrorCodes::CorruptedSaveFile` 的 `TGameStatusResult::Failure` 并输出告警/错误诊断日志。
+2. 校验文件类型 tag 与最小长度（`>= 64` 字节），失败返回带 `Game::DataErrorCodes::CorruptedSaveFile` 的 `TGameResult::Failure` 并输出告警/错误诊断日志。
 3. 反序列化 `UGameSaveArchive` 并先执行归档版本校验（`1 <= ArchiveVersion <= CurrentArchiveVersion`）与全段只读版本兼容性预检（`ValidateArchiveCompatibility`，要求 `1 <= StoredVersion <= CurrentSegmentVersion`），再遍历已注册段应用。
 4. 对每个段：
    - 落盘版本 == 当前版本：直接 `Load`。
@@ -81,7 +81,7 @@ sequenceDiagram
    - 落盘版本 > 当前版本：在只读预检阶段即整档拒绝，返回 `SegmentVersionMismatch` 失败并记录 Error，业务内存状态零半改写。
    - 任意段 `Load` 返回 `false` 或读取出错：`FSaveGameSegmentRegistry::ApplyArchive` 自动按预拍内存快照逆序回滚前序已写段，避免业务内存处于新旧混杂半写入状态。
    - 档中缺少该段：跳过（新增段向后兼容）。
-5. 全部段成功后返回 `TGameStatusResult<void>::Success()`；异步路径在后台读盘后回主线程应用。同槽位仅最新异步加载请求可反序列化并应用业务段，任何同步/异步保存、同步加载、云端热应用或删除槽位均会使在途旧异步加载代次失效。
+5. 全部段成功后返回 `TGameResult<void>::Success()`；异步路径在后台读盘后回主线程应用。同槽位仅最新异步加载请求可反序列化并应用业务段，任何同步/异步保存、同步加载、云端热应用或删除槽位均会使在途旧异步加载代次失效。
 
 ---
 
@@ -99,7 +99,7 @@ sequenceDiagram
 
 ```cpp
 (void)SaveSubsystem->SaveObjectToSlot(TEXT("Settings"), MySettingsObject);
-TGameStatusResult<UMySettings*> LoadRes = SaveSubsystem->LoadObjectFromSlot<UMySettings>(TEXT("Settings"));
+TGameResult<UMySettings*> LoadRes = SaveSubsystem->LoadObjectFromSlot<UMySettings>(TEXT("Settings"));
 ```
 
 ---

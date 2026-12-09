@@ -6,6 +6,7 @@
 #include "Async/FTimeSliceScheduler.h"
 
 #include "HAL/PlatformTime.h"
+#include "Logging/GameCoreLog.h"
 #include "Math/UnrealMathUtility.h"
 
 namespace {
@@ -42,7 +43,7 @@ FTimeSliceScheduler::FStepTaskCallback MakeBatchStepWork(
  * @param CustomBudgetSeconds 可选自定义预算秒数（<= 0 时采用内部设置的 FrameBudgetSeconds）
  */
 void FTimeSliceScheduler::Step(double CustomBudgetSeconds) {
-    checkf(IsInGameThread(), TEXT("FTimeSliceScheduler::Step must be called on GameThread"));
+    checkf(IsInGameThread(), TEXT("【Async】FTimeSliceScheduler::Step 必须在 GameThread 调用"));
 
     if (bIsStepping || QueueHeadIndex >= TaskQueue.Num()) {
         return;
@@ -58,7 +59,7 @@ void FTimeSliceScheduler::Step(double CustomBudgetSeconds) {
         ++QueueHeadIndex;
         CompactTaskQueueIfNeeded();
 
-        if (CurrentEntry.bUseOwnerGuard && CurrentEntry.OwnerValidator && !CurrentEntry.OwnerValidator()) {
+        if (CurrentEntry.OwnerValidator && !CurrentEntry.OwnerValidator()) {
             if (GetNowSeconds() >= DeadlineSeconds) {
                 break;
             }
@@ -73,7 +74,7 @@ void FTimeSliceScheduler::Step(double CustomBudgetSeconds) {
         ExecutingTaskId = 0ULL;
         bExecutingTaskCancelled = false;
 
-        const bool bOwnerStillAlive = !CurrentEntry.bUseOwnerGuard || (CurrentEntry.OwnerValidator && CurrentEntry.OwnerValidator());
+        const bool bOwnerStillAlive = !CurrentEntry.OwnerValidator || CurrentEntry.OwnerValidator();
         if (bKeepRunning && !bWasCancelled && bOwnerStillAlive) {
             TaskQueue.Add(MoveTemp(CurrentEntry));
         }
@@ -91,10 +92,14 @@ void FTimeSliceScheduler::Step(double CustomBudgetSeconds) {
  * @brief 设置单次步进允许消耗的最大时间切片预算（毫秒）
  * @param BudgetMilliseconds 单帧毫秒预算
  */
-void FTimeSliceScheduler::SetFrameBudgetMilliseconds(double BudgetMilliseconds) noexcept {
-    checkf(IsInGameThread(), TEXT("FTimeSliceScheduler::SetFrameBudgetMilliseconds must be called on GameThread"));
+void FTimeSliceScheduler::SetFrameBudgetMilliseconds(double BudgetMilliseconds) {
+    checkf(IsInGameThread(), TEXT("【Async】FTimeSliceScheduler::SetFrameBudgetMilliseconds 必须在 GameThread 调用"));
 
-    const double ClampedMs = FMath::Max(MIN_FRAME_BUDGET_MS, BudgetMilliseconds);
+    double ClampedMs = BudgetMilliseconds;
+    if (BudgetMilliseconds < MinFrameBudgetMs) {
+        ClampedMs = MinFrameBudgetMs;
+        GAMECORE_LOG(LogGameCoreAsync, Warning, TEXT("【Async】时间切片帧预算 %.4f ms 低于下限，已钳制为 %.4f ms。"), BudgetMilliseconds, MinFrameBudgetMs);
+    }
     FrameBudgetSeconds = ClampedMs * 0.001;
 }
 
@@ -103,7 +108,7 @@ void FTimeSliceScheduler::SetFrameBudgetMilliseconds(double BudgetMilliseconds) 
  * @param InClockSource 返回当前秒数的时钟函数
  */
 void FTimeSliceScheduler::SetClockSource(FClockSource InClockSource) {
-    checkf(IsInGameThread(), TEXT("FTimeSliceScheduler::SetClockSource must be called on GameThread"));
+    checkf(IsInGameThread(), TEXT("【Async】FTimeSliceScheduler::SetClockSource 必须在 GameThread 调用"));
 
     CustomClock = MoveTemp(InClockSource);
 }
@@ -115,13 +120,18 @@ void FTimeSliceScheduler::SetClockSource(FClockSource InClockSource) {
  * @return 分配的任务 ID
  */
 uint64 FTimeSliceScheduler::EnqueueTask(FOwnerValidator InValidator, FStepTaskCallback StepWork) {
-    checkf(IsInGameThread(), TEXT("FTimeSliceScheduler::EnqueueTask must be called on GameThread"));
+    checkf(IsInGameThread(), TEXT("【Async】FTimeSliceScheduler::EnqueueTask 必须在 GameThread 调用"));
 
-    if (!InValidator || !InValidator() || !StepWork) {
+    if (!InValidator || !InValidator()) {
+        GAMECORE_LOG(LogGameCoreAsync, Verbose, TEXT("【Async】跳过时间切片任务入队：宿主校验器无效。"));
+        return 0ULL;
+    }
+    if (!StepWork) {
+        GAMECORE_LOG(LogGameCoreAsync, Warning, TEXT("【Async】时间切片任务入队失败：步进回调为空。"));
         return 0ULL;
     }
     const uint64 Id = ++NextTaskId;
-    TaskQueue.Add(FTimedTaskEntry{Id, MoveTemp(InValidator), MoveTemp(StepWork), true});
+    TaskQueue.Add(FTimedTaskEntry{Id, MoveTemp(InValidator), MoveTemp(StepWork)});
     return Id;
 }
 
@@ -132,15 +142,17 @@ uint64 FTimeSliceScheduler::EnqueueTask(FOwnerValidator InValidator, FStepTaskCa
  * @return 分配的任务 ID
  */
 uint64 FTimeSliceScheduler::EnqueueTask(TWeakObjectPtr<UObject> Owner, FStepTaskCallback StepWork) {
-    checkf(IsInGameThread(), TEXT("FTimeSliceScheduler::EnqueueTask must be called on GameThread"));
+    checkf(IsInGameThread(), TEXT("【Async】FTimeSliceScheduler::EnqueueTask 必须在 GameThread 调用"));
 
     if (!StepWork) {
+        GAMECORE_LOG(LogGameCoreAsync, Warning, TEXT("【Async】时间切片任务入队失败：步进回调为空。"));
         return 0ULL;
     }
     if (Owner.IsExplicitlyNull()) {
         return EnqueueTask(MoveTemp(StepWork));
     }
     if (!Owner.IsValid()) {
+        GAMECORE_LOG(LogGameCoreAsync, Verbose, TEXT("【Async】跳过时间切片任务入队：宿主 UObject 已失效。"));
         return 0ULL;
     }
     return EnqueueTask(
@@ -157,13 +169,14 @@ uint64 FTimeSliceScheduler::EnqueueTask(TWeakObjectPtr<UObject> Owner, FStepTask
  * @return 分配的任务 ID
  */
 uint64 FTimeSliceScheduler::EnqueueTask(FStepTaskCallback StepWork) {
-    checkf(IsInGameThread(), TEXT("FTimeSliceScheduler::EnqueueTask must be called on GameThread"));
+    checkf(IsInGameThread(), TEXT("【Async】FTimeSliceScheduler::EnqueueTask 必须在 GameThread 调用"));
 
     if (!StepWork) {
+        GAMECORE_LOG(LogGameCoreAsync, Warning, TEXT("【Async】全局时间切片任务入队失败：步进回调为空。"));
         return 0ULL;
     }
     const uint64 Id = ++NextTaskId;
-    TaskQueue.Add(FTimedTaskEntry{Id, nullptr, MoveTemp(StepWork), false});
+    TaskQueue.Add(FTimedTaskEntry{Id, nullptr, MoveTemp(StepWork)});
     return Id;
 }
 
@@ -180,15 +193,17 @@ uint64 FTimeSliceScheduler::EnqueueBatch(
     int32 TotalCount,
     FBatchIterationCallback PerItemWork,
     FBatchCompleteCallback OnComplete) {
-    checkf(IsInGameThread(), TEXT("FTimeSliceScheduler::EnqueueBatch must be called on GameThread"));
+    checkf(IsInGameThread(), TEXT("【Async】FTimeSliceScheduler::EnqueueBatch 必须在 GameThread 调用"));
 
     if (!PerItemWork) {
+        GAMECORE_LOG(LogGameCoreAsync, Warning, TEXT("【Async】批量时间切片任务入队失败：单项回调为空。"));
         return 0ULL;
     }
     if (Owner.IsExplicitlyNull()) {
         return EnqueueBatch(TotalCount, MoveTemp(PerItemWork), MoveTemp(OnComplete));
     }
     if (!Owner.IsValid()) {
+        GAMECORE_LOG(LogGameCoreAsync, Verbose, TEXT("【Async】跳过批量时间切片任务入队：宿主 UObject 已失效。"));
         return 0ULL;
     }
     if (TotalCount <= 0) {
@@ -215,9 +230,10 @@ uint64 FTimeSliceScheduler::EnqueueBatch(
     int32 TotalCount,
     FBatchIterationCallback PerItemWork,
     FBatchCompleteCallback OnComplete) {
-    checkf(IsInGameThread(), TEXT("FTimeSliceScheduler::EnqueueBatch must be called on GameThread"));
+    checkf(IsInGameThread(), TEXT("【Async】FTimeSliceScheduler::EnqueueBatch 必须在 GameThread 调用"));
 
     if (!PerItemWork) {
+        GAMECORE_LOG(LogGameCoreAsync, Warning, TEXT("【Async】批量时间切片任务入队失败：单项回调为空。"));
         return 0ULL;
     }
     if (TotalCount <= 0) {
@@ -238,7 +254,7 @@ uint64 FTimeSliceScheduler::EnqueueBatch(
  * @return 找到并成功取消返回 true
  */
 bool FTimeSliceScheduler::CancelTask(uint64 TaskId) {
-    checkf(IsInGameThread(), TEXT("FTimeSliceScheduler::CancelTask must be called on GameThread"));
+    checkf(IsInGameThread(), TEXT("【Async】FTimeSliceScheduler::CancelTask 必须在 GameThread 调用"));
 
     if (TaskId == 0ULL) {
         return false;
@@ -269,7 +285,7 @@ bool FTimeSliceScheduler::CancelTask(uint64 TaskId) {
  * @return 活跃态返回 true
  */
 bool FTimeSliceScheduler::IsTaskActive(uint64 TaskId) const {
-    checkf(IsInGameThread(), TEXT("FTimeSliceScheduler::IsTaskActive must be called on GameThread"));
+    checkf(IsInGameThread(), TEXT("【Async】FTimeSliceScheduler::IsTaskActive 必须在 GameThread 调用"));
 
     if (TaskId == 0ULL) {
         return false;
@@ -279,7 +295,7 @@ bool FTimeSliceScheduler::IsTaskActive(uint64 TaskId) const {
     }
     for (int32 Index = QueueHeadIndex; Index < TaskQueue.Num(); ++Index) {
         if (TaskQueue[Index].TaskId == TaskId) {
-            return true;
+            return !TaskQueue[Index].OwnerValidator || TaskQueue[Index].OwnerValidator();
         }
     }
     return false;
@@ -289,7 +305,7 @@ bool FTimeSliceScheduler::IsTaskActive(uint64 TaskId) const {
  * @brief 清空全部待执行任务并标记当前运行中任务取消
  */
 void FTimeSliceScheduler::ClearAllTasks() {
-    checkf(IsInGameThread(), TEXT("FTimeSliceScheduler::ClearAllTasks must be called on GameThread"));
+    checkf(IsInGameThread(), TEXT("【Async】FTimeSliceScheduler::ClearAllTasks 必须在 GameThread 调用"));
 
     TaskQueue.Empty();
     QueueHeadIndex = 0;
@@ -303,7 +319,7 @@ void FTimeSliceScheduler::ClearAllTasks() {
  * @return 任务数
  */
 int32 FTimeSliceScheduler::GetPendingTaskCount() const noexcept {
-    checkf(IsInGameThread(), TEXT("FTimeSliceScheduler::GetPendingTaskCount must be called on GameThread"));
+    checkf(IsInGameThread(), TEXT("【Async】FTimeSliceScheduler::GetPendingTaskCount 必须在 GameThread 调用"));
 
     const int32 ActiveRunning = (ExecutingTaskId != 0ULL && !bExecutingTaskCancelled) ? 1 : 0;
     const int32 QueuedCount = FMath::Max(0, TaskQueue.Num() - QueueHeadIndex);

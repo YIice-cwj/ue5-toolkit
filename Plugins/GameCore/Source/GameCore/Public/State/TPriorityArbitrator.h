@@ -6,6 +6,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Logging/GameCoreLog.h"
 #include <concepts>
 
 /**
@@ -124,31 +125,28 @@ public:
      * @param InPriority 优先级数值（仅在 OverrideHighestPriority 模式下生效，数值越大优先级越高，默认 0）
      */
     void SetChannel(const FName& ChannelName, const ValueType& InValue, int32 InPriority = 0) {
-        if (FChannelRecord* ExistingRecord = Channels.Find(ChannelName)) {
-            ExistingRecord->Value = InValue;
-            ExistingRecord->Priority = InPriority;
-            ExistingRecord->Sequence = ++CurrentSequence;
-            bWinnerCacheDirty = true;
-            bAggregationCacheDirty = true;
-            return;
-        }
+        SetChannelInternal(ChannelName, InValue, InPriority);
+    }
 
-        FChannelRecord NewRecord;
-        NewRecord.Value = InValue;
-        NewRecord.Priority = InPriority;
-        NewRecord.Sequence = ++CurrentSequence;
-        Channels.Add(ChannelName, MoveTemp(NewRecord));
-        bWinnerCacheDirty = true;
-        bAggregationStructureDirty = true;
-        bAggregationCacheDirty = true;
+    /**
+     * @brief 注册或更新指定通道的属性值及其请求优先级（右值移动重载）
+     * @param ChannelName 来源通道标识（NAME_None 将被忽略）
+     * @param InValue 请求属性值右值
+     * @param InPriority 优先级数值（仅在 OverrideHighestPriority 模式下生效，数值越大优先级越高，默认 0）
+     */
+    void SetChannel(const FName& ChannelName, ValueType&& InValue, int32 InPriority = 0) {
+        SetChannelInternal(ChannelName, MoveTemp(InValue), InPriority);
     }
 
     /**
      * @brief 移除指定通道的请求条目
      * @param ChannelName 来源通道标识
-     * @return 存在且成功移除返回 true，不存在返回 false
+     * @return 存在且成功移除返回 true，不存在或为空名返回 false
      */
     bool ClearChannel(const FName& ChannelName) {
+        if (ChannelName.IsNone()) {
+            return false;
+        }
         if (Channels.Remove(ChannelName) > 0) {
             CachedWinnerValuePtr = nullptr;
             bWinnerCacheDirty = true;
@@ -165,7 +163,7 @@ public:
      * @return 存在激活请求返回 true
      */
     [[nodiscard]] bool HasChannel(const FName& ChannelName) const noexcept {
-        return Channels.Contains(ChannelName);
+        return !ChannelName.IsNone() && Channels.Contains(ChannelName);
     }
 
     /**
@@ -241,30 +239,42 @@ public:
             }
 
             if (Mode == EPriorityArbitrationMode::Additive) {
-                ValueType Accum = DefaultValue;
+                if constexpr (requires(ValueType A, const ValueType& B) { A + B; }) {
+                    ValueType Accum = DefaultValue;
+                    for (const ValueType* ValPtr : SortedValuePtrsCache) {
+                        Accum = Accum + *ValPtr;
+                    }
+                    if constexpr (std::equality_comparable<ValueType>) {
+                        CachedAggregationBaseValue = DefaultValue;
+                        CachedAggregationResult = Accum;
+                        CachedAggregationMode = Mode;
+                        bAggregationCacheDirty = false;
+                    }
+                    return Accum;
+                } else {
+                    GAMECORE_LOG(LogGameCoreState, Warning, TEXT("【State】TPriorityArbitrator 当前类型不支持 Additive 累加模式，回退为最高优先级裁决。"));
+                    const FWinningMatch Winner = FindWinner();
+                    return Winner.ValuePtr != nullptr ? *Winner.ValuePtr : DefaultValue;
+                }
+            }
+
+            if constexpr (requires(ValueType A, const ValueType& B) { A * B; }) {
+                ValueType Product = DefaultValue;
                 for (const ValueType* ValPtr : SortedValuePtrsCache) {
-                    Accum = Accum + *ValPtr;
+                    Product = Product * (*ValPtr);
                 }
                 if constexpr (std::equality_comparable<ValueType>) {
                     CachedAggregationBaseValue = DefaultValue;
-                    CachedAggregationResult = Accum;
+                    CachedAggregationResult = Product;
                     CachedAggregationMode = Mode;
                     bAggregationCacheDirty = false;
                 }
-                return Accum;
+                return Product;
+            } else {
+                GAMECORE_LOG(LogGameCoreState, Warning, TEXT("【State】TPriorityArbitrator 当前类型不支持 Multiplicative 累乘模式，回退为最高优先级裁决。"));
+                const FWinningMatch Winner = FindWinner();
+                return Winner.ValuePtr != nullptr ? *Winner.ValuePtr : DefaultValue;
             }
-
-            ValueType Product = DefaultValue;
-            for (const ValueType* ValPtr : SortedValuePtrsCache) {
-                Product = Product * (*ValPtr);
-            }
-            if constexpr (std::equality_comparable<ValueType>) {
-                CachedAggregationBaseValue = DefaultValue;
-                CachedAggregationResult = Product;
-                CachedAggregationMode = Mode;
-                bAggregationCacheDirty = false;
-            }
-            return Product;
         }
 
         return DefaultValue;
@@ -286,10 +296,10 @@ public:
         CurrentSequence = 0;
         CachedWinnerChannel = NAME_None;
         CachedWinnerValuePtr = nullptr;
-        bWinnerCacheDirty = false;
+        bWinnerCacheDirty = true;
         SortedValuePtrsCache.Reset();
-        bAggregationStructureDirty = false;
-        bAggregationCacheDirty = false;
+        bAggregationStructureDirty = true;
+        bAggregationCacheDirty = true;
     }
 
     /**
@@ -309,6 +319,38 @@ public:
     }
 
 private:
+    /**
+     * @brief 通道注册或更新统一内部实现
+     * @tparam U 值转发类型
+     * @param ChannelName 来源通道标识
+     * @param InValue 请求属性值
+     * @param InPriority 优先级数值
+     */
+    template <typename U>
+    void SetChannelInternal(const FName& ChannelName, U&& InValue, int32 InPriority) {
+        if (ChannelName.IsNone()) {
+            GAMECORE_LOG(LogGameCoreState, Verbose, TEXT("【State】TPriorityArbitrator::SetChannel 忽略空通道名称 NAME_None。"));
+            return;
+        }
+        if (FChannelRecord* ExistingRecord = Channels.Find(ChannelName)) {
+            ExistingRecord->Value = Forward<U>(InValue);
+            ExistingRecord->Priority = InPriority;
+            ExistingRecord->Sequence = ++CurrentSequence;
+            bWinnerCacheDirty = true;
+            bAggregationCacheDirty = true;
+            return;
+        }
+
+        FChannelRecord NewRecord;
+        NewRecord.Value = Forward<U>(InValue);
+        NewRecord.Priority = InPriority;
+        NewRecord.Sequence = ++CurrentSequence;
+        Channels.Add(ChannelName, MoveTemp(NewRecord));
+        bWinnerCacheDirty = true;
+        bAggregationStructureDirty = true;
+        bAggregationCacheDirty = true;
+    }
+
     struct FWinningMatch {
         FName ChannelName = NAME_None;
         const ValueType* ValuePtr = nullptr;

@@ -65,7 +65,7 @@ TGameCoroTask<void> UBossEncounterManager::PreloadPhaseAssetsCoro(
     co_await Game::Coro::BindContext(this, Token);
 
     // 无需 UWorld，即使宿主是 UGameInstanceSubsystem 或普通 UObject 亦事件驱动精确唤醒
-    const TGameStatusResult<TSubclassOf<AActor>> BossClassResult = co_await FGameAssetLoader::LoadClassAsyncCoro(
+    const TGameResult<TSubclassOf<AActor>> BossClassResult = co_await FGameAssetLoader::LoadClassAsyncCoro(
         BossClass,
         this,
         Token,
@@ -75,7 +75,7 @@ TGameCoroTask<void> UBossEncounterManager::PreloadPhaseAssetsCoro(
         co_return;
     }
 
-    const TGameStatusResult<TArray<UStaticMesh*>> PropsResult = co_await FGameAssetLoader::LoadBatchAsyncCoro(
+    const TGameResult<TArray<UStaticMesh*>> PropsResult = co_await FGameAssetLoader::LoadBatchAsyncCoro(
         MoveTemp(ArenaProps),
         this,
         Token,

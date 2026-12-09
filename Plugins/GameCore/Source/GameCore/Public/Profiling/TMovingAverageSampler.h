@@ -1,4 +1,7 @@
-// Copyright Epic Games, Inc. All Rights Reserved.
+/**
+ * @file TMovingAverageSampler.h
+ * @brief 固定窗口连续滑动平均采样统计器模板（零堆分配与非有限输入隔离）
+ */
 
 #pragma once
 
@@ -9,22 +12,22 @@
  * @tparam WindowSize 滑动窗口采样项数上限（默认 64 项）
  */
 template <int32 WindowSize = 64>
-class FMovingAverageSampler {
-    static_assert(WindowSize > 0, "WindowSize must be greater than zero.");
+class TMovingAverageSampler {
+    static_assert(WindowSize > 0, "【Profiling】TMovingAverageSampler WindowSize 必须大于 0。");
 
 public:
-    FMovingAverageSampler() noexcept {
-        Reset();
-    }
+    TMovingAverageSampler() noexcept = default;
 
     /**
-     * @brief 压入单次采样测量值
+     * @brief 压入单次采样测量值（自动忽略 NaN/Inf 等非有限输入，避免污染窗口汇总与极值）
      * @param SampleValue 测量值
      */
     void AddSample(double SampleValue) noexcept {
-        const bool bIsFirstSample = !bHasSamples;
-        bHasSamples = true;
+        if (!FMath::IsFinite(SampleValue)) {
+            return;
+        }
 
+        const bool bIsFirstSample = (SampleCount == 0);
         if (SampleCount < WindowSize) {
             Samples[SampleCount] = SampleValue;
             RunningSum += SampleValue;
@@ -33,8 +36,8 @@ public:
             RunningSum -= Samples[WriteIndex];
             Samples[WriteIndex] = SampleValue;
             RunningSum += SampleValue;
-            WriteIndex = (WriteIndex + 1) % WindowSize;
-            if (WriteIndex == 0) {
+            if (++WriteIndex >= WindowSize) {
+                WriteIndex = 0;
                 double RecomputedSum = 0.0;
                 for (int32 Index = 0; Index < WindowSize; ++Index) {
                     RecomputedSum += Samples[Index];
@@ -104,7 +107,6 @@ public:
         RunningSum = 0.0;
         MinSample = 0.0;
         MaxSample = 0.0;
-        bHasSamples = false;
     }
 
 private:
@@ -114,5 +116,4 @@ private:
     double RunningSum = 0.0;
     double MinSample = 0.0;
     double MaxSample = 0.0;
-    bool bHasSamples = false;
 };

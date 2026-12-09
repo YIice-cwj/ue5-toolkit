@@ -35,9 +35,9 @@ struct GAMECORE_API FGameRandomStream {
     GENERATED_BODY()
 
 public:
-    static constexpr uint64 DEFAULT_SEED = 0x853C49E6748FEA9BULL;
-    static constexpr uint64 PCG_MULTIPLIER = 6364136223846793005ULL;
-    static constexpr uint64 PCG_INCREMENT = 1442695040888963407ULL;
+    static constexpr uint64 DefaultSeed = 0x853C49E6748FEA9BULL;
+    static constexpr uint64 PcgMultiplier = 6364136223846793005ULL;
+    static constexpr uint64 PcgIncrement = 1442695040888963407ULL;
 
     FGameRandomStream() noexcept;
     explicit FGameRandomStream(uint64 InSeed) noexcept;
@@ -109,9 +109,9 @@ Rng.SetState(SavedState);
 ```cpp
 class GAMECORE_API FGameRandomManager {
 public:
-    static constexpr uint32 ARCHIVE_MAGIC = 0x47524E47u;
-    static constexpr uint32 ARCHIVE_VERSION = 1u;
-    static constexpr int32 MAX_IMPORT_STREAMS = 4096;
+    static constexpr uint32 ArchiveMagic = 0x47524E47u;
+    static constexpr uint32 ArchiveVersion = 1u;
+    static constexpr int32 MaxImportStreams = 4096;
 
     FGameRandomManager() = default;
     ~FGameRandomManager() = default;
@@ -175,7 +175,7 @@ struct GAMECORE_API FPseudoRandomDistribution {
     GENERATED_BODY()
 
 public:
-    static constexpr int32 MAX_FAILURE_STREAK = 1000000;
+    static constexpr int32 MaxFailureStreak = 1000000;
 
     FPseudoRandomDistribution() = default;
     explicit FPseudoRandomDistribution(float InNominalProbability) noexcept;
@@ -205,7 +205,7 @@ public:
 - **线程**：状态机非线程安全，`FailureStreak` 为实例内可变状态。
 - **生命周期**：状态可随 `USTRUCT` 存档；`Reset()` 不改变标称概率。
 - **数学契约**：长期宏观触发频率收敛到标称概率 P，同时抑制连续未命中与连续命中的极端序列。
-- **边界**：`MAX_FAILURE_STREAK = 1000000` 为连续未命中计数上限；概率为 0 或 1 时退化为恒定结果。
+- **边界**：`MaxFailureStreak = 1000000` 为连续未命中计数上限；概率为 0 或 1 时退化为恒定结果。
 
 ```cpp
 FPseudoRandomDistribution CritPRD(0.20f);

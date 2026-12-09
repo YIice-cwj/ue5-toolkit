@@ -5,6 +5,7 @@
 
 #include "Listener/FValueObserver.h"
 #include "Listener/FListenerHub.h"
+#include "Config/FConfigRegistry.h"
 
 #if WITH_AUTOMATION_TESTS
 

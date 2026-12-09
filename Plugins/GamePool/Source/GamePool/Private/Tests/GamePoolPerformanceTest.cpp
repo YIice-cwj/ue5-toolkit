@@ -240,7 +240,7 @@ bool FGameUObjectPoolPerfTest::RunTest([[maybe_unused]] const FString& Parameter
         UObjectPoolIterations,
         [Subsystem, &Sink](const int32 Iterations) {
             for (int32 Index = 0; Index < Iterations; ++Index) {
-                const TGameStatusResult<UGamePoolableTestObject*> AcquireResult =
+                const TGameResult<UGamePoolableTestObject*> AcquireResult =
                     Subsystem->AcquireObject<UGamePoolableTestObject>();
                 if (AcquireResult.IsSuccess()) {
                     UGamePoolableTestObject* Obj = AcquireResult.GetValue();
@@ -258,7 +258,7 @@ bool FGameUObjectPoolPerfTest::RunTest([[maybe_unused]] const FString& Parameter
         UObjectPoolIterations,
         [Subsystem, &Sink](const int32 Iterations) {
             for (int32 Index = 0; Index < Iterations; ++Index) {
-                TGameStatusResult<TScopedPoolRental<UGamePoolableTestObject>> RentalRes =
+                TGameResult<TScopedPoolRental<UGamePoolableTestObject>> RentalRes =
                     Subsystem->AcquireScopedObjectWithPayload<UGamePoolableTestObject>(
                         UGamePoolableTestObject::StaticClass(),
                         Index
@@ -348,7 +348,7 @@ bool FGameActorPoolPerfTest::RunTest([[maybe_unused]] const FString& Parameters)
         ActorPoolIterations,
         [Subsystem, &Sink](const int32 Iterations) {
             for (int32 Index = 0; Index < Iterations; ++Index) {
-                const TGameStatusResult<AGamePoolableTestActor*> AcquireResult =
+                const TGameResult<AGamePoolableTestActor*> AcquireResult =
                     Subsystem->AcquireActor<AGamePoolableTestActor>(AGamePoolableTestActor::StaticClass());
                 if (AcquireResult.IsSuccess()) {
                     AGamePoolableTestActor* Actor = AcquireResult.GetValue();
@@ -529,7 +529,7 @@ bool FGameHandleValidationPerfTest::RunTest([[maybe_unused]] const FString& Para
         return false;
     }
 
-    const TGameStatusResult<TPooledObjectHandle<UGamePoolableTestObject>> HandleResult =
+    const TGameResult<TPooledObjectHandle<UGamePoolableTestObject>> HandleResult =
         Subsystem->AcquireObjectHandle<UGamePoolableTestObject>();
     TestTrue(TEXT("借出安全句柄成功"), HandleResult.IsSuccess());
 

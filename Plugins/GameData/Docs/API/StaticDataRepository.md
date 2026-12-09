@@ -1,7 +1,7 @@
 # FStaticDataRepository API 参考
 
 > **一句话**：类型擦除的 `.bin` 静态数据仓库、二进制编解码器与泛型快照 RCU 存储。
-> **头文件**：`StaticData/FStaticDataRepository.h`、`StaticData/FStaticDataBinCodec.h`、`StaticData/TStaticDataSnapshotStore.h`、`Core/DataErrorCodes.h` · **线程**：仓库实例非线程安全，由调用方串行；快照存储为多读单写，`GetVersion()` 无锁读取 · **失败语义**：`TGameStatusResult<T>` 或 `TGameResult<T, EStaticDataBinError>`，统一归属 `Game::ModuleId::Data`
+> **头文件**：`StaticData/FStaticDataRepository.h`、`StaticData/FStaticDataBinCodec.h`、`StaticData/TStaticDataSnapshotStore.h`、`Core/DataErrorCodes.h` · **线程**：仓库实例非线程安全，由调用方串行；快照存储为多读单写，`GetVersion()` 无锁读取 · **失败语义**：`TGameResult<T>` 或 `TGameResult<T, EStaticDataBinError>`，统一归属 `Game::ModuleId::Data`
 
 ## 30 秒速览
 
@@ -92,16 +92,16 @@ public:
     void RegisterRowSerializer(FRowPayloadFunc PayloadFunc);
 
     template <typename TRowType>
-    [[nodiscard]] TGameStatusResult<void> AddTable(const TMap<FName, TRowType>& InRows);
+    [[nodiscard]] TGameResult<void> AddTable(const TMap<FName, TRowType>& InRows);
 
     template <typename TRowType>
-    [[nodiscard]] TGameStatusResult<TMap<FName, TRowType>> ExtractTable() const;
+    [[nodiscard]] TGameResult<TMap<FName, TRowType>> ExtractTable() const;
 
     [[nodiscard]] int32 TableCount() const noexcept;
     void Reset() noexcept;
 
-    [[nodiscard]] TGameStatusResult<void> ExportToFile(const FString& FilePath) const;
-    [[nodiscard]] TGameStatusResult<int32> ImportFromFile(const FString& FilePath);
+    [[nodiscard]] TGameResult<void> ExportToFile(const FString& FilePath) const;
+    [[nodiscard]] TGameResult<int32> ImportFromFile(const FString& FilePath);
 
     [[nodiscard]] FStaticDataContentDigest ComputeContentDigest() const;
 };
@@ -110,10 +110,10 @@ public:
 | 方法 | 参数 | 返回 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `RegisterRowSerializer` | `StructName` / `PayloadFunc` | `void` | 同结构重复登记即覆盖；拒绝空 `FName` 或空函数指针 |
-| `AddTable<TRowType>` | `InRows` | `TGameStatusResult<void>` | 同结构重复写入即整体覆盖；空表也校验读写器已登记 |
-| `ExtractTable<TRowType>` | 无 | `TGameStatusResult<TMap<FName, TRowType>>` | 按 `StaticStruct()->GetName()` 匹配镜像；表缺失返回 `BinTableNotFound` |
-| `ExportToFile` | `FilePath` | `TGameStatusResult<void>` | 全量导出，编码或写盘失败返回具体错误码 |
-| `ImportFromFile` | `FilePath` | `TGameStatusResult<int32>` | 成功返回装载表数；解析到临时集合后原子换入，失败零污染 |
+| `AddTable<TRowType>` | `InRows` | `TGameResult<void>` | 同结构重复写入即整体覆盖；空表也校验读写器已登记 |
+| `ExtractTable<TRowType>` | 无 | `TGameResult<TMap<FName, TRowType>>` | 按 `StaticStruct()->GetName()` 匹配镜像；表缺失返回 `BinTableNotFound` |
+| `ExportToFile` | `FilePath` | `TGameResult<void>` | 全量导出，编码或写盘失败返回具体错误码 |
+| `ImportFromFile` | `FilePath` | `TGameResult<int32>` | 成功返回装载表数；解析到临时集合后原子换入，失败零污染 |
 
 - 全部错误通过返回值精确返回，不使用 `GetLastError()` 之类的状态字段。
 - 推荐使用模板重载 `RegisterRowSerializer<TRowType>(&Func)`，自动取结构名避免字面量漂移。
@@ -178,7 +178,7 @@ public:
     [[nodiscard]] TSharedPtr<const TSnapshot> Acquire() const;
     [[nodiscard]] uint32 GetVersion() const noexcept;
     void Publish(TSharedPtr<const TSnapshot> NextSnapshot);
-    [[nodiscard]] TGameStatusResult<void> TryBeginReload();
+    [[nodiscard]] TGameResult<void> TryBeginReload();
     [[nodiscard]] TSharedRef<FReloadLatchTicket, ESPMode::ThreadSafe> MakeReloadLatchTicket() const;
     void EndReload() noexcept;
     [[nodiscard]] bool IsReloadInProgress() const noexcept;
@@ -190,7 +190,7 @@ public:
 | `Acquire` | `TSharedPtr<const TSnapshot>` | 瞬态读锁拷贝在线快照共享指针后立即出锁；未发布过返回空 |
 | `GetVersion` | `uint32` | 无锁原子读（`std::memory_order_acquire`）；未发布过返回 `0` |
 | `Publish` | `void` | 写锁内换指针并更新版本，写锁外析构旧快照 |
-| `TryBeginReload` | `TGameStatusResult<void>` | CAS 抢占门闩；已有重载进行中返回 `ReloadInProgress (10012)` |
+| `TryBeginReload` | `TGameResult<void>` | CAS 抢占门闩；已有重载进行中返回 `ReloadInProgress (10012)` |
 | `MakeReloadLatchTicket` | `TSharedRef<FReloadLatchTicket, ESPMode::ThreadSafe>` | 生成跨线程 RAII 票据，绑定当轮代次 Token |
 | `FReloadLatchTicket::Release` | `void` | 按代次 Token CAS 幂等释放，免疫 ABA 重入误释放 |
 | `EndReload` / `IsReloadInProgress` | `void` / `bool` | 释放门闩 / 查询门闩占用状态 |
@@ -206,7 +206,7 @@ public:
     FDataTableLoaderUtils() = delete;
 
     template <typename TRowType>
-    [[nodiscard]] static TGameStatusResult<TMap<FName, TRowType>> LoadTableFromJson(const FString& FilePath);
+    [[nodiscard]] static TGameResult<TMap<FName, TRowType>> LoadTableFromJson(const FString& FilePath);
 };
 ```
 

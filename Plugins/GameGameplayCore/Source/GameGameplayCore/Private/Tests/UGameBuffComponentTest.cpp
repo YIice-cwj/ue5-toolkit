@@ -62,14 +62,14 @@ bool FGameBuffStackAndExpireTest::RunTest([[maybe_unused]] const FString& Parame
         ++ChangedCount;
     });
 
-    const TGameStatusResult<int32> FirstResult = BuffComponent->ApplyBuff(Spec);
+    const TGameResult<int32> FirstResult = BuffComponent->ApplyBuff(Spec);
     TestTrue(TEXT("Buff 施加应返回成功"), FirstResult.IsSuccess());
     const int32 FirstInstanceId = FirstResult.GetValue();
     TestTrue(TEXT("Buff 已激活"), BuffComponent->HasBuff(Spec.BuffTag));
     TestEqual(TEXT("首层叠层数为 1"), BuffComponent->GetBuffStacks(Spec.BuffTag), 1);
     TestEqual(TEXT("单层修正器派生值正确"), StatComponent->GetStatEffectiveCurrent(AttackTag), 110.0f);
 
-    const TGameStatusResult<int32> SecondResult = BuffComponent->ApplyBuff(Spec);
+    const TGameResult<int32> SecondResult = BuffComponent->ApplyBuff(Spec);
     TestTrue(TEXT("Buff 二次施加应返回成功"), SecondResult.IsSuccess());
     const int32 SecondInstanceId = SecondResult.GetValue();
     TestEqual(TEXT("同 Tag 非独立策略复用实例"), SecondInstanceId, FirstInstanceId);
@@ -117,7 +117,7 @@ bool FGameBuffCooldownStatusTest::RunTest([[maybe_unused]] const FString& Parame
     CooldownSpec.Duration = 1.0f;
     CooldownSpec.GrantedTags.AddTag(CooldownStateTag);
 
-    const TGameStatusResult<int32> InstanceResult = BuffComponent->ApplyBuff(CooldownSpec);
+    const TGameResult<int32> InstanceResult = BuffComponent->ApplyBuff(CooldownSpec);
     TestTrue(TEXT("冷却 Buff 施加成功"), InstanceResult.IsSuccess());
 
     TestTrue(TEXT("零拷贝 HasGrantedTag 精确命中冷却状态"), BuffComponent->HasGrantedTag(CooldownStateTag));
@@ -222,7 +222,7 @@ bool FGameBuffIndependentInstancesTest::RunTest([[maybe_unused]] const FString& 
 
     TestTrue(TEXT("首实例施加成功"), BuffComponent->ApplyBuff(CappedSpec).IsSuccess());
     TestTrue(TEXT("第二实例施加成功"), BuffComponent->ApplyBuff(CappedSpec).IsSuccess());
-    const TGameStatusResult<int32> OverCapRes = BuffComponent->ApplyBuff(CappedSpec);
+    const TGameResult<int32> OverCapRes = BuffComponent->ApplyBuff(CappedSpec);
     TestTrue(TEXT("超出 MaxStacks 时第三实例应被拒绝"), OverCapRes.IsFailure());
     TestEqual(TEXT("超限错误归属 Gameplay 模块"), OverCapRes.GetError().ModuleId, Game::ModuleId::Gameplay);
     TestEqual(TEXT("超限错误码为 MaxBuffStacksReached"), OverCapRes.GetError().ErrorCode, Game::GameplayCoreErrorCodes::MaxBuffStacksReached);
@@ -416,7 +416,7 @@ bool FGameBuffDefensiveBranchesTest::RunTest([[maybe_unused]] const FString& Par
     const FGameplayTag ValidTag = UGameplayTagsManager::Get().AddNativeGameplayTag(FName(TEXT("Buff.Defensive.Valid")));
 
     FGameBuffSpec InvalidSpec;
-    const TGameStatusResult<int32> InvalidTagRes = BuffComp->ApplyBuff(InvalidSpec);
+    const TGameResult<int32> InvalidTagRes = BuffComp->ApplyBuff(InvalidSpec);
     TestTrue(TEXT("非法标签 ApplyBuff 被拒绝返回失败"), InvalidTagRes.IsFailure());
     TestEqual(TEXT("非法标签错误码为 InvalidParameter"), InvalidTagRes.GetError().ErrorCode, Game::GameplayCoreErrorCodes::InvalidParameter);
     TestEqual(TEXT("非法标签模块 ID 为 Gameplay"), InvalidTagRes.GetError().ModuleId, Game::ModuleId::Gameplay);
@@ -424,7 +424,7 @@ bool FGameBuffDefensiveBranchesTest::RunTest([[maybe_unused]] const FString& Par
     FGameBuffSpec NaNDurationSpec;
     NaNDurationSpec.BuffTag = ValidTag;
     NaNDurationSpec.Duration = std::numeric_limits<float>::quiet_NaN();
-    const TGameStatusResult<int32> NaNDurationRes = BuffComp->ApplyBuff(NaNDurationSpec);
+    const TGameResult<int32> NaNDurationRes = BuffComp->ApplyBuff(NaNDurationSpec);
     TestTrue(TEXT("NaN 持续时间 ApplyBuff 被拒绝"), NaNDurationRes.IsFailure());
     TestEqual(TEXT("NaN 时长错误码为 InvalidParameter"), NaNDurationRes.GetError().ErrorCode, Game::GameplayCoreErrorCodes::InvalidParameter);
 
@@ -433,11 +433,11 @@ bool FGameBuffDefensiveBranchesTest::RunTest([[maybe_unused]] const FString& Par
     TestTrue(TEXT("扣减 0 层 RemoveBuffStacks 返回失败"), BuffComp->RemoveBuffStacks(ValidTag, 0).IsFailure());
     TestTrue(TEXT("扣减负层数 RemoveBuffStacks 返回失败"), BuffComp->RemoveBuffStacks(ValidTag, -2).IsFailure());
 
-    const TGameStatusResult<void> ZeroIdRes = BuffComp->RemoveBuffInstance(0);
+    const TGameResult<void> ZeroIdRes = BuffComp->RemoveBuffInstance(0);
     TestTrue(TEXT("移除 0 实例 ID 返回失败"), ZeroIdRes.IsFailure());
     TestEqual(TEXT("移除 0 实例 ID 错误码为 InvalidParameter"), ZeroIdRes.GetError().ErrorCode, Game::GameplayCoreErrorCodes::InvalidParameter);
 
-    const TGameStatusResult<void> MissingIdRes = BuffComp->RemoveBuffInstance(99999);
+    const TGameResult<void> MissingIdRes = BuffComp->RemoveBuffInstance(99999);
     TestTrue(TEXT("移除不存在的实例 ID 返回失败"), MissingIdRes.IsFailure());
     TestEqual(TEXT("不存在实例 ID 错误码为 BuffNotFound"), MissingIdRes.GetError().ErrorCode, Game::GameplayCoreErrorCodes::BuffNotFound);
 
@@ -453,7 +453,7 @@ bool FGameBuffDefensiveBranchesTest::RunTest([[maybe_unused]] const FString& Par
         ValidSpec.BuffTag = ValidTag;
         ValidSpec.Duration = 2.0f;
 
-        const TGameStatusResult<int32> NonAuthApply = NonAuthBuffComp->ApplyBuff(ValidSpec);
+        const TGameResult<int32> NonAuthApply = NonAuthBuffComp->ApplyBuff(ValidSpec);
         TestTrue(TEXT("非权威端拒绝 ApplyBuff"), NonAuthApply.IsFailure());
         TestEqual(TEXT("非权威端 ApplyBuff 错误码为 NotAuthority"), NonAuthApply.GetError().ErrorCode, Game::GameplayCoreErrorCodes::NotAuthority);
         TestTrue(TEXT("非权威端拒绝 RemoveBuff"), NonAuthBuffComp->RemoveBuff(ValidTag).IsFailure());
@@ -576,7 +576,7 @@ bool FGameBuffReentrancyAndUnbindTest::RunTest([[maybe_unused]] const FString& P
     );
 
     bReenterOnDeathWithApply = true;
-    const TGameStatusResult<int32> CurseRes = BuffComp->ApplyBuff(CurseSpec);
+    const TGameResult<int32> CurseRes = BuffComp->ApplyBuff(CurseSpec);
     TestTrue(TEXT("致死诅咒 Buff 施加期间重入扩容并清空全部 Buff 不发生悬垂引用崩溃"), CurseRes.IsSuccess());
     TestEqual(TEXT("触发了一次致死回调"), DeathTriggeredCount, 1);
     TestFalse(TEXT("回调清空后诅咒 Buff 已移除"), BuffComp->HasBuff(CurseTag));
@@ -706,7 +706,7 @@ bool FGameBuffBoundaryAndSelectiveRemovalTest::RunTest([[maybe_unused]] const FS
     TestEqual(TEXT("无效标签 GetBuffRemainingTime 返回 0"), BuffComp->GetBuffRemainingTime(InvalidTag), 0.0f);
     TestFalse(TEXT("无效标签 HasBuff 返回 false"), BuffComp->HasBuff(InvalidTag));
 
-    const TGameStatusResult<void> MissingStacksRes = BuffComp->RemoveBuffStacks(MissingTag, 1);
+    const TGameResult<void> MissingStacksRes = BuffComp->RemoveBuffStacks(MissingTag, 1);
     TestTrue(TEXT("扣减不存在 Buff 返回 Failure"), MissingStacksRes.IsFailure());
     TestEqual(TEXT("扣减不存在 Buff 错误码为 BuffNotFound"), MissingStacksRes.GetError().ErrorCode, Game::GameplayCoreErrorCodes::BuffNotFound);
 

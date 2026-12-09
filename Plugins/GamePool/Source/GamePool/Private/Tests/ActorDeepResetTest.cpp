@@ -56,7 +56,7 @@ bool FGameObjectPoolDeepResetTest::RunTest([[maybe_unused]] const FString& Param
     Pool->ClearPool(ActorClass);
     Pool->SetPoolResetFlags(ActorClass, EPoolResetFlags::All);
 
-    const TGameStatusResult<AGamePoolableTestActor*> ActorRes = Pool->AcquireActor<AGamePoolableTestActor>(ActorClass);
+    const TGameResult<AGamePoolableTestActor*> ActorRes = Pool->AcquireActor<AGamePoolableTestActor>(ActorClass);
     TestTrue(TEXT("借出 Actor 成功"), ActorRes.IsSuccess());
     AGamePoolableTestActor* Actor = ActorRes.GetValue();
     TestNotNull(TEXT("Actor 有效"), Actor);
@@ -120,7 +120,7 @@ bool FGameObjectPoolDeepResetTest::RunTest([[maybe_unused]] const FString& Param
     );
     TestTrue(TEXT("以 UObject 成员绑定的定时器初始活跃"), World->GetTimerManager().IsTimerActive(ObjectBoundTimer));
 
-    const TGameStatusResult<AGamePoolableTestActor*> ReacquiredRes = Pool->AcquireActor<AGamePoolableTestActor>(ActorClass);
+    const TGameResult<AGamePoolableTestActor*> ReacquiredRes = Pool->AcquireActor<AGamePoolableTestActor>(ActorClass);
     TestTrue(TEXT("重新借出成功"), ReacquiredRes.IsSuccess());
     TestEqual(TEXT("复用到同一 Actor"), ReacquiredRes.GetValue(), Actor);
     TestTrue(TEXT("再次归还触发 Timers 清理"), Pool->ReleaseActor(Actor).IsSuccess());
@@ -159,7 +159,7 @@ bool FGameObjectPoolDeepResetTest::RunTest([[maybe_unused]] const FString& Param
 
     if (TestController != nullptr) {
         Pool->SetPoolResetFlags(APawn::StaticClass(), EPoolResetFlags::All);
-        const TGameStatusResult<APawn*> PooledPawnRes = Pool->AcquireActor<APawn>(APawn::StaticClass());
+        const TGameResult<APawn*> PooledPawnRes = Pool->AcquireActor<APawn>(APawn::StaticClass());
         TestTrue(TEXT("借出池化 Pawn 成功"), PooledPawnRes.IsSuccess());
         APawn* CastedPawn = PooledPawnRes.GetValue();
         TestNotNull(TEXT("借出 APawn 有效"), CastedPawn);
@@ -210,7 +210,7 @@ bool FGameObjectPoolResetFlagsTest::RunTest([[maybe_unused]] const FString& Para
     Pool->SetPoolResetFlags(ActorClass, EPoolResetFlags::All);
     TestEqual(TEXT("默认或显式设置 ResetFlags 为 All"), Pool->GetPoolResetFlags(ActorClass), EPoolResetFlags::All);
 
-    const TGameStatusResult<AGamePoolableTestActor*> FXActorRes = Pool->AcquireActor<AGamePoolableTestActor>(ActorClass);
+    const TGameResult<AGamePoolableTestActor*> FXActorRes = Pool->AcquireActor<AGamePoolableTestActor>(ActorClass);
     TestTrue(TEXT("借出成功"), FXActorRes.IsSuccess());
     AGamePoolableTestActor* FXActor = FXActorRes.GetValue();
     TestNotNull(TEXT("借出携带 FX 组件的 Actor 有效"), FXActor);
@@ -234,7 +234,7 @@ bool FGameObjectPoolResetFlagsTest::RunTest([[maybe_unused]] const FString& Para
     TestTrue(TEXT("EPoolResetFlags::All 归还时清零移动速度"), MoveComp->Velocity.IsNearlyZero());
 
     Pool->SetPoolResetFlags(ActorClass, EPoolResetFlags::Movement);
-    const TGameStatusResult<AGamePoolableTestActor*> PartialActorRes = Pool->AcquireActor<AGamePoolableTestActor>(ActorClass);
+    const TGameResult<AGamePoolableTestActor*> PartialActorRes = Pool->AcquireActor<AGamePoolableTestActor>(ActorClass);
     TestTrue(TEXT("按位掩码借出成功"), PartialActorRes.IsSuccess());
     FXComp->SetActiveFlag(true);
     MoveComp->Velocity = FVector(800.0, 0.0, 0.0);
@@ -245,7 +245,7 @@ bool FGameObjectPoolResetFlagsTest::RunTest([[maybe_unused]] const FString& Para
     Pool->SetPoolResetFlags(ActorClass, EPoolResetFlags::None);
     TestEqual(TEXT("ResetFlags 更新为 None"), Pool->GetPoolResetFlags(ActorClass), EPoolResetFlags::None);
 
-    const TGameStatusResult<AGamePoolableTestActor*> FastActorRes = Pool->AcquireActor<AGamePoolableTestActor>(ActorClass);
+    const TGameResult<AGamePoolableTestActor*> FastActorRes = Pool->AcquireActor<AGamePoolableTestActor>(ActorClass);
     TestTrue(TEXT("借出成功"), FastActorRes.IsSuccess());
     AGamePoolableTestActor* FastActor = FastActorRes.GetValue();
     TestEqual(TEXT("复用同一 Actor 实例"), FastActor, FXActor);

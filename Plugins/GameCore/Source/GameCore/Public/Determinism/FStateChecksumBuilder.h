@@ -1,4 +1,7 @@
-// Copyright Epic Games, Inc. All Rights Reserved.
+/**
+ * @file FStateChecksumBuilder.h
+ * @brief 零堆内存分配的 64 位增量流式状态校验器（跨端 UTF-8 与浮点定点量化一致性）
+ */
 
 #pragma once
 
@@ -47,13 +50,13 @@ public:
     void AddUInt64(uint64 Value) noexcept;
 
     /**
-     * @brief 注入字符串视图（按字符底层字节连续注入，各端表现严格一致）
+     * @brief 注入字符串视图（固定采用跨平台一致的 UTF-8 编码并混入长度定界帧）
      * @param Str 输入字符串视图
      */
     void AddString(FStringView Str) noexcept;
 
     /**
-     * @brief 注入 FName（自动转为全字符串内容注入，杜绝各端资产加载顺序不同导致的索引伪分叉）
+     * @brief 注入 FName（归一化为小写 UTF-8 内容，消除各端大小写与资产索引差异）
      * @param Name 输入 FName
      */
     void AddName(const FName& Name) noexcept;

@@ -6,9 +6,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Logging/LogMacros.h"
-
-GAMECORE_API DECLARE_LOG_CATEGORY_EXTERN(LogGameStateMachine, Log, All);
+#include "Logging/GameCoreLog.h"
 
 #include <type_traits>
 
@@ -47,10 +45,84 @@ private:
     };
 
 public:
-    static constexpr int32 MAX_CHAINED_TRANSITIONS = 8;
+    static constexpr int32 MaxChainedTransitions = 8;
 
 public:
     TGameStateMachine() = default;
+
+    TGameStateMachine(const TGameStateMachine&) = delete;
+    TGameStateMachine& operator=(const TGameStateMachine&) = delete;
+
+    /**
+     * @brief 移动构造函数（源状态机处于非跃迁安全态，移交配置并重置源运行态）
+     * @param Other 源状态机
+     */
+    TGameStateMachine(TGameStateMachine&& Other) noexcept
+        : States(MoveTemp(Other.States))
+        , Transitions(MoveTemp(Other.Transitions))
+        , OnStateChanged(MoveTemp(Other.OnStateChanged))
+        , QueuedStates(MoveTemp(Other.QueuedStates))
+        , CurrentState(Other.CurrentState)
+        , PreviousState(Other.PreviousState)
+        , TransitionEpoch(Other.TransitionEpoch + 1ULL)
+        , TimeInCurrentState(Other.TimeInCurrentState)
+        , QueuedHeadIndex(Other.QueuedHeadIndex)
+        , bIsRunning(Other.bIsRunning)
+        , bChainTruncated(Other.bChainTruncated) {
+        checkf(
+            !Other.bIsTransitioning && !Other.bIsExitingState,
+            TEXT("【State】禁止在状态机处于 OnEnter/OnExit 跃迁回调期间执行移动构造。")
+        );
+        Other.QueuedStates.Reset();
+        Other.CurrentState = StateType{};
+        Other.PreviousState = StateType{};
+        ++Other.TransitionEpoch;
+        Other.TimeInCurrentState = 0.0f;
+        Other.QueuedHeadIndex = 0;
+        Other.bIsRunning = false;
+        Other.bIsTransitioning = false;
+        Other.bIsExitingState = false;
+        Other.bChainTruncated = false;
+    }
+
+    /**
+     * @brief 移动赋值运算符（源与目标均不得处于回调跃迁中）
+     * @param Other 源状态机
+     * @return 自身引用
+     */
+    TGameStateMachine& operator=(TGameStateMachine&& Other) noexcept {
+        if (this != &Other) {
+            checkf(
+                !bIsTransitioning && !bIsExitingState && !Other.bIsTransitioning && !Other.bIsExitingState,
+                TEXT("【State】禁止在状态机处于 OnEnter/OnExit 跃迁回调期间执行移动赋值。")
+            );
+            States = MoveTemp(Other.States);
+            Transitions = MoveTemp(Other.Transitions);
+            OnStateChanged = MoveTemp(Other.OnStateChanged);
+            QueuedStates = MoveTemp(Other.QueuedStates);
+            CurrentState = Other.CurrentState;
+            PreviousState = Other.PreviousState;
+            ++TransitionEpoch;
+            TimeInCurrentState = Other.TimeInCurrentState;
+            QueuedHeadIndex = Other.QueuedHeadIndex;
+            bIsRunning = Other.bIsRunning;
+            bIsTransitioning = false;
+            bIsExitingState = false;
+            bChainTruncated = Other.bChainTruncated;
+
+            Other.QueuedStates.Reset();
+            Other.CurrentState = StateType{};
+            Other.PreviousState = StateType{};
+            ++Other.TransitionEpoch;
+            Other.TimeInCurrentState = 0.0f;
+            Other.QueuedHeadIndex = 0;
+            Other.bIsRunning = false;
+            Other.bIsTransitioning = false;
+            Other.bIsExitingState = false;
+            Other.bChainTruncated = false;
+        }
+        return *this;
+    }
 
     /**
      * @brief 注册或覆盖指定状态的生命周期回调集合
@@ -184,7 +256,7 @@ public:
     }
 
     /**
-     * @brief 查询最近一次状态跃迁是否因达到 MAX_CHAINED_TRANSITIONS 上限而被截断熔断
+     * @brief 查询最近一次状态跃迁是否因达到 MaxChainedTransitions 上限而被截断熔断
      * @return 发生链式熔断返回 true
      */
     [[nodiscard]] bool WasTransitionChainTruncated() const noexcept {
@@ -193,19 +265,62 @@ public:
 
 private:
     /**
+     * @brief 在不发生内存搬移的前提下以 O(1) 游标弹出队列头部待切换状态
+     * @param OutState 传出队头目标状态
+     * @return 弹出成功返回 true，队列为空返回 false
+     */
+    bool PopQueuedState(StateType& OutState) {
+        if (QueuedHeadIndex < QueuedStates.Num()) {
+            OutState = QueuedStates[QueuedHeadIndex++];
+            if (QueuedHeadIndex >= QueuedStates.Num()) {
+                QueuedStates.Reset();
+                QueuedHeadIndex = 0;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * @brief 清空内部跃迁队列并重置队头游标
+     */
+    void ResetQueue() {
+        QueuedStates.Reset();
+        QueuedHeadIndex = 0;
+    }
+
+    /**
+     * @brief 获取队列中尚未消费的待切换状态数量
+     * @return 队列深度
+     */
+    [[nodiscard]] int32 GetQueuedCount() const noexcept {
+        return FMath::Max(0, QueuedStates.Num() - QueuedHeadIndex);
+    }
+
+    /**
+     * @brief 针对当前驻留状态按优先级求值守卫规则并在命中时触发跃迁
+     * @param EvaluatedState 进入 Update 时锁定的评估状态
+     * @param EntryEpoch 进入 Update 时锁定的跃迁世代
+     * @return 评估期间未发生停机或跨世代重置返回 true，否则返回 false
+     */
+    bool EvaluateTransitionsForState(StateType EvaluatedState, uint64 EntryEpoch);
+
+    /**
      * @brief 执行主状态跃迁循环并拉平消费回调重入产生的 FIFO 切态队列
      * @param InitialTarget 初始目标状态
      */
     void ExecuteTransitionLoop(StateType InitialTarget);
 
 private:
-    TMap<StateType, FStateCallbacks> States;
+    TMap<StateType, TSharedPtr<const FStateCallbacks>> States;
     TMap<StateType, TSharedPtr<TArray<FTransitionRule>>> Transitions;
     FStateChangedObserver OnStateChanged;
-    TArray<StateType, TInlineAllocator<MAX_CHAINED_TRANSITIONS>> QueuedStates;
+    TArray<StateType, TInlineAllocator<MaxChainedTransitions>> QueuedStates;
     StateType CurrentState{};
     StateType PreviousState{};
+    uint64 TransitionEpoch = 0ULL;
     float TimeInCurrentState = 0.0f;
+    int32 QueuedHeadIndex = 0;
     bool bIsRunning = false;
     bool bIsTransitioning = false;
     bool bIsExitingState = false;
@@ -214,7 +329,7 @@ private:
 
 template <CGameStateEnum TStateEnum>
 void TGameStateMachine<TStateEnum>::RegisterState(StateType State, FStateCallbacks Callbacks) {
-    States.Add(State, MoveTemp(Callbacks));
+    States.Add(State, MakeShared<FStateCallbacks>(MoveTemp(Callbacks)));
 }
 
 template <CGameStateEnum TStateEnum>
@@ -251,7 +366,8 @@ void TGameStateMachine<TStateEnum>::Start(StateType InitialState) {
         Stop();
     }
 
-    QueuedStates.Reset();
+    const uint64 ActiveEpoch = ++TransitionEpoch;
+    ResetQueue();
     bChainTruncated = false;
     PreviousState = InitialState;
     CurrentState = InitialState;
@@ -259,18 +375,20 @@ void TGameStateMachine<TStateEnum>::Start(StateType InitialState) {
     bIsRunning = true;
 
     bIsTransitioning = true;
-    FEnterCallback EnterCopy;
-    if (const FStateCallbacks* Node = States.Find(CurrentState)) {
-        EnterCopy = Node->OnEnter;
+    TSharedPtr<const FStateCallbacks> StateCallbacksPin;
+    if (const TSharedPtr<const FStateCallbacks>* NodePtr = States.Find(CurrentState)) {
+        StateCallbacksPin = *NodePtr;
     }
-    if (EnterCopy) {
-        EnterCopy(PreviousState);
+    if (StateCallbacksPin.IsValid() && StateCallbacksPin->OnEnter) {
+        StateCallbacksPin->OnEnter(PreviousState);
+    }
+    if (TransitionEpoch != ActiveEpoch) {
+        return;
     }
     bIsTransitioning = false;
 
-    while (bIsRunning && !QueuedStates.IsEmpty()) {
-        const StateType NextTarget = QueuedStates[0];
-        QueuedStates.RemoveAt(0, EAllowShrinking::No);
+    StateType NextTarget{};
+    while (bIsRunning && TransitionEpoch == ActiveEpoch && PopQueuedState(NextTarget)) {
         if (NextTarget != CurrentState) {
             ExecuteTransitionLoop(NextTarget);
             break;
@@ -283,7 +401,8 @@ void TGameStateMachine<TStateEnum>::Stop() {
     if (!bIsRunning) {
         return;
     }
-    QueuedStates.Reset();
+    const uint64 StopEpoch = ++TransitionEpoch;
+    ResetQueue();
     bIsRunning = false;
     bIsTransitioning = false;
 
@@ -291,15 +410,42 @@ void TGameStateMachine<TStateEnum>::Stop() {
         return;
     }
 
-    FExitCallback ExitCopy;
-    if (const FStateCallbacks* Node = States.Find(CurrentState)) {
-        ExitCopy = Node->OnExit;
+    TSharedPtr<const FStateCallbacks> StateCallbacksPin;
+    if (const TSharedPtr<const FStateCallbacks>* NodePtr = States.Find(CurrentState)) {
+        StateCallbacksPin = *NodePtr;
     }
-    if (ExitCopy) {
+    if (StateCallbacksPin.IsValid() && StateCallbacksPin->OnExit) {
         bIsExitingState = true;
-        ExitCopy(CurrentState);
-        bIsExitingState = false;
+        StateCallbacksPin->OnExit(CurrentState);
+        if (TransitionEpoch == StopEpoch) {
+            bIsExitingState = false;
+        }
     }
+}
+
+template <CGameStateEnum TStateEnum>
+bool TGameStateMachine<TStateEnum>::EvaluateTransitionsForState(StateType EvaluatedState, uint64 EntryEpoch) {
+    const TSharedPtr<TArray<FTransitionRule>>* RulesPtr = Transitions.Find(EvaluatedState);
+    if (RulesPtr == nullptr || !RulesPtr->IsValid()) {
+        return true;
+    }
+
+    const TSharedPtr<const TArray<FTransitionRule>> RulesSnapshot = *RulesPtr;
+    for (const FTransitionRule& Rule : *RulesSnapshot) {
+        if (!bIsRunning || TransitionEpoch != EntryEpoch || CurrentState != EvaluatedState) {
+            return false;
+        }
+        if (Rule.TargetState != EvaluatedState && Rule.Guard && Rule.Guard()) {
+            if (!bIsRunning || TransitionEpoch != EntryEpoch) {
+                return false;
+            }
+            if (CurrentState == EvaluatedState) {
+                ChangeState(Rule.TargetState);
+            }
+            break;
+        }
+    }
+    return bIsRunning && TransitionEpoch == EntryEpoch;
 }
 
 template <CGameStateEnum TStateEnum>
@@ -308,24 +454,9 @@ void TGameStateMachine<TStateEnum>::Update(float DeltaSeconds) {
         return;
     }
 
-    if (const TSharedPtr<TArray<FTransitionRule>>* RulesPtr = Transitions.Find(CurrentState)) {
-        if (RulesPtr->IsValid()) {
-            const TSharedPtr<const TArray<FTransitionRule>> RulesSnapshot = *RulesPtr;
-            for (const FTransitionRule& Rule : *RulesSnapshot) {
-                if (!bIsRunning) {
-                    return;
-                }
-                if (Rule.TargetState != CurrentState && Rule.Guard && Rule.Guard()) {
-                    if (bIsRunning) {
-                        ChangeState(Rule.TargetState);
-                    }
-                    break;
-                }
-            }
-        }
-    }
-
-    if (!bIsRunning) {
+    const uint64 EntryEpoch = TransitionEpoch;
+    const StateType EvaluatedState = CurrentState;
+    if (!EvaluateTransitionsForState(EvaluatedState, EntryEpoch)) {
         return;
     }
 
@@ -333,12 +464,12 @@ void TGameStateMachine<TStateEnum>::Update(float DeltaSeconds) {
         TimeInCurrentState += DeltaSeconds;
     }
 
-    FUpdateCallback UpdateCopy;
-    if (const FStateCallbacks* Node = States.Find(CurrentState)) {
-        UpdateCopy = Node->OnUpdate;
+    TSharedPtr<const FStateCallbacks> StateCallbacksPin;
+    if (const TSharedPtr<const FStateCallbacks>* NodePtr = States.Find(CurrentState)) {
+        StateCallbacksPin = *NodePtr;
     }
-    if (UpdateCopy) {
-        UpdateCopy(DeltaSeconds);
+    if (StateCallbacksPin.IsValid() && StateCallbacksPin->OnUpdate) {
+        StateCallbacksPin->OnUpdate(DeltaSeconds);
     }
 }
 
@@ -348,16 +479,16 @@ bool TGameStateMachine<TStateEnum>::ChangeState(StateType NewState) {
         return false;
     }
     if (bIsTransitioning) {
-        if (QueuedStates.Num() < MAX_CHAINED_TRANSITIONS) {
+        if (GetQueuedCount() < MaxChainedTransitions) {
             QueuedStates.Add(NewState);
             return true;
         }
         bChainTruncated = true;
-        UE_LOG(
-            LogGameStateMachine,
+        GAMECORE_LOG(
+            LogGameCoreState,
             Warning,
-            TEXT("TGameStateMachine: Transition queue overflowed MAX_CHAINED_TRANSITIONS (%d); truncating chain."),
-            MAX_CHAINED_TRANSITIONS
+            TEXT("【State】状态跃迁队列已达上限 MaxChainedTransitions (%d)，后续排队跃迁已被截断。"),
+            MaxChainedTransitions
         );
         return false;
     }
@@ -380,87 +511,96 @@ void TGameStateMachine<TStateEnum>::Reset(bool bFireExitIfRunning) {
     if (bFireExitIfRunning && bIsRunning) {
         Stop();
     }
+    ++TransitionEpoch;
     States.Empty();
     Transitions.Empty();
     OnStateChanged = nullptr;
-    QueuedStates.Reset();
+    ResetQueue();
     CurrentState = StateType{};
     PreviousState = StateType{};
     TimeInCurrentState = 0.0f;
     bIsRunning = false;
     bIsTransitioning = false;
+    bIsExitingState = false;
     bChainTruncated = false;
 }
 
 template <CGameStateEnum TStateEnum>
 void TGameStateMachine<TStateEnum>::ExecuteTransitionLoop(StateType InitialTarget) {
+    const uint64 ActiveEpoch = TransitionEpoch;
     bIsTransitioning = true;
     StateType PendingTarget = InitialTarget;
-    int32 ChainStep = 0;
 
-    for (; ChainStep < MAX_CHAINED_TRANSITIONS && bIsRunning; ++ChainStep) {
+    for (int32 ChainStep = 0; ChainStep < MaxChainedTransitions && bIsRunning && TransitionEpoch == ActiveEpoch; ++ChainStep) {
         if (PendingTarget == CurrentState) {
-            if (QueuedStates.IsEmpty()) {
+            if (!PopQueuedState(PendingTarget)) {
                 break;
             }
-            PendingTarget = QueuedStates[0];
-            QueuedStates.RemoveAt(0, EAllowShrinking::No);
             continue;
         }
 
         const StateType DepartingState = CurrentState;
-        FExitCallback ExitCopy;
-        if (const FStateCallbacks* OldNode = States.Find(DepartingState)) {
-            ExitCopy = OldNode->OnExit;
+        TSharedPtr<const FStateCallbacks> ExitCallbacksPin;
+        if (const TSharedPtr<const FStateCallbacks>* OldNodePtr = States.Find(DepartingState)) {
+            ExitCallbacksPin = *OldNodePtr;
         }
-        if (ExitCopy) {
+        if (ExitCallbacksPin.IsValid() && ExitCallbacksPin->OnExit) {
             bIsExitingState = true;
-            ExitCopy(PendingTarget);
-            bIsExitingState = false;
+            ExitCallbacksPin->OnExit(PendingTarget);
+            if (TransitionEpoch == ActiveEpoch) {
+                bIsExitingState = false;
+            }
         }
 
-        if (!bIsRunning) {
-            break;
+        if (!bIsRunning || TransitionEpoch != ActiveEpoch) {
+            return;
         }
 
         PreviousState = DepartingState;
         CurrentState = PendingTarget;
         TimeInCurrentState = 0.0f;
 
-        FEnterCallback EnterCopy;
-        if (const FStateCallbacks* NewNode = States.Find(CurrentState)) {
-            EnterCopy = NewNode->OnEnter;
+        TSharedPtr<const FStateCallbacks> EnterCallbacksPin;
+        if (const TSharedPtr<const FStateCallbacks>* NewNodePtr = States.Find(CurrentState)) {
+            EnterCallbacksPin = *NewNodePtr;
         }
-        if (EnterCopy) {
-            EnterCopy(PreviousState);
-        }
-
-        if (!bIsRunning) {
-            break;
+        if (EnterCallbacksPin.IsValid() && EnterCallbacksPin->OnEnter) {
+            EnterCallbacksPin->OnEnter(PreviousState);
         }
 
-        FStateChangedObserver ObserverCopy = OnStateChanged;
-        if (ObserverCopy) {
+        if (!bIsRunning || TransitionEpoch != ActiveEpoch) {
+            return;
+        }
+
+        if (OnStateChanged) {
+            FStateChangedObserver ObserverCopy = OnStateChanged;
             ObserverCopy(PreviousState, CurrentState);
         }
 
-        if (!bIsRunning || QueuedStates.IsEmpty()) {
+        if (!bIsRunning || TransitionEpoch != ActiveEpoch) {
+            return;
+        }
+
+        if (GetQueuedCount() <= 0) {
             break;
         }
-        if (ChainStep + 1 >= MAX_CHAINED_TRANSITIONS) {
+        if (ChainStep + 1 >= MaxChainedTransitions) {
             bChainTruncated = true;
-            UE_LOG(
-                LogGameStateMachine,
+            GAMECORE_LOG(
+                LogGameCoreState,
                 Warning,
-                TEXT("TGameStateMachine: Chained transition limit MAX_CHAINED_TRANSITIONS (%d) reached; breaking loop."),
-                MAX_CHAINED_TRANSITIONS
+                TEXT("【State】链式跃迁步数已达上限 MaxChainedTransitions (%d)，已熔断终止后续链式跃迁。"),
+                MaxChainedTransitions
             );
             break;
         }
-        PendingTarget = QueuedStates[0];
-        QueuedStates.RemoveAt(0, EAllowShrinking::No);
+        if (!PopQueuedState(PendingTarget)) {
+            break;
+        }
     }
 
-    QueuedStates.Reset();
-    bIsTransitioning = false;
+    if (TransitionEpoch == ActiveEpoch) {
+        ResetQueue();
+        bIsTransitioning = false;
+    }
 }

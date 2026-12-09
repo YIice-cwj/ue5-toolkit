@@ -19,7 +19,7 @@ FGameStatModifierHandle FGameStatModifierContainer::AddModifier(
         return FGameStatModifierHandle();
     }
 
-    if (NextSequence == FGameStatModifierHandle::INVALID_INDEX) {
+    if (NextSequence == FGameStatModifierHandle::InvalidIndex) {
         NextSequence = 1u;
         Generation = (Generation < MAX_uint32) ? (Generation + 1u) : 1u;
     }

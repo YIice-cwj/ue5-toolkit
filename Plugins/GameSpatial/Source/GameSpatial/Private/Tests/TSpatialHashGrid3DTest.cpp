@@ -33,19 +33,19 @@ bool FSpatialHashGrid3DLifecycleTest::RunTest([[maybe_unused]] const FString& Pa
     TestTrue(TEXT("初始 3D 网格为空"), Grid.IsEmpty());
     TestEqual(TEXT("初始元素数量为 0"), Grid.Num(), 0);
 
-    const TGameStatusResult<void> NaNInsert = Grid.Insert(1, FVector(0.0, NaNVal, 0.0));
+    const TGameResult<void> NaNInsert = Grid.Insert(1, FVector(0.0, NaNVal, 0.0));
     TestTrue(TEXT("NaN 三维坐标被拦截"), NaNInsert.IsFailure());
     TestEqual(TEXT("NaN 坐标错误码为 6003"), NaNInsert.GetError().ErrorCode, Game::SpatialErrorCodes::InvalidCoordinate);
     TestTrue(TEXT("非法插入后 3D 网格仍为空"), Grid.IsEmpty());
 
-    const TGameStatusResult<void> InfInsert = Grid.Insert(1, FVector(0.0, 0.0, InfVal));
+    const TGameResult<void> InfInsert = Grid.Insert(1, FVector(0.0, 0.0, InfVal));
     TestTrue(TEXT("Inf 三维坐标被拦截"), InfInsert.IsFailure());
     TestEqual(TEXT("Inf 坐标错误码为 6003"), InfInsert.GetError().ErrorCode, Game::SpatialErrorCodes::InvalidCoordinate);
 
     TestTrue(TEXT("插入元素 1 成功"), Grid.Insert(1, FVector(100.0, 100.0, 50.0)).IsSuccess());
     TestFalse(TEXT("插入后 3D 网格非空"), Grid.IsEmpty());
 
-    const TGameStatusResult<void> DuplicateInsert = Grid.Insert(1, FVector(200.0, 200.0, 100.0));
+    const TGameResult<void> DuplicateInsert = Grid.Insert(1, FVector(200.0, 200.0, 100.0));
     TestTrue(TEXT("重复插入同 ID 被拦截"), DuplicateInsert.IsFailure());
     TestEqual(TEXT("重复插入错误码为 6002"), DuplicateInsert.GetError().ErrorCode, Game::SpatialErrorCodes::ElementAlreadyExists);
 

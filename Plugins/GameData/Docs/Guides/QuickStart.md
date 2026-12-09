@@ -96,7 +96,7 @@ void UMyProgressSubsystem::SaveProgress()
     PlayerLevel += 1;
     GoldCoins += 500;
 
-    const TGameStatusResult<void> SaveRes = SaveSys->SaveGameToSlot(TEXT("SaveSlot_01"));
+    const TGameResult<void> SaveRes = SaveSys->SaveGameToSlot(TEXT("SaveSlot_01"));
     GAME_LOG(Log, TEXT("Save game result: %s"), SaveRes.IsSuccess() ? TEXT("Success") : TEXT("Failed"));
 }
 ```

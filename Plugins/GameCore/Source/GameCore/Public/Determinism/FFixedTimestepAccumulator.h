@@ -33,7 +33,7 @@ public:
      * @brief 推进真实时间并按固定步长离散触发回调
      * @param InDeltaSeconds 本帧真实流逝秒数
      * @param SubstepCallback 固定子步回调（入参为 FixedDeltaTime）
-     * @return 本次推进实际执行的子步次数；当单帧触达 MaxSubsteps 上限时，超出整步的积压时间将被模除丢弃以防螺旋死锁
+     * @return 本次推进实际执行的子步次数；当单帧触达 MaxSubsteps 上限时，超出部分将直接清零丢弃以防螺旋死锁与插值突跳
      */
     int32 Advance(double InDeltaSeconds, const TFunctionRef<void(double FixedDt)>& SubstepCallback);
 

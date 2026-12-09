@@ -22,8 +22,8 @@ private:
         FOwnerValidator OwnerValidator;
         FThrottledTickCallback Callback;
         float Interval = 0.0f;
-        float Elapsed = 0.0f;
-        bool bHasOwner = false;
+        float StaggerAccumulator = 0.0f;
+        float CallbackElapsed = 0.0f;
         bool bPendingRemoval = false;
     };
 
@@ -123,7 +123,7 @@ public:
      * @param Rate 频率档位
      * @return 对应秒数
      */
-    [[nodiscard]] static float RateToIntervalSeconds(EThrottledRate Rate) noexcept;
+    [[nodiscard]] static float RateToIntervalSeconds(EThrottledRate Rate);
 
 private:
     /**

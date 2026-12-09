@@ -298,7 +298,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 )
 
 /**
- * @brief 多轮基准测试心跳状态机推进与 FMovingAverageSampler 平滑 RTT 采样性能
+ * @brief 多轮基准测试心跳状态机推进与 TMovingAverageSampler 平滑 RTT 采样性能
  * @param Parameters 自动化测试参数
  * @return 测试是否通过性能预算
  */

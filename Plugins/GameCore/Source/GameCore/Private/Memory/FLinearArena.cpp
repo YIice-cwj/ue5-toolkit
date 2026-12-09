@@ -4,8 +4,7 @@
  */
 
 #include "Memory/FLinearArena.h"
-
-#include <utility>
+#include "Logging/GameCoreLog.h"
 
 namespace {
 
@@ -22,20 +21,36 @@ inline size_t AlignUp(size_t InValue, size_t InAlignment) noexcept {
 }  // namespace
 
 /**
- * @brief 构造函数：预分配指定大小的初始内存块（下限钳制为 MIN_CHUNK_SIZE = 1024 字节）
+ * @brief 构造函数：预分配指定大小的初始内存块（下限钳制为 MinChunkSizeBytes = 1024 字节）
  * @param InDefaultChunkSize 默认内存块大小（字节，默认 64KB）
  */
 FLinearArena::FLinearArena(size_t InDefaultChunkSize)
-    : DefaultChunkSize(FMath::Max<size_t>(InDefaultChunkSize, MIN_CHUNK_SIZE))
+    : DefaultChunkSize(FMath::Max<size_t>(InDefaultChunkSize, MinChunkSizeBytes))
     , FirstChunk(new FMemoryChunk(DefaultChunkSize, nullptr))
     , CurrentChunk(FirstChunk)
     , DestructorHead(nullptr) {
+    if (FirstChunk != nullptr && FirstChunk->Buffer == nullptr) {
+        GAMECORE_LOG(
+            LogGameCoreMemory,
+            Error,
+            TEXT("【Memory】FLinearArena 构造初始内存块 (%llu 字节) 失败：系统内存不足。"),
+            static_cast<uint64>(DefaultChunkSize)
+        );
+        delete FirstChunk;
+        FirstChunk = nullptr;
+        CurrentChunk = nullptr;
+    }
 }
 
 /**
  * @brief 析构函数：执行所有析构链并释放所有内存块
  */
 FLinearArena::~FLinearArena() {
+    checkf(
+        ActiveMarkerStack.IsEmpty(),
+        TEXT("【Memory】FLinearArena 析构时仍有 %d 个活跃 FScopeMarker 未释放。"),
+        ActiveMarkerStack.Num()
+    );
     Reset();
 
     FMemoryChunk* Node = FirstChunk;
@@ -54,13 +69,18 @@ FLinearArena::~FLinearArena() {
  * @param Other 被移动实例
  */
 FLinearArena::FLinearArena(FLinearArena&& Other) noexcept
-    : DefaultChunkSize(Other.DefaultChunkSize)
+    : DefaultChunkSize(FMath::Max<size_t>(Other.DefaultChunkSize, MinChunkSizeBytes))
     , FirstChunk(Other.FirstChunk)
     , CurrentChunk(Other.CurrentChunk)
     , DestructorHead(Other.DestructorHead)
     , NextMarkerId(Other.NextMarkerId)
     , ActiveMarkerStack(MoveTemp(Other.ActiveMarkerStack)) {
-    Other.DefaultChunkSize = 0;
+    checkf(
+        ActiveMarkerStack.IsEmpty(),
+        TEXT("【Memory】禁止在存在 %d 个活跃 FScopeMarker 时移动构造 FLinearArena。"),
+        ActiveMarkerStack.Num()
+    );
+    Other.DefaultChunkSize = MinChunkSizeBytes;
     Other.FirstChunk = nullptr;
     Other.CurrentChunk = nullptr;
     Other.DestructorHead = nullptr;
@@ -75,6 +95,10 @@ FLinearArena::FLinearArena(FLinearArena&& Other) noexcept
  */
 FLinearArena& FLinearArena::operator=(FLinearArena&& Other) noexcept {
     if (this != &Other) {
+        checkf(
+            ActiveMarkerStack.IsEmpty() && Other.ActiveMarkerStack.IsEmpty(),
+            TEXT("【Memory】禁止在存在活跃 FScopeMarker 时移动赋值 FLinearArena。")
+        );
         Reset();
 
         FMemoryChunk* Node = FirstChunk;
@@ -84,14 +108,14 @@ FLinearArena& FLinearArena::operator=(FLinearArena&& Other) noexcept {
             Node = Next;
         }
 
-        DefaultChunkSize = Other.DefaultChunkSize;
+        DefaultChunkSize = FMath::Max<size_t>(Other.DefaultChunkSize, MinChunkSizeBytes);
         FirstChunk = Other.FirstChunk;
         CurrentChunk = Other.CurrentChunk;
         DestructorHead = Other.DestructorHead;
         NextMarkerId = Other.NextMarkerId;
         ActiveMarkerStack = MoveTemp(Other.ActiveMarkerStack);
 
-        Other.DefaultChunkSize = 0;
+        Other.DefaultChunkSize = MinChunkSizeBytes;
         Other.FirstChunk = nullptr;
         Other.CurrentChunk = nullptr;
         Other.DestructorHead = nullptr;
@@ -104,11 +128,12 @@ FLinearArena& FLinearArena::operator=(FLinearArena&& Other) noexcept {
 /**
  * @brief 分配指定大小与对齐的连续原生内存
  * @param InSize 期望申请的字节数
- * @param InAlignment 对齐字节数（必须为 2 的幂）
- * @return 内存块起始地址，入参非法或容量为 0 时返回 nullptr
+ * @param InAlignment 对齐字节数（必须为 2 的幂且不超过 2^30）
+ * @return 内存块起始地址，入参非法、容量为 0 或系统 OOM 时返回 nullptr
  */
 void* FLinearArena::Allocate(size_t InSize, size_t InAlignment) {
-    if (InSize == 0 || InAlignment == 0 || (InAlignment & (InAlignment - 1)) != 0) {
+    constexpr size_t MaxSupportedAlignment = static_cast<size_t>(1) << 30;
+    if (InSize == 0 || InAlignment == 0 || (InAlignment & (InAlignment - 1)) != 0 || InAlignment > MaxSupportedAlignment) {
         return nullptr;
     }
     if (InSize > (SIZE_MAX - InAlignment)) {
@@ -136,7 +161,8 @@ void* FLinearArena::Allocate(size_t InSize, size_t InAlignment) {
         return nullptr;
     }
     const size_t MinimumCapacity = AlignedSize + InAlignment;
-    const size_t NextChunkCapacity = FMath::Max(DefaultChunkSize, MinimumCapacity);
+    const size_t EffectiveDefaultChunk = FMath::Max<size_t>(DefaultChunkSize, MinChunkSizeBytes);
+    const size_t NextChunkCapacity = FMath::Max(EffectiveDefaultChunk, MinimumCapacity);
 
     if (CurrentChunk != nullptr && CurrentChunk->NextChunk != nullptr) {
         const size_t CandidateAlignedOffset = ComputeAlignedOffset(CurrentChunk->NextChunk);
@@ -161,6 +187,16 @@ void* FLinearArena::Allocate(size_t InSize, size_t InAlignment) {
     }
 
     FMemoryChunk* NewChunk = new FMemoryChunk(NextChunkCapacity, nullptr, InAlignment);
+    if (NewChunk == nullptr || NewChunk->Buffer == nullptr) {
+        GAMECORE_LOG(
+            LogGameCoreMemory,
+            Error,
+            TEXT("【Memory】FLinearArena::Allocate 分配新块 (%llu 字节) 失败：系统内存耗尽。"),
+            static_cast<uint64>(NextChunkCapacity)
+        );
+        delete NewChunk;
+        return nullptr;
+    }
     if (CurrentChunk != nullptr) {
         CurrentChunk->NextChunk = NewChunk;
     } else {
@@ -180,6 +216,22 @@ void* FLinearArena::Allocate(size_t InSize, size_t InAlignment) {
 void FLinearArena::Reset() {
     ActiveMarkerStack.Reset();
     RewindTo(FirstChunk, 0, nullptr);
+}
+
+/**
+ * @brief 释放当前活跃块之后保留的冗余扩展块（用于在峰值帧后回收多余堆内存）
+ */
+void FLinearArena::Shrink() {
+    if (CurrentChunk == nullptr) {
+        return;
+    }
+    FMemoryChunk* Tail = CurrentChunk->NextChunk;
+    CurrentChunk->NextChunk = nullptr;
+    while (Tail != nullptr) {
+        FMemoryChunk* Next = Tail->NextChunk;
+        delete Tail;
+        Tail = Next;
+    }
 }
 
 /**
@@ -347,14 +399,23 @@ FLinearArena::FScopeMarker::FScopeMarker(FScopeMarker&& Other) noexcept
  */
 FLinearArena::FScopeMarker& FLinearArena::FScopeMarker::operator=(FScopeMarker&& Other) noexcept {
     if (this != &Other) {
+        const bool bOtherSubsumed = (ArenaPtr != nullptr && Other.ArenaPtr == ArenaPtr && MarkerId < Other.MarkerId);
         if (ArenaPtr != nullptr) {
             ArenaPtr->PopAndRewindMarker(MarkerId, SavedChunk, SavedCursor, SavedDestructorNode);
         }
-        ArenaPtr = Other.ArenaPtr;
-        SavedChunk = Other.SavedChunk;
-        SavedCursor = Other.SavedCursor;
-        SavedDestructorNode = Other.SavedDestructorNode;
-        MarkerId = Other.MarkerId;
+        if (bOtherSubsumed) {
+            ArenaPtr = nullptr;
+            SavedChunk = nullptr;
+            SavedCursor = 0;
+            SavedDestructorNode = nullptr;
+            MarkerId = 0;
+        } else {
+            ArenaPtr = Other.ArenaPtr;
+            SavedChunk = Other.SavedChunk;
+            SavedCursor = Other.SavedCursor;
+            SavedDestructorNode = Other.SavedDestructorNode;
+            MarkerId = Other.MarkerId;
+        }
 
         Other.ArenaPtr = nullptr;
         Other.SavedChunk = nullptr;

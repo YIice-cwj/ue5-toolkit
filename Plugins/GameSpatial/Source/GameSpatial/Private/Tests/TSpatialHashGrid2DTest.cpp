@@ -40,19 +40,19 @@ bool FSpatialHashGrid2DLifecycleAndBucketsTest::RunTest([[maybe_unused]] const F
     TestEqual(TEXT("初始元素数量为 0"), Grid.Num(), 0);
     TestEqual(TEXT("网格单元边长匹配"), Grid.GetCellSize(), 500.0f);
 
-    const TGameStatusResult<void> NaNInsert = Grid.Insert(99, FVector2D(NaNVal, 0.0));
+    const TGameResult<void> NaNInsert = Grid.Insert(99, FVector2D(NaNVal, 0.0));
     TestTrue(TEXT("NaN 坐标插入被拦截"), NaNInsert.IsFailure());
     TestEqual(TEXT("NaN 坐标错误码为 6003"), NaNInsert.GetError().ErrorCode, Game::SpatialErrorCodes::InvalidCoordinate);
     TestTrue(TEXT("非法插入后网格依然为空"), Grid.IsEmpty());
 
-    const TGameStatusResult<void> InfInsert = Grid.Insert(99, FVector2D(0.0, InfVal));
+    const TGameResult<void> InfInsert = Grid.Insert(99, FVector2D(0.0, InfVal));
     TestTrue(TEXT("Inf 坐标插入被拦截"), InfInsert.IsFailure());
     TestEqual(TEXT("Inf 坐标错误码为 6003"), InfInsert.GetError().ErrorCode, Game::SpatialErrorCodes::InvalidCoordinate);
 
     TestTrue(TEXT("插入元素 1 成功"), Grid.Insert(1, FVector2D(100.0, 100.0)).IsSuccess());
     TestFalse(TEXT("插入后网格非空"), Grid.IsEmpty());
 
-    const TGameStatusResult<void> DuplicateInsert = Grid.Insert(1, FVector2D(200.0, 200.0));
+    const TGameResult<void> DuplicateInsert = Grid.Insert(1, FVector2D(200.0, 200.0));
     TestTrue(TEXT("重复插入同名元素被拦截"), DuplicateInsert.IsFailure());
     TestEqual(TEXT("重复插入错误码为 6002"), DuplicateInsert.GetError().ErrorCode, Game::SpatialErrorCodes::ElementAlreadyExists);
     if (const FVector2D* OriginalLoc = Grid.FindLocation(1)) {
@@ -71,11 +71,11 @@ bool FSpatialHashGrid2DLifecycleAndBucketsTest::RunTest([[maybe_unused]] const F
     }
     TestNull(TEXT("不存在元素 FindLocation 返回 nullptr"), Grid.FindLocation(999));
 
-    const TGameStatusResult<void> MissingUpdate = Grid.Update(999, FVector2D(10.0, 10.0));
+    const TGameResult<void> MissingUpdate = Grid.Update(999, FVector2D(10.0, 10.0));
     TestTrue(TEXT("更新不存在元素返回失败"), MissingUpdate.IsFailure());
     TestEqual(TEXT("更新不存在元素错误码为 6001"), MissingUpdate.GetError().ErrorCode, Game::SpatialErrorCodes::ElementNotFound);
 
-    const TGameStatusResult<void> NaNUpdate = Grid.Update(1, FVector2D(NaNVal, 100.0));
+    const TGameResult<void> NaNUpdate = Grid.Update(1, FVector2D(NaNVal, 100.0));
     TestTrue(TEXT("更新 NaN 坐标返回失败"), NaNUpdate.IsFailure());
     TestEqual(TEXT("更新 NaN 坐标错误码为 6003"), NaNUpdate.GetError().ErrorCode, Game::SpatialErrorCodes::InvalidCoordinate);
 
@@ -146,7 +146,7 @@ bool FSpatialHashGrid2DLifecycleAndBucketsTest::RunTest([[maybe_unused]] const F
     Grid.ForEachElement([&IterSum](int32 Id, const FVector2D&) { IterSum += Id; });
     TestEqual(TEXT("ForEachElement 双参遍历累计 ID 正确"), IterSum, 2 + 3 + 4);
 
-    const TGameStatusResult<void> MissingRemove = Grid.Remove(999);
+    const TGameResult<void> MissingRemove = Grid.Remove(999);
     TestTrue(TEXT("移除不存在元素返回失败"), MissingRemove.IsFailure());
     TestEqual(TEXT("移除不存在元素错误码为 6001"), MissingRemove.GetError().ErrorCode, Game::SpatialErrorCodes::ElementNotFound);
 

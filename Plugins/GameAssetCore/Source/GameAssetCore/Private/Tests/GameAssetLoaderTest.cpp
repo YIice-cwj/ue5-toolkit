@@ -396,73 +396,73 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FGameAssetLoaderSyncAndErrorCodesTest::RunTest([[maybe_unused]] const FString& Parameters) {
     UStaticMesh* ResidentMesh = NewObject<UStaticMesh>();
 
-    const TGameStatusResult<UStaticMesh*> NullAssetRes = FGameAssetLoader::LoadSync<UStaticMesh>(TSoftObjectPtr<UStaticMesh>());
+    const TGameResult<UStaticMesh*> NullAssetRes = FGameAssetLoader::LoadSync<UStaticMesh>(TSoftObjectPtr<UStaticMesh>());
     TestTrue(TEXT("空软引用同步加载失败"), NullAssetRes.IsFailure());
     TestEqual(TEXT("空软引用模块 ID 为 Asset"), NullAssetRes.GetError().ModuleId, Game::ModuleId::Asset);
     TestEqual(TEXT("空软引用错误码为 InvalidAssetPath (3001)"), NullAssetRes.GetError().ErrorCode, Game::AssetErrorCodes::InvalidAssetPath);
 
-    const TGameStatusResult<UStaticMesh*> ResidentRes = FGameAssetLoader::LoadSync<UStaticMesh>(TSoftObjectPtr<UStaticMesh>(ResidentMesh));
+    const TGameResult<UStaticMesh*> ResidentRes = FGameAssetLoader::LoadSync<UStaticMesh>(TSoftObjectPtr<UStaticMesh>(ResidentMesh));
     TestTrue(TEXT("已驻留资产同步加载成功"), ResidentRes.IsSuccess());
     TestEqual(TEXT("已驻留资产返回正确实例"), ResidentRes.GetValue(), ResidentMesh);
 
-    const TGameStatusResult<UStaticMesh*> CubeRes = FGameAssetLoader::LoadSync<UStaticMesh>(
+    const TGameResult<UStaticMesh*> CubeRes = FGameAssetLoader::LoadSync<UStaticMesh>(
         TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Engine/BasicShapes/Cube.Cube")))
     );
     TestTrue(TEXT("引擎磁盘资产 Cube 同步加载成功"), CubeRes.IsSuccess());
     TestNotNull(TEXT("引擎磁盘资产 Cube 非空"), CubeRes.GetValue());
 
-    const TGameStatusResult<UStaticMesh*> ColdSyncRes = FGameAssetLoader::LoadSync<UStaticMesh>(
+    const TGameResult<UStaticMesh*> ColdSyncRes = FGameAssetLoader::LoadSync<UStaticMesh>(
         TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Engine/EngineMeshes/s_cube_1cm_flippednormals.s_cube_1cm_flippednormals")))
     );
     TestTrue(TEXT("未驻留引擎磁盘资产 s_cube_1cm_flippednormals 同步阻塞加载成功"), ColdSyncRes.IsSuccess());
     TestNotNull(TEXT("未驻留引擎磁盘资产同步加载返回非空 UStaticMesh"), ColdSyncRes.GetValue());
 
-    const TGameStatusResult<UStaticMesh*> MismatchAssetRes = FGameAssetLoader::LoadSync<UStaticMesh>(
+    const TGameResult<UStaticMesh*> MismatchAssetRes = FGameAssetLoader::LoadSync<UStaticMesh>(
         TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Engine/EngineResources/Black.Black")))
     );
     TestTrue(TEXT("将 UTexture2D 当作 UStaticMesh 加载必须返回失败"), MismatchAssetRes.IsFailure());
     TestEqual(TEXT("资产类型不匹配返回 TypeMismatch (3003)"), MismatchAssetRes.GetError().ErrorCode, Game::AssetErrorCodes::TypeMismatch);
 
-    const TGameStatusResult<UStaticMesh*> MissingAssetRes = FGameAssetLoader::LoadSync<UStaticMesh>(
+    const TGameResult<UStaticMesh*> MissingAssetRes = FGameAssetLoader::LoadSync<UStaticMesh>(
         TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Game/__UnitTest_NonExistent_Asset.__UnitTest_NonExistent_Asset")))
     );
     TestTrue(TEXT("不存在的磁盘路径同步加载失败"), MissingAssetRes.IsFailure());
     TestEqual(TEXT("不存在路径返回 LoadFailed (3002)"), MissingAssetRes.GetError().ErrorCode, Game::AssetErrorCodes::LoadFailed);
 
-    const TGameStatusResult<TSubclassOf<AActor>> MissingClassRes = FGameAssetLoader::LoadClassSync<AActor>(
+    const TGameResult<TSubclassOf<AActor>> MissingClassRes = FGameAssetLoader::LoadClassSync<AActor>(
         TSoftClassPtr<AActor>(FSoftObjectPath(TEXT("/Game/__UnitTest_MissingClassSync.__UnitTest_MissingClassSync")))
     );
     TestTrue(TEXT("不存在的磁盘软类同步加载失败"), MissingClassRes.IsFailure());
     TestEqual(TEXT("不存在软类返回 LoadFailed (3002)"), MissingClassRes.GetError().ErrorCode, Game::AssetErrorCodes::LoadFailed);
 
-    const TGameStatusResult<TSubclassOf<AActor>> ColdClassSyncRes = FGameAssetLoader::LoadClassSync<AActor>(
+    const TGameResult<TSubclassOf<AActor>> ColdClassSyncRes = FGameAssetLoader::LoadClassSync<AActor>(
         TSoftClassPtr<AActor>(FSoftObjectPath(TEXT("/Engine/WorldPartition/UnitTests/BP_ActorRefs.BP_ActorRefs_C")))
     );
     TestTrue(TEXT("冷磁盘引擎蓝图软类同步加载成功"), ColdClassSyncRes.IsSuccess());
     TestNotNull(TEXT("冷磁盘蓝图软类非空"), ColdClassSyncRes.GetValue().Get());
 
-    const TGameStatusResult<TSubclassOf<AActor>> NullClassRes =
+    const TGameResult<TSubclassOf<AActor>> NullClassRes =
         FGameAssetLoader::LoadClassSync<AActor>(TSoftClassPtr<AActor>());
     TestTrue(TEXT("空软类引用同步加载失败"), NullClassRes.IsFailure());
     TestEqual(TEXT("空软类引用错误码为 3001"), NullClassRes.GetError().ErrorCode, Game::AssetErrorCodes::InvalidAssetPath);
 
-    const TGameStatusResult<TSubclassOf<AActor>> ValidClassRes =
+    const TGameResult<TSubclassOf<AActor>> ValidClassRes =
         FGameAssetLoader::LoadClassSync<AActor>(TSoftClassPtr<AActor>(AActor::StaticClass()));
     TestTrue(TEXT("有效软类引用同步加载成功"), ValidClassRes.IsSuccess());
     TestEqual(TEXT("有效软类引用返回 AActor::StaticClass()"), ValidClassRes.GetValue().Get(), AActor::StaticClass());
 
-    const TGameStatusResult<TSubclassOf<AActor>> MismatchClassRes =
+    const TGameResult<TSubclassOf<AActor>> MismatchClassRes =
         FGameAssetLoader::LoadClassSync<AActor>(TSoftClassPtr<AActor>(FSoftObjectPath(UGameInstance::StaticClass())));
     TestTrue(TEXT("非 AActor 子类的软类引用同步加载必须失败"), MismatchClassRes.IsFailure());
     TestEqual(TEXT("类继承契约不匹配返回 TypeMismatch (3003)"), MismatchClassRes.GetError().ErrorCode, Game::AssetErrorCodes::TypeMismatch);
 
-    const TGameStatusResult<TSubclassOf<AActor>> NonClassObjectRes =
+    const TGameResult<TSubclassOf<AActor>> NonClassObjectRes =
         FGameAssetLoader::LoadClassSync<AActor>(TSoftClassPtr<AActor>(FSoftObjectPath(TEXT("/Engine/BasicShapes/Cube.Cube"))));
     TestTrue(TEXT("指向普通资产而非 UClass 的软类引用同步加载必须失败"), NonClassObjectRes.IsFailure());
     TestEqual(TEXT("非 UClass 对象返回 TypeMismatch (3003)"), NonClassObjectRes.GetError().ErrorCode, Game::AssetErrorCodes::TypeMismatch);
 
     TFuture<int32> WorkerErrorCodeFuture = Async(EAsyncExecution::ThreadPool, []() {
-        const TGameStatusResult<UStaticMesh*> BgRes = FGameAssetLoader::LoadSync<UStaticMesh>(
+        const TGameResult<UStaticMesh*> BgRes = FGameAssetLoader::LoadSync<UStaticMesh>(
             TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Game/__UnitTest_WorkerSyncLoad.__UnitTest_WorkerSyncLoad")))
         );
         return BgRes.IsFailure() ? BgRes.GetError().ErrorCode : 0;

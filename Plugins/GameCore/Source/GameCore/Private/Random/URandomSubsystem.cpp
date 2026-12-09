@@ -7,11 +7,13 @@
 
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "Logging/GameCoreLog.h"
 
 /**
  * @brief 世界销毁生命周期回调：清空所有通道随机流
  */
 void URandomSubsystem::Deinitialize() {
+    GAMECORE_LOG(LogGameCoreRandom, Verbose, TEXT("【Random】URandomSubsystem 正在注销并清空 %d 个随机流通道。"), Manager.GetStreamCount());
     Manager.ClearAllStreams();
     Super::Deinitialize();
 }
@@ -87,13 +89,54 @@ bool URandomSubsystem::ImportStreams(FArchive& Ar) {
 }
 
 /**
+ * @brief 蓝图接口：在指定通道上按单精度概率执行伯努利掷骰判定
+ * @param ChannelName 业务通道名
+ * @param Probability 成功概率 [0.0, 1.0]
+ * @return 命中返回 true
+ */
+bool URandomSubsystem::RollChanceInChannel(FName ChannelName, float Probability) {
+    return Manager.GetOrCreateStream(ChannelName).RollChance(Probability);
+}
+
+/**
+ * @brief 蓝图接口：在指定通道内生成闭区间 [Min, Max] 均匀随机整数
+ * @param ChannelName 业务通道名
+ * @param Min 区间下界
+ * @param Max 区间上界
+ * @return 随机整数
+ */
+int32 URandomSubsystem::RandRangeInChannel(FName ChannelName, int32 Min, int32 Max) {
+    return Manager.GetOrCreateStream(ChannelName).RandRange(Min, Max);
+}
+
+/**
+ * @brief 蓝图接口：在指定通道内生成区间 [Min, Max] 均匀随机浮点数
+ * @param ChannelName 业务通道名
+ * @param Min 区间下界
+ * @param Max 区间上界
+ * @return 随机浮点数
+ */
+float URandomSubsystem::FRandRangeInChannel(FName ChannelName, float Min, float Max) {
+    return Manager.GetOrCreateStream(ChannelName).FRandRange(Min, Max);
+}
+
+/**
+ * @brief 蓝图接口：使用 32 位整数种子重置或初始化指定通道随机流
+ * @param ChannelName 业务通道名
+ * @param Seed 32 位有符号整数种子
+ */
+void URandomSubsystem::InitializeStreamFromInt32Seed(FName ChannelName, int32 Seed) {
+    Manager.InitializeStream(ChannelName, static_cast<uint64>(static_cast<uint32>(Seed)));
+}
+
+/**
  * @brief 获取随机子系统引用
  * @param WorldContextObject 世界上下文对象
  * @return 子系统引用
  */
 URandomSubsystem& URandomSubsystem::Get(const UObject* WorldContextObject) {
     URandomSubsystem* Subsystem = GetPtr(WorldContextObject);
-    check(Subsystem != nullptr);
+    checkf(Subsystem != nullptr, TEXT("【Random】URandomSubsystem::Get 需要有效的 WorldContextObject。"));
     return *Subsystem;
 }
 

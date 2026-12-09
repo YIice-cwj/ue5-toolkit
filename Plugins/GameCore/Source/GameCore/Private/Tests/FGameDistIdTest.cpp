@@ -9,7 +9,6 @@
 #if WITH_AUTOMATION_TESTS
 
 #include "Async/ParallelFor.h"
-#include "HAL/CriticalSection.h"
 #include "Misc/AutomationTest.h"
 #include "Serialization/BufferArchive.h"
 #include "Serialization/MemoryReader.h"
@@ -50,7 +49,7 @@ bool FGameDistIdBitfieldsAndSerializationTest::RunTest([[maybe_unused]] const FS
     const FGameDistId NegativeTimestampId = FGameDistId::FromParts(-500LL, 3, 9);
     TestFalse(TEXT("负时间戳偏移被安全拦截返回无效 ID"), NegativeTimestampId.IsValid());
 
-    const int64 MaxTimestamp = static_cast<int64>(FGameDistId::MAX_TIMESTAMP_DELTA);
+    const int64 MaxTimestamp = static_cast<int64>(FGameDistId::MaxTimestampDelta);
     const FGameDistId MaxTimestampId = FGameDistId::FromParts(MaxTimestamp, 3, 9);
     TestTrue(TEXT("41 位上限时间戳偏移合法有效"), MaxTimestampId.IsValid());
     TestEqual(TEXT("41 位上限时间戳偏移精确还原"), MaxTimestampId.GetTimestampDelta(), MaxTimestamp);
@@ -155,7 +154,7 @@ bool FGameDistIdGeneratorMonotonicAndConcurrencyTest::RunTest([[maybe_unused]] c
 
     TestEqual(TEXT("高并发批量生成 10000 个 ID 零碰撞"), UniqueSet.Num(), TOTAL_IDS);
 
-    int64 MockClockMs = FGameDistIdGenerator::DEFAULT_CUSTOM_EPOCH + 5000LL;
+    int64 MockClockMs = FGameDistIdGenerator::DefaultCustomEpoch + 5000LL;
     FGameDistIdGenerator DeterministicGen(3);
     DeterministicGen.SetClockSource([&MockClockMs]() {
         return MockClockMs;
@@ -169,23 +168,24 @@ bool FGameDistIdGeneratorMonotonicAndConcurrencyTest::RunTest([[maybe_unused]] c
     }
     TestEqual(TEXT("同毫秒 4096 溢出后逻辑时间戳自动推进 1ms"), LastDeterministicId.GetTimestampDelta(), 5001LL);
 
-    MockClockMs = FGameDistIdGenerator::DEFAULT_CUSTOM_EPOCH + 4998LL;
+    MockClockMs = FGameDistIdGenerator::DefaultCustomEpoch + 4998LL;
     const FGameDistId SmallRollbackId = DeterministicGen.NextId();
     TestTrue(TEXT("小幅时钟回拨 (<=5ms) 有界恢复后保持严格单调递增"), LastDeterministicId < SmallRollbackId);
 
-    MockClockMs = FGameDistIdGenerator::DEFAULT_CUSTOM_EPOCH + 1000LL;
+    MockClockMs = FGameDistIdGenerator::DefaultCustomEpoch + 1000LL;
     const FGameDistId LargeRollbackId = DeterministicGen.NextId();
     TestTrue(TEXT("大幅时钟回拨 (>5ms) 逻辑时钟兜底保持严格单调递增"), SmallRollbackId < LargeRollbackId);
 
-    const int64 MaxTimestampMs = FGameDistIdGenerator::DEFAULT_CUSTOM_EPOCH + static_cast<int64>(FGameDistId::MAX_TIMESTAMP_DELTA);
+    const int64 MaxTimestampMs = FGameDistIdGenerator::DefaultCustomEpoch + static_cast<int64>(FGameDistId::MaxTimestampDelta);
     FGameDistIdGenerator OverflowGen(5);
     OverflowGen.SetClockSource([MaxTimestampMs]() {
         return MaxTimestampMs;
     });
-    for (int32 Idx = 0; Idx <= static_cast<int32>(FGameDistId::MAX_SEQUENCE); ++Idx) {
+    for (int32 Idx = 0; Idx <= static_cast<int32>(FGameDistId::MaxSequence); ++Idx) {
         const FGameDistId ValidAtMax = OverflowGen.NextId();
         TestTrue(TEXT("41 位最大时间戳内的 4096 个序号全部有效"), ValidAtMax.IsValid());
     }
+    AddExpectedErrorPlain(TEXT("耗尽 41 位上限"), EAutomationExpectedErrorFlags::Contains, 2);
     const FGameDistId OverflowFirst = OverflowGen.NextId();
     const FGameDistId OverflowSecond = OverflowGen.NextId();
     TestFalse(TEXT("41 位时间戳耗尽首次溢出返回无效 ID"), OverflowFirst.IsValid());
@@ -196,13 +196,14 @@ bool FGameDistIdGeneratorMonotonicAndConcurrencyTest::RunTest([[maybe_unused]] c
         TestTrue(TEXT("全局单例 NextId 产出有效分布式 ID"), GlobalGen.NextId().IsValid());
 
         FGameDistIdGenerator CustomEpochGen(1);
-        const int64 FutureEpoch = FGameDistIdGenerator::DEFAULT_CUSTOM_EPOCH + 1000000LL;
+        const int64 FutureEpoch = FGameDistIdGenerator::DefaultCustomEpoch + 1000000LL;
         CustomEpochGen.Initialize(99, FutureEpoch);
         TestEqual(TEXT("Initialize 后 GetNodeId 更新为 99"), CustomEpochGen.GetNodeId(), static_cast<uint16>(99));
         TestEqual(TEXT("Initialize 后 GetCustomEpoch 更新为目标纪元"), CustomEpochGen.GetCustomEpoch(), FutureEpoch);
         CustomEpochGen.SetClockSource([FutureEpoch]() {
             return FutureEpoch - 500LL;
         });
+        AddExpectedErrorPlain(TEXT("超出 41 位有效区间"), EAutomationExpectedErrorFlags::Contains, 1);
         TestFalse(TEXT("系统时钟早于 CustomEpoch 时 NextId 返回无效 ID"), CustomEpochGen.NextId().IsValid());
     }
 

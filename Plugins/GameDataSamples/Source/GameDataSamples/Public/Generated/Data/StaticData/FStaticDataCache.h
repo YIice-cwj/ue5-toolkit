@@ -6,7 +6,7 @@
 
 #include "CoreMinimal.h"
 
-#include "Cache/FVersionedCache.h"
+#include "Cache/TVersionedCache.h"
 #include "Generated/Data/StaticData/StaticDataTypes.h"
 
 /**
@@ -25,33 +25,33 @@ public:
      * @brief 获取 Item 域聚合缓存（可变访问，供暂存构建阶段 Rebuild 使用）
      * @return 可变缓存引用
      */
-    [[nodiscard]] FVersionedCache<FItemCompositeData>& ItemComposites();
+    [[nodiscard]] TVersionedCache<FItemCompositeData>& ItemComposites();
 
     /**
      * @brief 获取 Item 域聚合缓存（只读访问，const 快照仅允许查找 FindShared）
      * @return 只读缓存常引用
      */
-    [[nodiscard]] const FVersionedCache<FItemCompositeData>& ItemComposites() const;
+    [[nodiscard]] const TVersionedCache<FItemCompositeData>& ItemComposites() const;
 
     /**
      * @brief 获取 Shop 域聚合缓存（可变访问，供暂存构建阶段 Rebuild 使用）
      * @return 可变缓存引用
      */
-    [[nodiscard]] FVersionedCache<FShopCompositeData>& ShopComposites();
+    [[nodiscard]] TVersionedCache<FShopCompositeData>& ShopComposites();
 
     /**
      * @brief 获取 Shop 域聚合缓存（只读访问，const 快照仅允许查找 FindShared）
      * @return 只读缓存常引用
      */
-    [[nodiscard]] const FVersionedCache<FShopCompositeData>& ShopComposites() const;
+    [[nodiscard]] const TVersionedCache<FShopCompositeData>& ShopComposites() const;
 
 private:
     /**
      * @brief Item 域聚合缓存
      */
-    FVersionedCache<FItemCompositeData> ItemCompositesCache{FName(TEXT("Item"))};
+    TVersionedCache<FItemCompositeData> ItemCompositesCache{FName(TEXT("Item"))};
     /**
      * @brief Shop 域聚合缓存
      */
-    FVersionedCache<FShopCompositeData> ShopCompositesCache{FName(TEXT("Shop"))};
+    TVersionedCache<FShopCompositeData> ShopCompositesCache{FName(TEXT("Shop"))};
 };

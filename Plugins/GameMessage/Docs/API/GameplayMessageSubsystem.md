@@ -3,7 +3,7 @@
 > **一句话**：基于 `GameplayTag` 层级寻址与 `UScriptStruct` 强类型校验的全局解耦消息总线。
 > **头文件**：`Message/GameplayMessageSubsystem.h`、`Message/FGameplayMessageListenerHandle.h`、`Message/GameplayMessageTypes.h`、`Message/MessageErrorCodes.h`、`Message/AsyncAction_ListenForGameplayMessage.h`
 > **线程**：`BroadcastMessage` / `RegisterListener` / `FlushPendingMessages` 仅限 GameThread；`EnqueueMessage` 可被任意工作线程调用，经无锁 MPSC 队列合并至 GameThread 派发
-> **失败语义**：`TGameStatusResult<void>` + `Game::MessageErrorCodes`（归属 `Game::ModuleId::Message`）
+> **失败语义**：`TGameResult<void>` + `Game::MessageErrorCodes`（归属 `Game::ModuleId::Message`）
 
 ## 30 秒速览
 
@@ -92,7 +92,7 @@ public:
 | `Callback` | `TFunction` 回调，可接收通道 Tag + 载荷或仅载荷 |
 | `MatchRule` | 默认 `ExactMatch`，可选 `PartialMatch` |
 | `FGameplayMessageListenerHandle` | RAII 订阅句柄，唯一退订入口 |
-| `TGameStatusResult<void>` | 失败携带 `Game::ModuleId::Message` 与 7001-7004 错误码 |
+| `TGameResult<void>` | 失败携带 `Game::ModuleId::Message` 与 7001-7004 错误码 |
 
 ```cpp
 UCLASS()
@@ -108,10 +108,10 @@ public:
     bool HasListener(FGameplayTag Channel) const;
 
     template <CGameplayMessageStruct TMessageStructType>
-    TGameStatusResult<void> BroadcastMessage(FGameplayTag Channel, const TMessageStructType& Message);
+    TGameResult<void> BroadcastMessage(FGameplayTag Channel, const TMessageStructType& Message);
 
     template <CGameplayMessageStruct TMessageStructType>
-    TGameStatusResult<void> EnqueueMessage(FGameplayTag Channel, TMessageStructType Message);
+    TGameResult<void> EnqueueMessage(FGameplayTag Channel, TMessageStructType Message);
 
     int32 FlushPendingMessages();
 

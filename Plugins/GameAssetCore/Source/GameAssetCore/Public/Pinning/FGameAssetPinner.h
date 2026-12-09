@@ -34,14 +34,14 @@ public:
      * @param AssetPath 待锁定的目标资产软路径
      * @return 成功返回已常驻保活的资产实例指针，路径非法、非主线程首次建项或磁盘加载失败返回对应 FGameError
      */
-    static TGameStatusResult<UObject*> PinAsset(const FSoftObjectPath& AssetPath);
+    static TGameResult<UObject*> PinAsset(const FSoftObjectPath& AssetPath);
 
     /**
      * @brief 递减指定资产路径的常驻引用计数（计数归零时自动移除强引用与流式句柄）
      * @param AssetPath 待解除锁定的目标资产软路径
      * @return 扣减或释放成功返回成功态，路径非法或当前未被常驻锁定返回对应 FGameError
      */
-    static TGameStatusResult<void> UnpinAsset(const FSoftObjectPath& AssetPath);
+    static TGameResult<void> UnpinAsset(const FSoftObjectPath& AssetPath);
 
     /**
      * @brief 检查指定资产路径当前是否处于有效常驻保活状态

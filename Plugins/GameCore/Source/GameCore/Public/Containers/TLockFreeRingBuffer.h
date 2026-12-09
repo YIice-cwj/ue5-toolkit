@@ -10,7 +10,6 @@
 
 #include <atomic>
 #include <new>
-#include <type_traits>
 
 /**
  * @brief 固定容量泛型无锁环形缓冲区模板
@@ -35,11 +34,11 @@ public:
     using ElementType = T;
 
 private:
-    static constexpr uint32 INDEX_MASK = Capacity - 1;
-    static constexpr size_t SLOT_ALIGNMENT = (alignof(T) > PLATFORM_CACHE_LINE_SIZE) ? alignof(T) : PLATFORM_CACHE_LINE_SIZE;
+    static constexpr uint32 IndexMask = Capacity - 1;
+    static constexpr size_t SlotAlignment = (alignof(T) > PLATFORM_CACHE_LINE_SIZE) ? alignof(T) : PLATFORM_CACHE_LINE_SIZE;
 
-    struct alignas(SLOT_ALIGNMENT) FSlot {
-        alignas(alignof(T)) TTypeCompatibleBytes<T> Storage;
+    struct alignas(SlotAlignment) FSlot {
+        TTypeCompatibleBytes<T> Storage;
         std::atomic<uint32> Sequence{0};
     };
 
@@ -117,7 +116,7 @@ public:
         T* TypedPtr = TargetSlot->Storage.GetTypedPtr();
         OutItem = MoveTemp(*TypedPtr);
         TypedPtr->~T();
-        TargetSlot->Sequence.store(Pos + INDEX_MASK + 1, std::memory_order_release);
+        TargetSlot->Sequence.store(Pos + IndexMask + 1, std::memory_order_release);
         return true;
     }
 
@@ -135,7 +134,7 @@ public:
         T* TypedPtr = TargetSlot->Storage.GetTypedPtr();
         TOptional<T> Result(MoveTemp(*TypedPtr));
         TypedPtr->~T();
-        TargetSlot->Sequence.store(Pos + INDEX_MASK + 1, std::memory_order_release);
+        TargetSlot->Sequence.store(Pos + IndexMask + 1, std::memory_order_release);
         return Result;
     }
 
@@ -147,7 +146,7 @@ public:
         while (FSlot* TargetSlot = TryClaimDequeueSlot(Pos)) {
             T* TypedPtr = TargetSlot->Storage.GetTypedPtr();
             TypedPtr->~T();
-            TargetSlot->Sequence.store(Pos + INDEX_MASK + 1, std::memory_order_release);
+            TargetSlot->Sequence.store(Pos + IndexMask + 1, std::memory_order_release);
         }
     }
 
@@ -187,7 +186,7 @@ private:
     [[nodiscard]] FSlot* TryClaimEnqueueSlot(uint32& OutPos) noexcept {
         uint32 Pos = Tail.load(std::memory_order_relaxed);
         for (;;) {
-            FSlot* TargetSlot = &Slots[Pos & INDEX_MASK];
+            FSlot* TargetSlot = &Slots[Pos & IndexMask];
             const uint32 Seq = TargetSlot->Sequence.load(std::memory_order_acquire);
             const int32 Diff = static_cast<int32>(Seq - Pos);
             if (Diff < 0) {
@@ -211,7 +210,7 @@ private:
     [[nodiscard]] FSlot* TryClaimDequeueSlot(uint32& OutPos) noexcept {
         uint32 Pos = Head.load(std::memory_order_relaxed);
         for (;;) {
-            FSlot* TargetSlot = &Slots[Pos & INDEX_MASK];
+            FSlot* TargetSlot = &Slots[Pos & IndexMask];
             const uint32 Seq = TargetSlot->Sequence.load(std::memory_order_acquire);
             const int32 Diff = static_cast<int32>(Seq - (Pos + 1));
             if (Diff < 0) {

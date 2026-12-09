@@ -24,7 +24,7 @@ void AMyWeapon::Fire() {
     UObjectPoolSubsystem& Pool = UObjectPoolSubsystem::Get(this);
 
     // 借出 RAII 租约：离开作用域自动归还
-    TGameStatusResult<TScopedPoolRental<AMyProjectile>> Res =
+    TGameResult<TScopedPoolRental<AMyProjectile>> Res =
         Pool.AcquireScopedActor<AMyProjectile>(AMyProjectile::StaticClass(), GetActorTransform());
     if (Res.IsSuccess()) {
         TScopedPoolRental<AMyProjectile> Rental = Res.ExtractValue();

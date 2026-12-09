@@ -4,6 +4,7 @@
  */
 
 #include "Determinism/FFixedTimestepAccumulator.h"
+#include "Logging/GameCoreLog.h"
 
 /**
  * @brief 构造函数：初始化步长与保护阈值
@@ -27,7 +28,7 @@ FFixedTimestepAccumulator::FFixedTimestepAccumulator(
  * @brief 推进真实时间并按固定步长离散触发回调
  * @param InDeltaSeconds 本帧真实流逝秒数
  * @param SubstepCallback 固定子步回调（入参为 FixedDeltaTime）
- * @return 本次推进实际执行的子步次数；当单帧触达 MaxSubsteps 上限时，超出整步的积压时间将被模除丢弃以防螺旋死锁
+ * @return 本次推进实际执行的子步次数；当单帧触达 MaxSubsteps 上限时，超出部分直接丢弃并归零以防螺旋死锁与 Alpha 突跳
  */
 int32 FFixedTimestepAccumulator::Advance(
     double InDeltaSeconds,
@@ -38,17 +39,33 @@ int32 FFixedTimestepAccumulator::Advance(
     }
 
     const double ClampedDelta = FMath::Clamp(InDeltaSeconds, 0.0, MaxDeltaTime);
+    if (InDeltaSeconds > MaxDeltaTime) {
+        GAMECORE_LOG(
+            LogGameCoreDeterminism,
+            Warning,
+            TEXT("【Determinism】FFixedTimestepAccumulator 单帧增量 %.4f s 超出保护上限 %.4f s，已截断。"),
+            InDeltaSeconds,
+            MaxDeltaTime
+        );
+    }
     AccumulatedTime += ClampedDelta;
 
     int32 ExecutedSubsteps = 0;
     while (AccumulatedTime >= FixedDeltaTime && ExecutedSubsteps < MaxSubsteps) {
-        SubstepCallback(FixedDeltaTime);
         AccumulatedTime -= FixedDeltaTime;
         ++ExecutedSubsteps;
+        SubstepCallback(FixedDeltaTime);
     }
 
     if (AccumulatedTime >= FixedDeltaTime) {
-        AccumulatedTime = FMath::Fmod(AccumulatedTime, FixedDeltaTime);
+        GAMECORE_LOG(
+            LogGameCoreDeterminism,
+            Warning,
+            TEXT("【Determinism】FFixedTimestepAccumulator 触发防螺旋死锁截断：单帧上限 %d 步已满，已丢弃积压余量 %.4f s。"),
+            MaxSubsteps,
+            AccumulatedTime
+        );
+        AccumulatedTime = 0.0;
     }
 
     return ExecutedSubsteps;

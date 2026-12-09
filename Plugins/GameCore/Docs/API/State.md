@@ -1,13 +1,13 @@
 # GameCore 状态机与优先级仲裁 API 参考
 
 > **一句话**：强类型有限状态机与多源属性优先级仲裁器的公共 API。
-> **头文件**：`State/TGameStateMachine.h`、`State/TPriorityArbitrator.h` · **线程**：两者均非线程安全，需由持有线程串行驱动 · **失败语义**：`ChangeState` 在未运行、同状态或队列溢出时返回 `false`；链式跃迁超过 `MAX_CHAINED_TRANSITIONS` 会截断并置 `WasTransitionChainTruncated()`
+> **头文件**：`State/TGameStateMachine.h`、`State/TPriorityArbitrator.h` · **线程**：两者均非线程安全，需由持有线程串行驱动 · **失败语义**：`ChangeState` 在未运行、同状态或队列溢出时返回 `false`；链式跃迁超过 `MaxChainedTransitions` 会截断并置 `WasTransitionChainTruncated()`
 
 ## 30 秒速览
 
 - **状态机**：`TGameStateMachine<TStateEnum>` 以 C++20 `concept CGameStateEnum` 约束枚举，零 UObject 依赖。
 - **重入拉平**：回调内再次 `ChangeState` 会进入内联 FIFO 队列，由外层循环顺序消费，不递归展开调用栈。
-- **熔断上限**：`MAX_CHAINED_TRANSITIONS = 8`，超出后中断并输出 `LogGameStateMachine` 警告。
+- **熔断上限**：`MaxChainedTransitions = 8`，超出后中断并输出 `LogGameCoreState` 警告。
 - **仲裁模式**：`TPriorityArbitrator<T>` 支持最高优先级覆盖、多源累加、多源累乘三种求值方式。
 - **确定性**：累加与累乘按 `FNameLexicalLess` 字典序稳定执行；最高优先级平局按最近一次 `SetChannel` 的序号决胜。
 
@@ -50,7 +50,7 @@ public:
         FExitCallback OnExit;
     };
 
-    static constexpr int32 MAX_CHAINED_TRANSITIONS = 8;
+    static constexpr int32 MaxChainedTransitions = 8;
 
     void RegisterState(StateType State, FStateCallbacks Callbacks);
     void AddTransition(StateType FromState, StateType ToState, FTransitionGuard Guard, int32 Priority = 0);

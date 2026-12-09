@@ -92,7 +92,7 @@ Actor 索引侧可通过 `GetWorld()->GetSubsystem<UGameSpatialSubsystem>()` 调
 
 | 依赖 | 可见性 | 用途 |
 | :--- | :---: | :--- |
-| `GameCore` | Public | 哈希、`TGameStatusResult`、`FThrottledTickScheduler` / `UThrottledTickerSubsystem` |
+| `GameCore` | Public | 哈希、`TGameResult`、`FThrottledTickScheduler` / `UThrottledTickerSubsystem` |
 | `GameLogging` | Private | `LogGameSpatial` 分类日志 |
 | `Core` / `CoreUObject` / `Engine` / `GameplayTags` | Public | Actor、`UWorldSubsystem`、`FGameplayTag` |
 

@@ -25,13 +25,13 @@ void UGameInputBinderComponent::EndPlay(const EEndPlayReason::Type EndPlayReason
     Super::EndPlay(EndPlayReason);
 }
 
-TGameStatusResult<int32> UGameInputBinderComponent::BindToInputComponent(
+TGameResult<int32> UGameInputBinderComponent::BindToInputComponent(
     UEnhancedInputComponent* InputComponent,
     const UGameInputConfig* Config
 ) {
     if (!IsValid(InputComponent)) {
         GAME_LOG(Warning, TEXT("【GameInput】BindToInputComponent 失败：InputComponent 为空或无效。"));
-        return TGameStatusResult<int32>::Failure(
+        return TGameResult<int32>::Failure(
             Game::ModuleId::Input,
             Game::InputErrorCodes::InputComponentNotFound,
             TEXT("UEnhancedInputComponent is null or invalid.")
@@ -40,7 +40,7 @@ TGameStatusResult<int32> UGameInputBinderComponent::BindToInputComponent(
 
     if (!IsValid(Config)) {
         GAME_LOG(Warning, TEXT("【GameInput】BindToInputComponent 失败：UGameInputConfig 为空或无效。"));
-        return TGameStatusResult<int32>::Failure(
+        return TGameResult<int32>::Failure(
             Game::ModuleId::Input,
             Game::InputErrorCodes::InvalidArgument,
             TEXT("UGameInputConfig is null or invalid.")
@@ -61,7 +61,7 @@ TGameStatusResult<int32> UGameInputBinderComponent::BindToInputComponent(
         }
     }
 
-    return TGameStatusResult<int32>::Success(BoundEntryCount);
+    return TGameResult<int32>::Success(BoundEntryCount);
 }
 
 bool UGameInputBinderComponent::BindConfigEntry(

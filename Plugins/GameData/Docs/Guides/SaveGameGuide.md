@@ -63,7 +63,7 @@ FGameSaveSegment UMyGameInstance::BuildProfileSegment() {
 
 ```cpp
 SaveSubsystem->SaveGameToSlotAsync(TEXT("Slot_1"));
-const TGameStatusResult<void> LoadRes = SaveSubsystem->LoadGameFromSlot(TEXT("Slot_1"));
+const TGameResult<void> LoadRes = SaveSubsystem->LoadGameFromSlot(TEXT("Slot_1"));
 ```
 
 异步路径广播：
@@ -73,7 +73,7 @@ SaveSubsystem->OnSaveComplete.AddDynamic(this, &UMyHud::HandleSaveComplete);
 SaveSubsystem->OnLoadComplete.AddDynamic(this, &UMyHud::HandleLoadComplete);
 ```
 
-同步路径通过 `TGameStatusResult` 返回值（`IsSuccess()` / `GetError()`）判断；失败原因同时记录到日志。
+同步路径通过 `TGameResult` 返回值（`IsSuccess()` / `GetError()`）判断；失败原因同时记录到日志。
 
 ---
 
@@ -81,7 +81,7 @@ SaveSubsystem->OnLoadComplete.AddDynamic(this, &UMyHud::HandleLoadComplete);
 
 ```cpp
 const bool bExists = SaveSubsystem->DoesSaveSlotExist(TEXT("Slot_1"));
-const TGameStatusResult<void> DelRes = SaveSubsystem->DeleteSaveSlot(TEXT("Slot_1"));
+const TGameResult<void> DelRes = SaveSubsystem->DeleteSaveSlot(TEXT("Slot_1"));
 ```
 
 槽位名默认拒绝空名、超长名、首尾空白、控制字符及 `/`、`\`、`.`、`:`、`*`、`?`、`"`、`<`、`>`、`|`；白名单为空表示不额外限制。
@@ -114,9 +114,9 @@ SaveSubsystem->SetSaveGameClass(UMySaveArchive::StaticClass());
 
 ```cpp
 USaveGameSubsystem* SaveSubsystem = GetSubsystem<USaveGameSubsystem>();
-const TGameStatusResult<void> SaveObjRes = SaveSubsystem->SaveObjectToSlot(TEXT("Settings"), SettingsObject);
+const TGameResult<void> SaveObjRes = SaveSubsystem->SaveObjectToSlot(TEXT("Settings"), SettingsObject);
 
-const TGameStatusResult<UMySettings*> LoadObjRes = SaveSubsystem->LoadObjectFromSlot<UMySettings>(TEXT("Settings"));
+const TGameResult<UMySettings*> LoadObjRes = SaveSubsystem->LoadObjectFromSlot<UMySettings>(TEXT("Settings"));
 ```
 
 该路径同样带 `.sav.tmp` 原子替换与损坏档前置校验。

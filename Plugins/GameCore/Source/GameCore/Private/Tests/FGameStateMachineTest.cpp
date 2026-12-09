@@ -259,9 +259,9 @@ bool FGameStateMachineReentrancyAndLoopGuardTest::RunTest([[maybe_unused]] const
     OscillatingFsm.ChangeState(ETestActorState::Patrol);
     TestTrue(TEXT("双向死循环重入后 WasTransitionChainTruncated 为真"), OscillatingFsm.WasTransitionChainTruncated());
     TestEqual(
-        TEXT("双向死循环重入被 MAX_CHAINED_TRANSITIONS 精确熔断而绝不栈溢出"),
+        TEXT("双向死循环重入被 MaxChainedTransitions 精确熔断而绝不栈溢出"),
         BounceCount,
-        TGameStateMachine<ETestActorState>::MAX_CHAINED_TRANSITIONS
+        TGameStateMachine<ETestActorState>::MaxChainedTransitions
     );
 
     return true;
@@ -355,6 +355,50 @@ bool FGameStateMachineStopInExitCallbackTest::RunTest([[maybe_unused]] const FSt
         EnterStopFsm.Start(ETestActorState::Idle);
         EnterStopFsm.ChangeState(ETestActorState::Patrol);
         TestFalse(TEXT("OnEnter 内 Stop() 中止后继跃迁"), EnterStopFsm.IsRunning());
+
+        TGameStateMachine<ETestActorState> GuardSwitchFsm;
+        GuardSwitchFsm.RegisterState(ETestActorState::Idle, {nullptr, nullptr, nullptr});
+        GuardSwitchFsm.RegisterState(ETestActorState::Patrol, {nullptr, nullptr, nullptr});
+        GuardSwitchFsm.RegisterState(ETestActorState::Combat, {nullptr, nullptr, nullptr});
+        GuardSwitchFsm.AddTransition(ETestActorState::Idle, ETestActorState::Patrol, [&GuardSwitchFsm]() {
+            GuardSwitchFsm.ChangeState(ETestActorState::Combat);
+            return false;
+        }, 10);
+        GuardSwitchFsm.AddTransition(ETestActorState::Idle, ETestActorState::Idle, []() { return true; }, 1);
+        GuardSwitchFsm.Start(ETestActorState::Idle);
+        GuardSwitchFsm.Update(0.016f);
+        TestEqual(TEXT("Guard 副作用提前切换状态后中断后续低优先级规则并停留在 Combat"), GuardSwitchFsm.GetCurrentState(), ETestActorState::Combat);
+
+        TGameStateMachine<ETestActorState> MoveSrcFsm;
+        MoveSrcFsm.RegisterState(ETestActorState::Idle, {nullptr, nullptr, nullptr});
+        MoveSrcFsm.RegisterState(ETestActorState::Patrol, {nullptr, nullptr, nullptr});
+        MoveSrcFsm.RegisterState(ETestActorState::Combat, {nullptr, nullptr, nullptr});
+        MoveSrcFsm.AddTransition(ETestActorState::Idle, ETestActorState::Patrol, []() { return true; }, 5);
+        MoveSrcFsm.Start(ETestActorState::Idle);
+
+        TGameStateMachine<ETestActorState> MoveDstFsm(MoveTemp(MoveSrcFsm));
+        TestFalse(TEXT("移动构造后源状态机恢复停止态"), MoveSrcFsm.IsRunning());
+        TestTrue(TEXT("移动构造后目标状态机接管运行态"), MoveDstFsm.IsRunning());
+        MoveDstFsm.Update(0.016f);
+        TestEqual(TEXT("移动构造后目标状态机自动转换规则仍正常触发至 Patrol"), MoveDstFsm.GetCurrentState(), ETestActorState::Patrol);
+
+        TGameStateMachine<ETestActorState> MoveAssignFsm;
+        MoveAssignFsm = MoveTemp(MoveDstFsm);
+        TestFalse(TEXT("移动赋值后源状态机恢复停止态"), MoveDstFsm.IsRunning());
+        TestTrue(TEXT("移动赋值后目标状态机保留 Patrol 状态"), MoveAssignFsm.IsRunning() && MoveAssignFsm.GetCurrentState() == ETestActorState::Patrol);
+
+        int32 ResetExitCount = 0;
+        MoveAssignFsm.RegisterState(ETestActorState::Patrol, {nullptr, nullptr, [&ResetExitCount](ETestActorState) { ++ResetExitCount; }});
+        MoveAssignFsm.RegisterState(ETestActorState::Combat, {
+            [&MoveAssignFsm](ETestActorState) {
+                MoveAssignFsm.Reset();
+            },
+            nullptr,
+            nullptr
+        });
+        MoveAssignFsm.ChangeState(ETestActorState::Combat);
+        TestEqual(TEXT("进入触发 Reset 的目标态前退出原态 Patrol 一次"), ResetExitCount, 1);
+        TestFalse(TEXT("OnEnter 内 Reset() 安全终止状态机并清空状态表"), MoveAssignFsm.IsRunning() || MoveAssignFsm.HasState(ETestActorState::Combat));
     }
 
     return true;

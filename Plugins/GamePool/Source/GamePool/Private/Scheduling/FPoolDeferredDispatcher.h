@@ -56,7 +56,7 @@ public:
      * @param GenerationTracker 世代追踪器只读引用
      * @return 成功入队返回 Success，队列满/已停机或 Actor 无效返回 Failure
      */
-    [[nodiscard]] TGameStatusResult<void> EnqueueDeferredRelease(
+    [[nodiscard]] TGameResult<void> EnqueueDeferredRelease(
         AActor* Actor,
         const FPoolGenerationTracker& GenerationTracker
     );
@@ -67,7 +67,7 @@ public:
      * @param GenerationTracker 世代追踪器只读引用
      * @return 成功入队返回 Success，队列满/已停机、对象无效或为 AActor 返回 Failure
      */
-    [[nodiscard]] TGameStatusResult<void> EnqueueDeferredRelease(
+    [[nodiscard]] TGameResult<void> EnqueueDeferredRelease(
         UObject* Object,
         const FPoolGenerationTracker& GenerationTracker
     );

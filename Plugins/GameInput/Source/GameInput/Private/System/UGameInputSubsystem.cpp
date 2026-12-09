@@ -348,14 +348,14 @@ bool UGameInputSubsystem::InjectExternalDeviceState(
     return bChanged;
 }
 
-TGameStatusResult<void> UGameInputSubsystem::ReplayToEngine() {
+TGameResult<void> UGameInputSubsystem::ReplayToEngine() {
     ClearPendingReplay();
     CleanupExpiredOwnerLeases();
 
     UEnhancedInputLocalPlayerSubsystem* EnhancedInputSub = GetEnhancedInputSubsystem();
     if (EnhancedInputSub == nullptr) {
         GAME_LOG(Warning, TEXT("【GameInput】ReplayToEngine 失败：UEnhancedInputLocalPlayerSubsystem 不可用。"));
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Input,
             Game::InputErrorCodes::SubsystemUnavailable,
             TEXT("UEnhancedInputLocalPlayerSubsystem unavailable for replay.")
@@ -369,7 +369,7 @@ TGameStatusResult<void> UGameInputSubsystem::ReplayToEngine() {
             SchedulePendingReplayIfNeeded();
         }
         GAME_LOG(Verbose, TEXT("【GameInput】ReplayToEngine 延迟：UEnhancedPlayerInput 尚未就绪。"));
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             Game::ModuleId::Input,
             Game::InputErrorCodes::SubsystemUnavailable,
             TEXT("UEnhancedPlayerInput unavailable for replay.")
@@ -385,7 +385,7 @@ TGameStatusResult<void> UGameInputSubsystem::ReplayToEngine() {
     SyncModeToEngine(true);
 
     GAME_LOG(Verbose, TEXT("【GameInput】ReplayToEngine 已无损重放上下文栈与输入模式。"));
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 void UGameInputSubsystem::ForceResetAllTransientStates() {

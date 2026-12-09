@@ -128,13 +128,24 @@ bool UConfigBPLibrary::IsConfigRegistered(FName Key, const UObject* WorldContext
 }
 
 /**
+ * @brief 查询配置键在当前构建下是否属于只读保护键
+ * @param Key 配置键名称
+ * @param WorldContextObject 世界上下文对象
+ * @return 只读返回 true
+ */
+bool UConfigBPLibrary::IsConfigReadOnly(FName Key, const UObject* WorldContextObject) {
+    return FConfigRegistry::Get(WorldContextObject).IsReadOnly(Key);
+}
+
+/**
  * @brief 覆盖写入布尔配置项
  * @param Key 配置键名
  * @param bValue 待写入的布尔值
  * @param WorldContextObject 世界上下文对象
+ * @return 写入成功返回 true
  */
-void UConfigBPLibrary::SetConfigBool(FName Key, bool bValue, const UObject* WorldContextObject) {
-    FConfigRegistry::Get(WorldContextObject).SetConfig<bool>(Key, bValue);
+bool UConfigBPLibrary::SetConfigBool(FName Key, bool bValue, const UObject* WorldContextObject) {
+    return FConfigRegistry::Get(WorldContextObject).SetConfig<bool>(Key, bValue) == ESetConfigResult::Applied;
 }
 
 /**
@@ -142,9 +153,10 @@ void UConfigBPLibrary::SetConfigBool(FName Key, bool bValue, const UObject* Worl
  * @param Key 配置键名
  * @param Value 待写入的 32 位整数值
  * @param WorldContextObject 世界上下文对象
+ * @return 写入成功返回 true
  */
-void UConfigBPLibrary::SetConfigInt(FName Key, int32 Value, const UObject* WorldContextObject) {
-    FConfigRegistry::Get(WorldContextObject).SetConfig<int32>(Key, Value);
+bool UConfigBPLibrary::SetConfigInt(FName Key, int32 Value, const UObject* WorldContextObject) {
+    return FConfigRegistry::Get(WorldContextObject).SetConfig<int32>(Key, Value) == ESetConfigResult::Applied;
 }
 
 /**
@@ -152,9 +164,10 @@ void UConfigBPLibrary::SetConfigInt(FName Key, int32 Value, const UObject* World
  * @param Key 配置键名
  * @param Value 待写入的 64 位整数值
  * @param WorldContextObject 世界上下文对象
+ * @return 写入成功返回 true
  */
-void UConfigBPLibrary::SetConfigInt64(FName Key, int64 Value, const UObject* WorldContextObject) {
-    FConfigRegistry::Get(WorldContextObject).SetConfig<int64>(Key, Value);
+bool UConfigBPLibrary::SetConfigInt64(FName Key, int64 Value, const UObject* WorldContextObject) {
+    return FConfigRegistry::Get(WorldContextObject).SetConfig<int64>(Key, Value) == ESetConfigResult::Applied;
 }
 
 /**
@@ -162,9 +175,10 @@ void UConfigBPLibrary::SetConfigInt64(FName Key, int64 Value, const UObject* Wor
  * @param Key 配置键名
  * @param Value 待写入的单精度浮点值
  * @param WorldContextObject 世界上下文对象
+ * @return 写入成功返回 true
  */
-void UConfigBPLibrary::SetConfigFloat(FName Key, float Value, const UObject* WorldContextObject) {
-    FConfigRegistry::Get(WorldContextObject).SetConfig<float>(Key, Value);
+bool UConfigBPLibrary::SetConfigFloat(FName Key, float Value, const UObject* WorldContextObject) {
+    return FConfigRegistry::Get(WorldContextObject).SetConfig<float>(Key, Value) == ESetConfigResult::Applied;
 }
 
 /**
@@ -172,9 +186,10 @@ void UConfigBPLibrary::SetConfigFloat(FName Key, float Value, const UObject* Wor
  * @param Key 配置键名
  * @param Value 待写入的双精度浮点值
  * @param WorldContextObject 世界上下文对象
+ * @return 写入成功返回 true
  */
-void UConfigBPLibrary::SetConfigDouble(FName Key, double Value, const UObject* WorldContextObject) {
-    FConfigRegistry::Get(WorldContextObject).SetConfig<double>(Key, Value);
+bool UConfigBPLibrary::SetConfigDouble(FName Key, double Value, const UObject* WorldContextObject) {
+    return FConfigRegistry::Get(WorldContextObject).SetConfig<double>(Key, Value) == ESetConfigResult::Applied;
 }
 
 /**
@@ -182,9 +197,10 @@ void UConfigBPLibrary::SetConfigDouble(FName Key, double Value, const UObject* W
  * @param Key 配置键名
  * @param Value 待写入的字符串值
  * @param WorldContextObject 世界上下文对象
+ * @return 写入成功返回 true
  */
-void UConfigBPLibrary::SetConfigString(FName Key, const FString& Value, const UObject* WorldContextObject) {
-    FConfigRegistry::Get(WorldContextObject).SetConfig<FString>(Key, Value);
+bool UConfigBPLibrary::SetConfigString(FName Key, const FString& Value, const UObject* WorldContextObject) {
+    return FConfigRegistry::Get(WorldContextObject).SetConfig<FString>(Key, Value) == ESetConfigResult::Applied;
 }
 
 /**
@@ -192,9 +208,10 @@ void UConfigBPLibrary::SetConfigString(FName Key, const FString& Value, const UO
  * @param Key 配置键名
  * @param Value 待写入的 FName 值
  * @param WorldContextObject 世界上下文对象
+ * @return 写入成功返回 true
  */
-void UConfigBPLibrary::SetConfigName(FName Key, FName Value, const UObject* WorldContextObject) {
-    FConfigRegistry::Get(WorldContextObject).SetConfig<FName>(Key, Value);
+bool UConfigBPLibrary::SetConfigName(FName Key, FName Value, const UObject* WorldContextObject) {
+    return FConfigRegistry::Get(WorldContextObject).SetConfig<FName>(Key, Value) == ESetConfigResult::Applied;
 }
 
 /**
@@ -202,9 +219,10 @@ void UConfigBPLibrary::SetConfigName(FName Key, FName Value, const UObject* Worl
  * @param Key 配置键名
  * @param Value 待写入的三维向量值
  * @param WorldContextObject 世界上下文对象
+ * @return 写入成功返回 true
  */
-void UConfigBPLibrary::SetConfigVector(FName Key, FVector Value, const UObject* WorldContextObject) {
-    FConfigRegistry::Get(WorldContextObject).SetConfig<FVector>(Key, Value);
+bool UConfigBPLibrary::SetConfigVector(FName Key, FVector Value, const UObject* WorldContextObject) {
+    return FConfigRegistry::Get(WorldContextObject).SetConfig<FVector>(Key, Value) == ESetConfigResult::Applied;
 }
 
 /**
@@ -212,9 +230,10 @@ void UConfigBPLibrary::SetConfigVector(FName Key, FVector Value, const UObject* 
  * @param Key 配置键名
  * @param Value 待写入的旋转量值
  * @param WorldContextObject 世界上下文对象
+ * @return 写入成功返回 true
  */
-void UConfigBPLibrary::SetConfigRotator(FName Key, FRotator Value, const UObject* WorldContextObject) {
-    FConfigRegistry::Get(WorldContextObject).SetConfig<FRotator>(Key, Value);
+bool UConfigBPLibrary::SetConfigRotator(FName Key, FRotator Value, const UObject* WorldContextObject) {
+    return FConfigRegistry::Get(WorldContextObject).SetConfig<FRotator>(Key, Value) == ESetConfigResult::Applied;
 }
 
 /**
@@ -222,9 +241,10 @@ void UConfigBPLibrary::SetConfigRotator(FName Key, FRotator Value, const UObject
  * @param Key 配置键名
  * @param Value 待写入的 GameplayTag 值
  * @param WorldContextObject 世界上下文对象
+ * @return 写入成功返回 true
  */
-void UConfigBPLibrary::SetConfigGameplayTag(FName Key, FGameplayTag Value, const UObject* WorldContextObject) {
-    FConfigRegistry::Get(WorldContextObject).SetConfig<FGameplayTag>(Key, Value);
+bool UConfigBPLibrary::SetConfigGameplayTag(FName Key, FGameplayTag Value, const UObject* WorldContextObject) {
+    return FConfigRegistry::Get(WorldContextObject).SetConfig<FGameplayTag>(Key, Value) == ESetConfigResult::Applied;
 }
 
 /**

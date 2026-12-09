@@ -56,7 +56,7 @@ public:
      * @param ExtraOptions 可选附加查询选项
      * @return URL 合法且触发 ServerTravel 成功返回成功态，否则返回携带 Game::ModuleId::Net 的错误
      */
-    static TGameStatusResult<void> ExecuteListenServerTravel(
+    static TGameResult<void> ExecuteListenServerTravel(
         UWorld* World,
         const FString& MapPath,
         int32 ListenPort = 7777,
@@ -70,7 +70,7 @@ public:
      * @param ExtraOptions 可选附加连接参数
      * @return URL 合法且本地 PlayerController 发起跳转返回成功态，否则返回对应错误
      */
-    static TGameStatusResult<void> ExecuteClientRoomTravel(
+    static TGameResult<void> ExecuteClientRoomTravel(
         UWorld* World,
         const FGameNetRoomDescriptor& Room,
         const FString& ExtraOptions = TEXT("")
@@ -82,7 +82,7 @@ public:
      * @param ConnectString 平台解析出的连接地址字符串
      * @return 地址合法且本地 PlayerController 发起跳转返回成功态，否则返回对应错误
      */
-    static TGameStatusResult<void> ExecuteConnectStringTravel(UWorld* World, const FString& ConnectString);
+    static TGameResult<void> ExecuteConnectStringTravel(UWorld* World, const FString& ConnectString);
 
 private:
     /**

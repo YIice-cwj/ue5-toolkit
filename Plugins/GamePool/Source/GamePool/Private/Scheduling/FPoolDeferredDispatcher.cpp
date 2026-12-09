@@ -34,27 +34,27 @@ void FPoolDeferredDispatcher::Deinitialize() {
  * @param GenerationTracker 世代追踪器只读引用
  * @return 成功入队返回 Success，队列满/已停机或 Actor 无效返回 Failure
  */
-TGameStatusResult<void> FPoolDeferredDispatcher::EnqueueDeferredRelease(
+TGameResult<void> FPoolDeferredDispatcher::EnqueueDeferredRelease(
     AActor* Actor,
     const FPoolGenerationTracker& GenerationTracker
 ) {
     if (Actor == nullptr || !IsValid(Actor)) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::InvalidInstance, TEXT("Actor is null or pending kill"))
         );
     }
     if (!bAccepting.load(std::memory_order_acquire) || !ReleaseBuffer.IsValid()) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::InvalidContext, TEXT("Deferred release dispatcher is not accepting"))
         );
     }
     const uint32 ExpectedGeneration = GenerationTracker.FindGeneration(Actor);
     if (!ReleaseBuffer->Emplace(FDeferredReleaseEntry{FWeakObjectPtr(Actor), ExpectedGeneration, true})) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::DeferredQueueFull, TEXT("Deferred release ring buffer is full or uninitialized"))
         );
     }
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /**
@@ -63,32 +63,32 @@ TGameStatusResult<void> FPoolDeferredDispatcher::EnqueueDeferredRelease(
  * @param GenerationTracker 世代追踪器只读引用
  * @return 成功入队返回 Success，队列满/已停机、对象无效或为 AActor 返回 Failure
  */
-TGameStatusResult<void> FPoolDeferredDispatcher::EnqueueDeferredRelease(
+TGameResult<void> FPoolDeferredDispatcher::EnqueueDeferredRelease(
     UObject* Object,
     const FPoolGenerationTracker& GenerationTracker
 ) {
     if (Object == nullptr || !IsValid(Object)) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::InvalidInstance, TEXT("UObject is null or marked as garbage"))
         );
     }
     if (Object->IsA<AActor>()) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::InvalidClass, TEXT("AActor instances must use ReleaseActorDeferred"))
         );
     }
     if (!bAccepting.load(std::memory_order_acquire) || !ReleaseBuffer.IsValid()) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::InvalidContext, TEXT("Deferred release dispatcher is not accepting"))
         );
     }
     const uint32 ExpectedGeneration = GenerationTracker.FindGeneration(Object);
     if (!ReleaseBuffer->Emplace(FDeferredReleaseEntry{FWeakObjectPtr(Object), ExpectedGeneration, false})) {
-        return TGameStatusResult<void>::Failure(
+        return TGameResult<void>::Failure(
             FGameError::Make(Game::ModuleId::Pool, Game::PoolErrorCodes::DeferredQueueFull, TEXT("Deferred release ring buffer is full or uninitialized"))
         );
     }
-    return TGameStatusResult<void>::Success();
+    return TGameResult<void>::Success();
 }
 
 /**
@@ -121,7 +121,7 @@ int32 FPoolDeferredDispatcher::ProcessDeferredReleases(
         if (!IsValid(RawObject)) {
             continue;
         }
-        const TGameStatusResult<void> ReleaseResult = Entry.bIsActor
+        const TGameResult<void> ReleaseResult = Entry.bIsActor
             ? ActorManager.ReleaseActor(Cast<AActor>(RawObject))
             : ObjectManager.ReleaseObject(RawObject);
         if (ReleaseResult.IsSuccess()) {

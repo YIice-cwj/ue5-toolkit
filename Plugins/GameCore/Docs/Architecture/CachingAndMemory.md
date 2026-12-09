@@ -1,7 +1,7 @@
 # GameCore 缓存与内存管理架构
 
 本架构文档阐述 `GameCore` 底座提供的核心缓存与高性能内存管理设施：
-1. **三策略版本化缓存（`FVersionedCache`）**：Eager 全量预热 / Lazy 惰性填充 / LRU（基于 Clock 二次机会原子热度位）自适应、代次守卫与指针稳定化；
+1. **三策略版本化缓存（`TVersionedCache`）**：Eager 全量预热 / Lazy 惰性填充 / LRU（基于 Clock 二次机会原子热度位）自适应、代次守卫与指针稳定化；
 2. **底层高性能内存与容器原语**：`FLinearArena` 线性内存池、`FScopedFrameScratchpad` 帧局部暂存器、`TFixedBlockAllocator` 定长小块无碎片池、`TScratchArray` 帧局部动态数组、`TSlotMap` 紧凑实体槽位表与 `TRewindSnapshotBuffer` 确定性回放缓冲区。
 
 > **组件解耦与迁移提示**：
@@ -9,7 +9,7 @@
 
 ---
 
-## 1. 三策略版本化缓存 (`FVersionedCache`)
+## 1. 三策略版本化缓存 (`TVersionedCache`)
 
 在游戏运行时（尤其是配置数据、计算管线、复合数据查询中），不同数据规模对缓存的需求差异极大：
 - **微小数据量（< 100 行）**：全量预热（Eager）开销极小且单次查询即最快；

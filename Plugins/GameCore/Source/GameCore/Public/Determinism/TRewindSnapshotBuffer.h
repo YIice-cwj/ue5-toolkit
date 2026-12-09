@@ -6,8 +6,9 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Misc/Optional.h"
 #include "Templates/Function.h"
+#include <new>
+#include <type_traits>
 
 /**
  * @brief 模板化定长历史快照环形缓冲区
@@ -34,7 +35,6 @@ public:
         double Timestamp = 0.0;
         uint64 FrameSequence = 0ULL;
         TSnapshot State{};
-        bool bValid = false;
     };
 
 public:
@@ -79,8 +79,14 @@ public:
     template <typename... Args>
     TSnapshot& EmplaceSnapshot(double Timestamp, uint64 FrameSequence, Args&&... InArgs) {
         const uint32 Slot = PrepareNextSlot(Timestamp, FrameSequence);
-        Entries[Slot].State = TSnapshot(Forward<Args>(InArgs)...);
-        return Entries[Slot].State;
+        TSnapshot& Target = Entries[Slot].State;
+        if constexpr (std::is_trivially_destructible_v<TSnapshot>) {
+            new (&Target) TSnapshot(Forward<Args>(InArgs)...);
+        } else {
+            Target.~TSnapshot();
+            new (&Target) TSnapshot(Forward<Args>(InArgs)...);
+        }
+        return Target;
     }
 
     /**
@@ -94,11 +100,11 @@ public:
         }
 
         const FSnapshotEntry& Newest = Entries[HeadIndex];
-        if (Newest.bValid && FrameSequence <= Newest.FrameSequence) {
+        if (FrameSequence <= Newest.FrameSequence) {
             const uint64 SequenceDelta = Newest.FrameSequence - FrameSequence;
             if (SequenceDelta < static_cast<uint64>(ValidCount)) {
                 const uint32 DirectSlot = (HeadIndex + Capacity - static_cast<uint32>(SequenceDelta)) & Mask;
-                if (Entries[DirectSlot].bValid && Entries[DirectSlot].FrameSequence == FrameSequence) {
+                if (Entries[DirectSlot].FrameSequence == FrameSequence) {
                     return &Entries[DirectSlot].State;
                 }
             }
@@ -106,7 +112,7 @@ public:
 
         for (int32 Offset = 0; Offset < ValidCount; ++Offset) {
             const uint32 Slot = (HeadIndex + Capacity - static_cast<uint32>(Offset)) & Mask;
-            if (Entries[Slot].bValid && Entries[Slot].FrameSequence == FrameSequence) {
+            if (Entries[Slot].FrameSequence == FrameSequence) {
                 return &Entries[Slot].State;
             }
         }
@@ -134,7 +140,7 @@ public:
      * @return 存在有效快照返回只读指针，否则返回 nullptr
      */
     [[nodiscard]] const TSnapshot* PeekLatestSnapshot() const {
-        if (ValidCount == 0 || !Entries[HeadIndex].bValid) {
+        if (ValidCount == 0) {
             return nullptr;
         }
         return &Entries[HeadIndex].State;
@@ -164,9 +170,6 @@ public:
         }
 
         const uint32 TailIndex = (HeadIndex + Capacity - static_cast<uint32>(ValidCount - 1)) & Mask;
-        if (!Entries[TailIndex].bValid) {
-            return nullptr;
-        }
         return &Entries[TailIndex].State;
     }
 
@@ -264,11 +267,32 @@ public:
     }
 
     /**
-     * @brief 清空快照缓冲区
+     * @brief 回滚裁剪指定帧号之后的所有未来预测历史快照
+     * @param TargetFrameSequence 目标保留的最大帧序号（保留 <= TargetFrameSequence 的历史帧）
+     * @return 被回滚剔除的未来快照数量
+     */
+    int32 RewindToFrame(uint64 TargetFrameSequence) noexcept {
+        int32 RemovedCount = 0;
+        while (ValidCount > 0 && Entries[HeadIndex].FrameSequence > TargetFrameSequence) {
+            if constexpr (!std::is_trivially_destructible_v<TSnapshot>) {
+                Entries[HeadIndex].State = TSnapshot{};
+            }
+            HeadIndex = (HeadIndex + Capacity - 1) & Mask;
+            --ValidCount;
+            ++RemovedCount;
+        }
+        return RemovedCount;
+    }
+
+    /**
+     * @brief 清空快照缓冲区并释放非平凡载荷状态
      */
     void Clear() noexcept {
-        for (uint32 Index = 0; Index < Capacity; ++Index) {
-            Entries[Index].bValid = false;
+        if constexpr (!std::is_trivially_destructible_v<TSnapshot>) {
+            for (int32 Offset = 0; Offset < ValidCount; ++Offset) {
+                const uint32 Slot = (HeadIndex + Capacity - static_cast<uint32>(Offset)) & Mask;
+                Entries[Slot].State = TSnapshot{};
+            }
         }
         HeadIndex = Capacity - 1;
         ValidCount = 0;
@@ -283,7 +307,7 @@ private:
      */
     uint32 PrepareNextSlot(double Timestamp, uint64 FrameSequence) noexcept {
         double SafeTimestamp = FMath::IsFinite(Timestamp) ? Timestamp : 0.0;
-        if (ValidCount > 0 && Entries[HeadIndex].bValid && SafeTimestamp < Entries[HeadIndex].Timestamp) {
+        if (ValidCount > 0 && SafeTimestamp < Entries[HeadIndex].Timestamp) {
             SafeTimestamp = Entries[HeadIndex].Timestamp;
         }
 
@@ -291,7 +315,6 @@ private:
 
         Entries[HeadIndex].Timestamp = SafeTimestamp;
         Entries[HeadIndex].FrameSequence = FrameSequence;
-        Entries[HeadIndex].bValid = true;
 
         if (ValidCount < static_cast<int32>(Capacity)) {
             ++ValidCount;

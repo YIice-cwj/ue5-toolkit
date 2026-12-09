@@ -19,7 +19,7 @@ struct GAMECORE_API FPseudoRandomDistribution {
     GENERATED_BODY()
 
 public:
-    static constexpr int32 MAX_FAILURE_STREAK = 1000000;
+    static constexpr int32 MaxFailureStreak = 1000000;
 
 public:
     FPseudoRandomDistribution() = default;
@@ -97,6 +97,12 @@ public:
 
 private:
     /**
+     * @brief 当外部序列化或编辑器修改 NominalProbability 时自动刷新内部双精度常数缓存
+     * @return 最新的有效双精度步长常数 C
+     */
+    double EnsureConstantUpToDate() const noexcept;
+
+    /**
      * @brief 精确计算给定 PRD 递增步长常数 C 对应的长期宏观期望概率
      * @param ConstantC 递增步长常数 C
      * @return 对应的宏观期望成功概率
@@ -104,7 +110,7 @@ private:
     static double EvaluateEffectiveProbability(double ConstantC) noexcept;
 
 private:
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "GameCore|Random", meta = (AllowPrivateAccess = "true"))
+    UPROPERTY(EditAnywhere, SaveGame, BlueprintReadOnly, Category = "GameCore|Random", meta = (AllowPrivateAccess = "true", ClampMin = "0.0", ClampMax = "1.0"))
     float NominalProbability = 0.0f;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "GameCore|Random", meta = (AllowPrivateAccess = "true"))
@@ -114,4 +120,5 @@ private:
     int32 FailureStreak = 0;
 
     mutable double PreciseIncrementConstant = 0.0;
+    mutable float CachedNominalProbability = -1.0f;
 };

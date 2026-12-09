@@ -57,7 +57,7 @@ bool FGamePoolTelemetryHitMissTest::RunTest([[maybe_unused]] const FString& Para
     TestEqual(TEXT("预热后空闲Actor为2"), PrewarmedSnapshot.TotalIdleCount, 2);
     TestEqual(TEXT("预热后借出为0"), PrewarmedSnapshot.TotalAcquires, int64(0));
 
-    TGameStatusResult<AGamePoolableTestActor*> Acq1 =
+    TGameResult<AGamePoolableTestActor*> Acq1 =
         Subsystem->AcquireActor<AGamePoolableTestActor>(AGamePoolableTestActor::StaticClass());
     TestTrue(TEXT("第1次借出成功"), Acq1.IsSuccess());
 
@@ -67,7 +67,7 @@ bool FGamePoolTelemetryHitMissTest::RunTest([[maybe_unused]] const FString& Para
     TestEqual(TEXT("第1次借出穿透为0"), Snapshot1.CacheMisses, int64(0));
     TestEqual(TEXT("第1次命中率为100%"), Snapshot1.GetHitRatePercentage(), 100.0f);
 
-    TGameStatusResult<AGamePoolableTestActor*> Acq2 =
+    TGameResult<AGamePoolableTestActor*> Acq2 =
         Subsystem->AcquireActor<AGamePoolableTestActor>(AGamePoolableTestActor::StaticClass());
     TestTrue(TEXT("第2次借出成功"), Acq2.IsSuccess());
 
@@ -77,7 +77,7 @@ bool FGamePoolTelemetryHitMissTest::RunTest([[maybe_unused]] const FString& Para
     TestEqual(TEXT("第2次借出穿透为0"), Snapshot2.CacheMisses, int64(0));
     TestEqual(TEXT("第2次命中率为100%"), Snapshot2.GetHitRatePercentage(), 100.0f);
 
-    TGameStatusResult<AGamePoolableTestActor*> Acq3 =
+    TGameResult<AGamePoolableTestActor*> Acq3 =
         Subsystem->AcquireActor<AGamePoolableTestActor>(AGamePoolableTestActor::StaticClass());
     TestTrue(TEXT("第3次借出成功（池空新生成）"), Acq3.IsSuccess());
 
@@ -99,7 +99,7 @@ bool FGamePoolTelemetryHitMissTest::RunTest([[maybe_unused]] const FString& Para
     }
 
     Subsystem->PrewarmObjectPool(UGamePoolableTestObject::StaticClass(), 1);
-    const TGameStatusResult<UGamePoolableTestObject*> ObjHit =
+    const TGameResult<UGamePoolableTestObject*> ObjHit =
         Subsystem->AcquireObject<UGamePoolableTestObject>(UGamePoolableTestObject::StaticClass());
     TestTrue(TEXT("UObject 预热命中借出成功"), ObjHit.IsSuccess());
     TestEqual(TEXT("UObject 命中后累计命中数为 3"), Subsystem->GetTelemetrySnapshot().CacheHits, int64(3));
@@ -138,7 +138,7 @@ bool FGamePoolTelemetryResetTest::RunTest([[maybe_unused]] const FString& Parame
     Subsystem->ClearAllPools();
     Subsystem->ResetTelemetry();
 
-    TGameStatusResult<UGamePoolableTestObject*> ObjRes =
+    TGameResult<UGamePoolableTestObject*> ObjRes =
         Subsystem->AcquireObject<UGamePoolableTestObject>(UGamePoolableTestObject::StaticClass());
     TestTrue(TEXT("借出UObject成功"), ObjRes.IsSuccess());
 
@@ -210,7 +210,7 @@ bool FGamePoolTelemetryEvictionTrackingTest::RunTest([[maybe_unused]] const FStr
     TestEqual(TEXT("淘汰后空闲数降为1"), AfterEviction.TotalIdleCount, 1);
     TestEqual(TEXT("淘汰后活跃数仍为0"), AfterEviction.TotalActiveCount, 0);
 
-    TGameStatusResult<AGamePoolableTestActor*> HitRes =
+    TGameResult<AGamePoolableTestActor*> HitRes =
         Subsystem->AcquireActor<AGamePoolableTestActor>(AGamePoolableTestActor::StaticClass());
     TestTrue(TEXT("借出保留实例成功"), HitRes.IsSuccess());
 
@@ -220,7 +220,7 @@ bool FGamePoolTelemetryEvictionTrackingTest::RunTest([[maybe_unused]] const FStr
     TestEqual(TEXT("池空闲降为0"), HitSnapshot.TotalIdleCount, 0);
     TestEqual(TEXT("池活跃升为1"), HitSnapshot.TotalActiveCount, 1);
 
-    TGameStatusResult<AGamePoolableTestActor*> MissRes =
+    TGameResult<AGamePoolableTestActor*> MissRes =
         Subsystem->AcquireActor<AGamePoolableTestActor>(AGamePoolableTestActor::StaticClass());
     TestTrue(TEXT("再次借出新生成成功"), MissRes.IsSuccess());
 
@@ -270,11 +270,11 @@ bool FGamePoolTelemetryScopedAndDeferredTest::RunTest([[maybe_unused]] const FSt
     Subsystem->ResetTelemetry();
 
     {
-        TGameStatusResult<TScopedPoolRental<AGamePoolableTestActor>> ScopedActor =
+        TGameResult<TScopedPoolRental<AGamePoolableTestActor>> ScopedActor =
             Subsystem->AcquireScopedActor<AGamePoolableTestActor>(AGamePoolableTestActor::StaticClass());
         TestTrue(TEXT("RAII借出Actor成功"), ScopedActor.IsSuccess());
 
-        TGameStatusResult<TScopedPoolRental<UGamePoolableTestObject>> ScopedObj =
+        TGameResult<TScopedPoolRental<UGamePoolableTestObject>> ScopedObj =
             Subsystem->AcquireScopedObject<UGamePoolableTestObject>(UGamePoolableTestObject::StaticClass());
         TestTrue(TEXT("RAII借出Object成功"), ScopedObj.IsSuccess());
 
@@ -288,7 +288,7 @@ bool FGamePoolTelemetryScopedAndDeferredTest::RunTest([[maybe_unused]] const FSt
     TestEqual(TEXT("跳出作用域后活跃实例自动降为0"), OutScope.TotalActiveCount, 0);
     TestEqual(TEXT("跳出作用域后空闲实例自动升为2"), OutScope.TotalIdleCount, 2);
 
-    TGameStatusResult<AGamePoolableTestActor*> AcqDeferred =
+    TGameResult<AGamePoolableTestActor*> AcqDeferred =
         Subsystem->AcquireActor<AGamePoolableTestActor>(AGamePoolableTestActor::StaticClass());
     TestTrue(TEXT("借出用于延迟归还的Actor成功"), AcqDeferred.IsSuccess());
 

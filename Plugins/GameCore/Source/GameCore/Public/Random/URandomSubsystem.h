@@ -21,9 +21,9 @@ class GAMECORE_API URandomSubsystem : public UWorldSubsystem {
     GENERATED_BODY()
 
 public:
-    static constexpr uint32 ARCHIVE_MAGIC = FGameRandomManager::ARCHIVE_MAGIC;
-    static constexpr uint32 ARCHIVE_VERSION = FGameRandomManager::ARCHIVE_VERSION;
-    static constexpr int32 MAX_IMPORT_STREAMS = FGameRandomManager::MAX_IMPORT_STREAMS;
+    static constexpr uint32 ArchiveMagic = FGameRandomManager::ArchiveMagic;
+    static constexpr uint32 ArchiveVersion = FGameRandomManager::ArchiveVersion;
+    static constexpr int32 MaxImportStreams = FGameRandomManager::MaxImportStreams;
 
 public:
     /**
@@ -118,20 +118,57 @@ public:
      */
     bool ImportStreams(FArchive& Ar);
 
+    /**
+     * @brief 蓝图接口：在指定通道上按单精度概率执行伯努利掷骰判定
+     * @param ChannelName 业务通道名
+     * @param Probability 成功概率 [0.0, 1.0]
+     * @return 命中返回 true
+     */
+    UFUNCTION(BlueprintCallable, Category = "GameCore|Random")
+    bool RollChanceInChannel(FName ChannelName, float Probability);
+
+    /**
+     * @brief 蓝图接口：在指定通道内生成闭区间 [Min, Max] 均匀随机整数
+     * @param ChannelName 业务通道名
+     * @param Min 区间下界
+     * @param Max 区间上界
+     * @return 随机整数
+     */
+    UFUNCTION(BlueprintCallable, Category = "GameCore|Random")
+    int32 RandRangeInChannel(FName ChannelName, int32 Min, int32 Max);
+
+    /**
+     * @brief 蓝图接口：在指定通道内生成区间 [Min, Max] 均匀随机浮点数
+     * @param ChannelName 业务通道名
+     * @param Min 区间下界
+     * @param Max 区间上界
+     * @return 随机浮点数
+     */
+    UFUNCTION(BlueprintCallable, Category = "GameCore|Random")
+    float FRandRangeInChannel(FName ChannelName, float Min, float Max);
+
+    /**
+     * @brief 蓝图接口：使用 32 位整数种子重置或初始化指定通道随机流
+     * @param ChannelName 业务通道名
+     * @param Seed 32 位有符号整数种子
+     */
+    UFUNCTION(BlueprintCallable, Category = "GameCore|Random")
+    void InitializeStreamFromInt32Seed(FName ChannelName, int32 Seed);
+
 public:
     /**
      * @brief 获取随机子系统引用（要求 WorldContextObject 必须关联有效 UWorld，否则触发 checkf；不确定有效时请用 GetPtr）
      * @param WorldContextObject 世界上下文对象
      * @return 子系统引用
      */
-    static URandomSubsystem& Get(const UObject* WorldContextObject);
+    [[nodiscard]] static URandomSubsystem& Get(const UObject* WorldContextObject);
 
     /**
      * @brief 安全获取随机子系统指针（上下文无效返回 nullptr）
      * @param WorldContextObject 世界上下文对象
      * @return 子系统指针
      */
-    static URandomSubsystem* GetPtr(const UObject* WorldContextObject);
+    [[nodiscard]] static URandomSubsystem* GetPtr(const UObject* WorldContextObject);
 
 private:
     FGameRandomManager Manager;

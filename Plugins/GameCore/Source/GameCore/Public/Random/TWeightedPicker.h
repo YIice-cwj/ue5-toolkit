@@ -44,6 +44,7 @@ public:
 
     /**
      * @brief 显式预构建底层 Vose 别名表（消除首次抽取时的惰性构建开销）
+     * @note 本方法非线程安全；若多个工作线程需并发调用只读的 TryPick/Pick，必须在派发前于单线程显式调用 Build()
      */
     void Build() const;
 
@@ -199,7 +200,7 @@ const typename TWeightedPicker<TValue>::ValueType* TWeightedPicker<TValue>::TryP
     }
 
     const int32 Column = Stream.RandRange(0, Entries.Num() - 1);
-    const double CoinToss = static_cast<double>(Stream.FRand());
+    const double CoinToss = Stream.DRand();
     const int32 ChosenIndex = (CoinToss < ProbabilityTable[Column]) ? Column : AliasTable[Column];
     return &Entries[ChosenIndex].Value;
 }
@@ -207,7 +208,7 @@ const typename TWeightedPicker<TValue>::ValueType* TWeightedPicker<TValue>::TryP
 template <typename TValue>
 const typename TWeightedPicker<TValue>::ValueType& TWeightedPicker<TValue>::Pick(FGameRandomStream& Stream) const {
     const ValueType* Picked = TryPick(Stream);
-    checkf(Picked != nullptr, TEXT("Attempted Pick() on an empty TWeightedPicker"));
+    checkf(Picked != nullptr, TEXT("【Random】禁止对空的 TWeightedPicker 调用 Pick()"));
     return *Picked;
 }
 

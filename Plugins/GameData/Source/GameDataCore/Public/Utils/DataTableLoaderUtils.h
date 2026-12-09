@@ -28,7 +28,7 @@ public:
      * @return 成功返回映射表，失败返回包含 Game::ModuleId::Data 与 Game::DataErrorCodes 的 StatusResult
      */
     template <typename TRowType>
-    [[nodiscard]] static TGameStatusResult<TMap<FName, TRowType>> LoadTableFromJson(const FString& FilePath);
+    [[nodiscard]] static TGameResult<TMap<FName, TRowType>> LoadTableFromJson(const FString& FilePath);
 
 private:
     /**
@@ -51,10 +51,10 @@ inline bool FDataTableLoaderUtils::TryExtractRowKey(const TSharedPtr<FJsonObject
 }
 
 template <typename TRowType>
-TGameStatusResult<TMap<FName, TRowType>> FDataTableLoaderUtils::LoadTableFromJson(const FString& FilePath) {
+TGameResult<TMap<FName, TRowType>> FDataTableLoaderUtils::LoadTableFromJson(const FString& FilePath) {
     if (!FPaths::FileExists(FilePath)) {
         GAME_LOG(Warning, TEXT("【数据表加载】JSON 文件不存在: %s"), *FilePath);
-        return TGameStatusResult<TMap<FName, TRowType>>::Failure(
+        return TGameResult<TMap<FName, TRowType>>::Failure(
             Game::ModuleId::Data,
             Game::DataErrorCodes::JsonFileNotFound,
             FString::Printf(TEXT("文件未找到: %s"), *FilePath)
@@ -64,7 +64,7 @@ TGameStatusResult<TMap<FName, TRowType>> FDataTableLoaderUtils::LoadTableFromJso
     FString JsonString;
     if (!FFileHelper::LoadFileToString(JsonString, *FilePath)) {
         GAME_LOG(Warning, TEXT("【数据表加载】无法读取文件内容: %s"), *FilePath);
-        return TGameStatusResult<TMap<FName, TRowType>>::Failure(
+        return TGameResult<TMap<FName, TRowType>>::Failure(
             Game::ModuleId::Data,
             Game::DataErrorCodes::JsonReadFailed,
             FString::Printf(TEXT("读取文件失败: %s"), *FilePath)
@@ -75,7 +75,7 @@ TGameStatusResult<TMap<FName, TRowType>> FDataTableLoaderUtils::LoadTableFromJso
     const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(JsonString);
     if (!FJsonSerializer::Deserialize(Reader, JsonParsed)) {
         GAME_LOG(Warning, TEXT("【数据表加载】JSON 格式解析失败: %s"), *FilePath);
-        return TGameStatusResult<TMap<FName, TRowType>>::Failure(
+        return TGameResult<TMap<FName, TRowType>>::Failure(
             Game::ModuleId::Data,
             Game::DataErrorCodes::JsonParseFailed,
             FString::Printf(TEXT("JSON 格式解析失败: %s"), *FilePath)
@@ -126,7 +126,7 @@ TGameStatusResult<TMap<FName, TRowType>> FDataTableLoaderUtils::LoadTableFromJso
 
     if (FailedCount > 0) {
         GAME_LOG(Error, TEXT("【数据表加载】%s 加载存在异常！成功: %d, 失败: %d。"), *CleanFileName, LoadedCount, FailedCount);
-        return TGameStatusResult<TMap<FName, TRowType>>::Failure(
+        return TGameResult<TMap<FName, TRowType>>::Failure(
             Game::ModuleId::Data,
             Game::DataErrorCodes::JsonRowValidationFailed,
             FString::Printf(TEXT("%s 加载失败: 共 %d 行中有 %d 处错误"), *CleanFileName, RowIndex, FailedCount)
@@ -138,5 +138,5 @@ TGameStatusResult<TMap<FName, TRowType>> FDataTableLoaderUtils::LoadTableFromJso
     } else {
         GAME_LOG(Log, TEXT("【数据表加载】成功从 %s 加载全部 %d 条数据"), *CleanFileName, LoadedCount);
     }
-    return TGameStatusResult<TMap<FName, TRowType>>::Success(MoveTemp(OutMap));
+    return TGameResult<TMap<FName, TRowType>>::Success(MoveTemp(OutMap));
 }

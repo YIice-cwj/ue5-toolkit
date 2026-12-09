@@ -6,11 +6,10 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Misc/ScopeRWLock.h"
+#include "HAL/CriticalSection.h"
+#include "Misc/ScopeLock.h"
 
 #include <atomic>
-
-class FCancellationTokenSource;
 
 /**
  * @brief 取消回调注销控制句柄（支持析构自动注销与主动解除）
@@ -63,7 +62,7 @@ private:
 };
 
 /**
- * @brief 内部取消共享状态（承载原子取消标志、读写锁与出锁派发列表）
+ * @brief 内部取消共享状态（承载原子取消标志、互斥锁与出锁派发列表）
  */
 class GAMECORE_API FCancellationState : public TSharedFromThis<FCancellationState> {
 public:
@@ -104,7 +103,7 @@ public:
 
 private:
     std::atomic<bool> bCancelled{false};
-    mutable FRWLock Lock;
+    mutable FCriticalSection Lock;
     TArray<FCallbackEntry> Callbacks;
     uint64 NextCallbackId = 1;
 };

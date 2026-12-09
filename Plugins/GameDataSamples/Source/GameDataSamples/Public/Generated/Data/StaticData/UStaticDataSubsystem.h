@@ -54,7 +54,7 @@ public:
      * 实现思路：冷启动优先读 .bin 通道，magic/版本/CRC 任一不符或表缺失即整体回落 JSON 通道；
      * 命令行 -GameStaticDataChannel=json 可强制 JSON 通道（Cold-Start 基准与双通道对拍用）。
      */
-    [[nodiscard]] TGameStatusResult<void> LoadAllStaticData(bool bAsync = false);
+    [[nodiscard]] TGameResult<void> LoadAllStaticData(bool bAsync = false);
 
     /**
      * @brief 查询静态数据是否已全部加载成功
@@ -69,7 +69,7 @@ public:
      *
      * 实现思路：热更的数据源即磁盘 JSON，故直接走 JSON 通道，不经 .bin（避免读到落后于 JSON 的旧档）。
      */
-    [[nodiscard]] TGameStatusResult<void> ReloadAllStaticData();
+    [[nodiscard]] TGameResult<void> ReloadAllStaticData();
 
     /**
      * @brief 获取当前数据版本号
@@ -127,7 +127,7 @@ public:
      *
      * 实现思路：逐域从 JSON 装载本地容器（与运行期同源）→ 登记生成式读写器 → 逐域写入仓库 → 整体导出至内容目录。
      */
-    [[nodiscard]] static TGameStatusResult<void> ExportStaticDataBin();
+    [[nodiscard]] static TGameResult<void> ExportStaticDataBin();
 
     /**
      * @brief 静态数据重载完成事件（业务层可绑定此事件作废已缓存数据）
@@ -141,7 +141,7 @@ private:
      * @param bAsync 是否异步执行（冷启动为 false 消除竞态；热更恒为 true）
      * @return 成功返回 Success，失败返回含 Game::DataErrorCodes 的 Failure
      */
-    [[nodiscard]] TGameStatusResult<void> BeginReloadFlow(bool bPreferBin, bool bAsync);
+    [[nodiscard]] TGameResult<void> BeginReloadFlow(bool bPreferBin, bool bAsync);
 
     /**
      * @brief 原子提交新快照（发布 + 释放门闩 + 广播，零主线程深拷贝）

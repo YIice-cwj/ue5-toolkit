@@ -1,21 +1,15 @@
 /**
  * @file FListenerHub.h
- * @brief 中央监听总线（单例）：跨动态库稳定类型指纹 + Copy-on-Write 回调快照
+ * @brief 中央监听总线（单例）：跨动态库稳定编译期类型指纹 + Copy-on-Write 回调快照
  *
  * 设计思路：
  * - 事件按 FName 存储于 TSharedPtr<FEventBase>（共享所有权），复用 FObserverSubscription RAII 守卫；
- * - 类型安全：以 GAME_TYPE_FINGERPRINT 编译期类型签名的 64 位稳定哈希作 TypeID（跨 DLL/dylib 一致，
- *   非 RTTI），叠加载荷 sizeof 一致性双指纹断言，将哈希碰撞从理论可能压至可忽略；
- * - 并发：每个事件持 COW 回调快照，Emit 仅在拷贝快照指针的瞬态持读锁（~20ns）、出锁后遍历，
- *   **回调与遍历全程零锁**，天然支持回调内再次 Subscribe / Emit；条目显式携带唯一 SubscriptionId
- *   （TFunction 无可靠 ==，退订只能按 ID 匹配）；
- * - 铁律：**永不在任何锁内调用用户代码**——快照拷贝点一律
- *   "瞬态读锁拷贝指针、立即出锁"；
- * - 派发模型边界（与 FNotificationDispatcher 区分）：
- *   FListenerHub::Emit 采用**调用线程同步直派（COW 快照遍历）**，适用于无状态锁持有的瞬态领域事件广播；
- *   而 FValueObserver / FConfigRegistry 因内部持有状态写锁，采用 FNotificationDispatcher **全局 FIFO 队列延后排空**，
- *   确保状态提交顺序严格一致且绝不持锁回调；
- * - 未注册事件：Subscribe 自动创建；Emit 静默忽略。
+ * - 类型安全：以编译期类型签名的 64 位稳定哈希作 TypeID（跨同编译器 DLL/dylib 一致），
+ *   叠加载荷 sizeof 一致性双指纹断言，将哈希碰撞压至可忽略；
+ * - 并发：基于 TCowListenerList 维护 COW 快照与每条订阅的原子 bActive 守卫；
+ *   Emit 仅瞬态持读锁抓取快照指针，出锁后零锁遍历，且退订后的条目立即可见停发；
+ * - 生命周期：最后一个监听者退订后自动回收空事件通道，防止动态通道名无界膨胀；
+ * - 未注册事件：Subscribe 自动创建（空回调直接返回非活跃守卫而不污染通道）；Emit 静默返回 false。
  */
 
 #pragma once
@@ -24,12 +18,12 @@
 #include "Misc/ScopeRWLock.h"
 
 #include "Listener/FObserverSubscription.h"
+#include "Listener/TCowListenerList.h"
+#include "Logging/GameCoreLog.h"
 #include "Types/FGameTypeFingerprint.h"
 
-GAMECORE_API DECLARE_LOG_CATEGORY_EXTERN(LogGameListenerHub, Log, All);
-
 /**
- * @brief 中央监听总线（函数局部静态单例：C++11 线程安全初始化，无堆分配）
+ * @brief 中央监听总线（函数局部静态单例：线程安全初始化，支持模块卸载重置）
  */
 class GAMECORE_API FListenerHub {
 public:
@@ -40,17 +34,17 @@ public:
     static FListenerHub& Get();
 
     /**
-     * @brief 注册事件监听（事件不存在则自动创建；若同名事件已注册为不同载荷类型则记录 Error 日志并返回 IsActive()==false 的空守卫）
+     * @brief 注册事件监听（事件不存在则自动创建；若同名事件已注册为不同载荷类型或参数无效则返回非活跃守卫）
      * @tparam T 载荷类型
      * @param EventName 事件名
-     * @param InListener 回调（收到载荷；回调内新增或退订自下一轮 Emit 起生效）
+     * @param InListener 回调（收到载荷；回调内新增或退订自下一轮 Emit 起生效，退订立即停发）
      * @return RAII 订阅守卫，业务方必须持有；析构守卫即注销
      */
     template<typename T>
-    TSharedRef<FObserverSubscription> Subscribe(const FName& EventName, TFunction<void(const T&)> InListener);
+    [[nodiscard]] TSharedRef<FObserverSubscription> Subscribe(const FName& EventName, TFunction<void(const T&)> InListener);
 
     /**
-     * @brief 触发事件广播（基于 COW 快照遍历；事件不存在或载荷双指纹不匹配时返回 false）
+     * @brief 触发事件广播（基于 COW 快照遍历；事件不存在或载荷双指纹不匹配时返回 false 并记录告警）
      * @tparam T 载荷类型
      * @param EventName 事件名
      * @param Payload 载荷
@@ -60,7 +54,7 @@ public:
     bool Emit(const FName& EventName, const T& Payload);
 
     /**
-     * @brief 清空重置所有已注册事件与监听器（专供单元测试、PIE 会话重置与模块生命周期清理）
+     * @brief 清空重置所有已注册事件与监听器（供单元测试、PIE 会话重置与模块关停清理）
      */
     void Reset();
 
@@ -99,7 +93,7 @@ public:
 
 private:
     /**
-     * @brief 类型擦除事件基类（继承观察者状态基类以复用 RAII 订阅守卫，构造期固化双指纹消除虚调用开销）
+     * @brief 类型擦除事件基类（复用 RAII 订阅守卫与双指纹校验）
      */
     class FEventBase : public FObserverStateBase {
     public:
@@ -122,15 +116,20 @@ private:
         [[nodiscard]] virtual int32 NumListeners() const = 0;
 
         /**
-         * @brief 获取载荷类型指纹（Emit 类型匹配校验，零虚函数开销）
-         * @return 跨动态库一致的 64 位类型哈希
+         * @brief 清空该事件通道下所有回调（出锁后调用以触发全条目失活与释放）
+         */
+        virtual void ResetAll() = 0;
+
+        /**
+         * @brief 获取载荷类型指纹
+         * @return 64 位编译期类型哈希
          */
         [[nodiscard]] constexpr uint64 GetPayloadTypeId() const noexcept {
             return PayloadTypeId;
         }
 
         /**
-         * @brief 获取载荷字节数（与类型指纹叠加的双指纹兜底，零虚函数开销）
+         * @brief 获取载荷字节数
          * @return 载荷 sizeof
          */
         [[nodiscard]] constexpr uint32 GetPayloadSize() const noexcept {
@@ -143,7 +142,7 @@ private:
     };
 
     /**
-     * @brief 类型化事件（持 COW 回调快照，并发读取安全）
+     * @brief 类型化事件通道（持 COW 回调列表，退订空通道自动回收）
      * @tparam T 载荷类型
      */
     template<typename T>
@@ -152,64 +151,100 @@ private:
         using FListener = TFunction<void(const T&)>;
 
         /**
-         * @brief 监听条目结构（包含唯一订阅 ID 与回调函数闭包）
+         * @brief 监听条目结构（含订阅 ID、原子活跃标记与回调闭包）
          */
         struct FHandlerEntry {
             uint64 SubscriptionId = 0;
+            std::atomic<bool> bActive{true};
             FListener Callback;
+
+            /**
+             * @brief 构造活跃监听条目
+             * @param InCallback 回调函数闭包
+             */
+            explicit FHandlerEntry(FListener InCallback)
+                : Callback(MoveTemp(InCallback)) {
+            }
+
+            /**
+             * @brief 移动构造函数
+             * @param Other 源监听条目
+             */
+            FHandlerEntry(FHandlerEntry&& Other) noexcept
+                : SubscriptionId(Other.SubscriptionId)
+                , bActive(Other.bActive.load(std::memory_order_relaxed))
+                , Callback(MoveTemp(Other.Callback)) {
+            }
         };
 
         /**
-         * @brief 默认构造函数：向基类注入当前载荷类型 T 的编译期双指纹
+         * @brief 构造类型化事件通道并绑定所属总线的通道清理钩子
+         * @param InEventName 事件名
+         * @param InOwnerHub 所属监听总线指针
          */
-        FEvent() noexcept
-            : FEventBase(Game::Core::GetTypeFingerprint<T>(), static_cast<uint32>(sizeof(T))) {
+        FEvent(FName InEventName, FListenerHub* InOwnerHub) noexcept
+            : FEventBase(Game::Core::GetTypeFingerprint<T>(), static_cast<uint32>(sizeof(T)))
+            , EventName(InEventName)
+            , OwnerHub(InOwnerHub) {
         }
 
         /**
-         * @brief 追加监听（写路径：拷贝快照 → 增删 → 原子替换）
-         * @param InListener 回调
+         * @brief 追加监听
+         * @param InListener 有效非空回调
          * @return 唯一订阅 ID
          */
-        uint64 AddListener(FListener InListener);
+        uint64 AddListener(FListener InListener) {
+            return Listeners.Add(FHandlerEntry(MoveTemp(InListener)));
+        }
 
         /**
-         * @brief 触发广播（仅拷贝快照瞬态持读锁，回调遍历零锁）
+         * @brief 触发广播（仅抓快照瞬间加读锁，遍历全程零锁且校验每条 bActive）
          * @param Payload 载荷
          */
-        void Broadcast(const T& Payload) const;
+        void Broadcast(const T& Payload) const {
+            const typename TCowListenerList<FHandlerEntry>::FSnapshotPtr Snapshot = Listeners.GetSnapshot();
+            if (!Snapshot.IsValid()) {
+                return;
+            }
+            for (const TSharedRef<FHandlerEntry, ESPMode::ThreadSafe>& Entry : *Snapshot) {
+                if (Entry->bActive.load(std::memory_order_acquire)) {
+                    Entry->Callback(Payload);
+                }
+            }
+        }
 
         /**
          * @brief 获取当前事件通道活跃监听者数量
          * @return 监听者数量
          */
         [[nodiscard]] int32 NumListeners() const override {
-            FReadScopeLock ReadLock(HandlersLock);
-            return Handlers.IsValid() ? Handlers->Num() : 0;
+            return Listeners.Num();
+        }
+
+        /**
+         * @brief 清空该通道所有监听者
+         */
+        void ResetAll() override {
+            Listeners.Reset();
         }
 
     private:
         /**
-         * @brief 按订阅 ID 从 COW 回调快照中移除对应事件监听条目
+         * @brief 按订阅 ID 移除对应监听条目；若通道变空则通知总线回收空通道
          * @param SubscriptionId 待移除的订阅 ID
          */
-        void RemoveListener(uint64 SubscriptionId) override;
+        void RemoveListener(uint64 SubscriptionId) override {
+            bool bIsEmptyNow = false;
+            if (Listeners.Remove(SubscriptionId, &bIsEmptyNow) && bIsEmptyNow && OwnerHub != nullptr) {
+                OwnerHub->TryPruneEmptyEvent(EventName, this);
+            }
+        }
 
     private:
-        mutable FRWLock HandlersLock;
-        TSharedPtr<const TArray<FHandlerEntry>> Handlers;
-        uint64 NextId = 0;
+        FName EventName;
+        FListenerHub* OwnerHub = nullptr;
+        TCowListenerList<FHandlerEntry> Listeners;
     };
-
-private:
-    /**
-     * @brief 获取事件（不存在则创建，类型指纹不一致时返回空并记录错误）
-     * @tparam T 载荷类型
-     * @param EventName 事件名
-     * @return 事件共享指针；类型不匹配返回空
-     */
-    template<typename T>
-    TSharedPtr<FEvent<T>> GetOrCreateEvent(const FName& EventName);
 
 private:
     FListenerHub() = default;
@@ -219,65 +254,38 @@ private:
     FListenerHub(FListenerHub&&) = delete;
     FListenerHub& operator=(FListenerHub&&) = delete;
 
+    /**
+     * @brief 获取或创建类型化事件通道（类型指纹不匹配时返回 nullptr 并输出错误日志）
+     * @tparam T 载荷类型
+     * @param EventName 事件名
+     * @return 事件共享指针
+     */
+    template<typename T>
+    TSharedPtr<FEvent<T>> GetOrCreateEvent(const FName& EventName);
+
+    /**
+     * @brief 尝试回收已空事件通道（仅当映射中仍指向 TargetEvent 且确认为空时移除，并在锁外释放通道）
+     * @param EventName 事件名
+     * @param TargetEvent 触发回收检查的事件指针
+     */
+    void TryPruneEmptyEvent(const FName& EventName, const FEventBase* TargetEvent);
+
+private:
     mutable FRWLock EventsLock;
     TMap<FName, TSharedPtr<FEventBase>> Events;
 };
 
 template<typename T>
-uint64 FListenerHub::FEvent<T>::AddListener(FListener InListener) {
-    if (!InListener) {
-        return 0;
-    }
-    FWriteScopeLock WriteLock(HandlersLock);
-    TArray<FHandlerEntry> Updated;
-    if (Handlers.IsValid()) {
-        Updated.Reserve(Handlers->Num() + 1);
-        Updated.Append(*Handlers);
-    } else {
-        Updated.Reserve(1);
-    }
-    const uint64 SubscriptionId = ++NextId;
-    Updated.Add(FHandlerEntry{SubscriptionId, MoveTemp(InListener)});
-    Handlers = MakeShared<const TArray<FHandlerEntry>>(MoveTemp(Updated));
-    return SubscriptionId;
-}
-
-template<typename T>
-void FListenerHub::FEvent<T>::Broadcast(const T& Payload) const {
-    TSharedPtr<const TArray<FHandlerEntry>> Snapshot;
-    {
-        FReadScopeLock ReadLock(HandlersLock);
-        Snapshot = Handlers;
-    }
-    if (!Snapshot.IsValid()) {
-        return;
-    }
-    for (const FHandlerEntry& Entry : *Snapshot) {
-        if (Entry.Callback) {
-            Entry.Callback(Payload);
-        }
-    }
-}
-
-template<typename T>
-void FListenerHub::FEvent<T>::RemoveListener(uint64 SubscriptionId) {
-    FWriteScopeLock WriteLock(HandlersLock);
-    if (!Handlers.IsValid()) {
-        return;
-    }
-    TArray<FHandlerEntry> Updated = *Handlers;
-    const int32 RemovedCount = Updated.RemoveAll([SubscriptionId](const FHandlerEntry& Entry) {
-        return Entry.SubscriptionId == SubscriptionId;
-    });
-    if (RemovedCount > 0) {
-        Handlers = MakeShared<const TArray<FHandlerEntry>>(MoveTemp(Updated));
-    }
-}
-
-template<typename T>
 TSharedRef<FObserverSubscription> FListenerHub::Subscribe(const FName& EventName, TFunction<void(const T&)> InListener) {
     const TSharedRef<FObserverSubscription> Subscription = MakeShared<FObserverSubscription>();
-    if (EventName.IsNone()) {
+    if (EventName.IsNone() || !InListener) {
+        GAMECORE_LOG(
+            LogGameCoreListener,
+            Warning,
+            TEXT("【事件总线】忽略无效订阅：事件名=[%s]，回调有效=%s"),
+            *EventName.ToString(),
+            InListener ? TEXT("是") : TEXT("否")
+        );
         return Subscription;
     }
     const TSharedPtr<FEvent<T>> Event = GetOrCreateEvent<T>(EventName);
@@ -299,9 +307,21 @@ bool FListenerHub::Emit(const FName& EventName, const T& Payload) {
             Event = *Found;
         }
     }
-    if (!Event.IsValid()
-        || Event->GetPayloadTypeId() != Game::Core::GetTypeFingerprint<T>()
+    if (!Event.IsValid()) {
+        return false;
+    }
+    if (Event->GetPayloadTypeId() != Game::Core::GetTypeFingerprint<T>()
         || Event->GetPayloadSize() != static_cast<uint32>(sizeof(T))) {
+        GAMECORE_LOG(
+            LogGameCoreListener,
+            Warning,
+            TEXT("【事件总线】Emit 事件 [%s] 载荷类型不匹配：已注册指纹=%llu(字节=%u)，本次传入指纹=%llu(字节=%zu)。"),
+            *EventName.ToString(),
+            Event->GetPayloadTypeId(),
+            Event->GetPayloadSize(),
+            Game::Core::GetTypeFingerprint<T>(),
+            sizeof(T)
+        );
         return false;
     }
     static_cast<const FEvent<T>*>(Event.Get())->Broadcast(Payload);
@@ -314,14 +334,17 @@ TSharedPtr<typename FListenerHub::FEvent<T>> FListenerHub::GetOrCreateEvent(cons
     if (TSharedPtr<FEventBase>* Existing = Events.Find(EventName)) {
         if ((*Existing)->GetPayloadTypeId() != Game::Core::GetTypeFingerprint<T>()
             || (*Existing)->GetPayloadSize() != static_cast<uint32>(sizeof(T))) {
-            UE_LOG(LogGameListenerHub, Error,
+            GAMECORE_LOG(
+                LogGameCoreListener,
+                Error,
                 TEXT("【事件总线】事件 [%s] 已注册为其他载荷类型，本次订阅已忽略（返回空守卫）。"),
-                *EventName.ToString());
+                *EventName.ToString()
+            );
             return nullptr;
         }
         return StaticCastSharedPtr<FEvent<T>>(*Existing);
     }
-    const TSharedPtr<FEvent<T>> Created = MakeShared<FEvent<T>>();
+    const TSharedPtr<FEvent<T>> Created = MakeShared<FEvent<T>>(EventName, this);
     Events.Add(EventName, Created);
     return Created;
 }

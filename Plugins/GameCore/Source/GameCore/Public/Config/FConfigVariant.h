@@ -1,6 +1,6 @@
 /**
  * @file FConfigVariant.h
- * @brief 配置类型擦除变体定义（单一职责 · 强类型支持 · 零堆分配）
+ * @brief 配置类型擦除变体定义与强类型写入结果码（标量零堆分配，FString 按字符串成员常规分配）
  */
 
 #pragma once
@@ -14,28 +14,34 @@
 namespace Game::Config {
 
 /**
- * @brief 配置类型擦除变体（支持常用标量、容器类型与引擎数学类型；最大成员 24B）
+ * @brief 配置类型擦除变体（支持常用标量、字符串、引擎数学类型与 GameplayTag）
  */
 using FConfigVariant = TVariant<bool, int32, int64, float, double, FString, FName, FVector, FRotator, FGameplayTag>;
 
 /**
- * @brief 从变体中按强类型获取目标数据指针
- * @tparam T 目标类型
- * @param InVariant 源配置变体
- * @return 指向内部具体类型的常量指针；若类型不匹配则返回 nullptr
+ * @brief 编译期判定类型 T 是否属于 FConfigVariant 支持的受限类型集合
+ * @tparam T 待检测类型
  */
-template<typename T>
-const T* FindVariantValue(const FConfigVariant& InVariant) {
-    return InVariant.TryGet<T>();
-}
+template <typename T>
+inline constexpr bool bIsSupportedConfigValue =
+    std::is_same_v<T, bool>
+    || std::is_same_v<T, int32>
+    || std::is_same_v<T, int64>
+    || std::is_same_v<T, float>
+    || std::is_same_v<T, double>
+    || std::is_same_v<T, FString>
+    || std::is_same_v<T, FName>
+    || std::is_same_v<T, FVector>
+    || std::is_same_v<T, FRotator>
+    || std::is_same_v<T, FGameplayTag>;
 
 /**
- * @brief 获取变体当前承载的具体类型名称
+ * @brief 获取变体当前承载的具体类型名静态字面量（零堆分配）
  * @param InVariant 源配置变体
- * @return 类型名字符串（如 "bool", "int32", "FString" 等）
+ * @return 类型名字面量（如 TEXT("bool")、TEXT("int32")、TEXT("FString") 等）
  */
-inline FString GetVariantTypeName(const FConfigVariant& InVariant) {
-    FString TypeName = TEXT("未知类型");
+[[nodiscard]] inline const TCHAR* GetVariantTypeName(const FConfigVariant& InVariant) noexcept {
+    const TCHAR* TypeName = TEXT("未知类型");
     Visit([&TypeName](const auto& Stored) {
         using FStoredType = std::decay_t<decltype(Stored)>;
         if constexpr (std::is_same_v<FStoredType, bool>) {
@@ -75,7 +81,7 @@ enum class ESetConfigResult : uint8 {
     Applied,
 
     /**
-     * @brief 写入被拒绝（目标键被标记为只读，如 Env.* 或 Shipping 下的 Dev.* 键）
+     * @brief 写入被拒绝（目标键被标记为只读，如 Env.* 或发布版下的 Dev.* 键）
      */
     RejectedReadOnly,
 };

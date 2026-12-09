@@ -9,6 +9,9 @@
 #if WITH_AUTOMATION_TESTS
 
 #include "Async/ParallelFor.h"
+#include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
 #include "Misc/AutomationTest.h"
 
 #include <atomic>
@@ -43,9 +46,8 @@ bool FCachedConfigHandleBasicTest::RunTest([[maybe_unused]] const FString& Param
     TestEqual(TEXT("SetConfig 必须成功写入"), SetResult, ESetConfigResult::Applied);
     TestEqual(TEXT("SetConfig 后句柄必须更新为最新值"), SpeedHandle.Get(), 750.0f);
 
-    const float ImplicitVal = SpeedHandle;
-    TestEqual(TEXT("隐式类型转换必须返回当前有效值"), ImplicitVal, 750.0f);
-    TestEqual(TEXT("解引用运算符必须返回当前有效值"), *SpeedHandle, 750.0f);
+    const float DerefVal = *SpeedHandle;
+    TestEqual(TEXT("解引用运算符必须返回当前有效值"), DerefVal, 750.0f);
     TestTrue(TEXT("相等运算符必须返回 true"), SpeedHandle == 750.0f);
     TestFalse(TEXT("不等运算符必须返回 false"), SpeedHandle != 750.0f);
 
@@ -179,7 +181,7 @@ bool FCachedConfigHandleConcurrencyAndAtomicTest::RunTest([[maybe_unused]] const
                 const FName Key = ScalarHandle.GetKey();
                 const bool bValid = ScalarHandle.IsValid();
                 const FString StrVal = StringHandle.Get();
-                if (bValid && (Key == KeyA || Key == KeyB) && Val >= -1.0f && !StrVal.IsEmpty()) {
+                if (bValid && (Key == KeyA || Key == KeyB) && Val >= 0.0f && !StrVal.IsEmpty()) {
                     ValidReads.fetch_add(1, std::memory_order_relaxed);
                 }
             }
@@ -200,6 +202,49 @@ bool FCachedConfigHandleConcurrencyAndAtomicTest::RunTest([[maybe_unused]] const
         TestEqual(TEXT("默认构造句柄 GetFallback 为 0"), DefaultUninit.GetFallback(), 0);
         DefaultUninit.Rebind(nullptr);
         TestFalse(TEXT("空状态句柄 Rebind(nullptr) 保持未绑定"), DefaultUninit.IsBound());
+    }
+
+    if (GEngine != nullptr) {
+        UGameInstance* GiA = NewObject<UGameInstance>(GEngine);
+        GiA->InitializeStandalone(FName(TEXT("CachedHandleWorldA")));
+        UGameInstance* GiB = NewObject<UGameInstance>(GEngine);
+        GiB->InitializeStandalone(FName(TEXT("CachedHandleWorldB")));
+
+        UWorld* WorldA = GiA->GetWorld();
+        UWorld* WorldB = GiB->GetWorld();
+        if (WorldA != nullptr && WorldB != nullptr) {
+            static const FName WorldIsoKey(TEXT("UnitTest.CachedHandle.WorldIsolation"));
+            FConfigRegistry::Get(WorldA).RegisterConfig<int32>(WorldIsoKey, 10);
+            FConfigRegistry::Get(WorldB).RegisterConfig<int32>(WorldIsoKey, 200);
+
+            TCachedConfigHandle<int32> WorldHandle(WorldIsoKey, -1, WorldA);
+            int32 WorldNotifyCount = 0;
+            int32 LastWorldNotifyValue = 0;
+            WorldHandle.SetOnChanged([&](int32 NewVal) {
+                ++WorldNotifyCount;
+                LastWorldNotifyValue = NewVal;
+            });
+
+            TestEqual(TEXT("绑定 WorldA 后初始值为 10"), WorldHandle.Get(), 10);
+            FConfigRegistry::Get(WorldA).SetConfig<int32>(WorldIsoKey, 25);
+            TestEqual(TEXT("WorldA 变更后句柄更新为 25"), WorldHandle.Get(), 25);
+            TestEqual(TEXT("WorldA 回调计数为 1"), WorldNotifyCount, 1);
+
+            WorldHandle.Rebind(WorldB);
+            TestEqual(TEXT("Rebind(WorldB) 后句柄立即同步为 WorldB 值 200"), WorldHandle.Get(), 200);
+
+            FConfigRegistry::Get(WorldA).SetConfig<int32>(WorldIsoKey, 999);
+            TestEqual(TEXT("Rebind 至 WorldB 后旧世界 WorldA 修改不会污染当前句柄值"), WorldHandle.Get(), 200);
+            TestEqual(TEXT("旧世界修改不触发已解绑旧回调"), WorldNotifyCount, 1);
+
+            FConfigRegistry::Get(WorldB).SetConfig<int32>(WorldIsoKey, 350);
+            TestEqual(TEXT("WorldB 修改正确触发新回调并更新为 350"), WorldHandle.Get(), 350);
+            TestEqual(TEXT("WorldB 回调计数累加为 2"), WorldNotifyCount, 2);
+            TestEqual(TEXT("最新回调收到 WorldB 值 350"), LastWorldNotifyValue, 350);
+        }
+
+        GiA->Shutdown();
+        GiB->Shutdown();
     }
 
     return true;
