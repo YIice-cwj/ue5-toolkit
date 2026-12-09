@@ -5,7 +5,7 @@
 [![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey.svg)]()
 [![Architecture](https://img.shields.io/badge/Architecture-Decoupled%20%26%20Modular-success.svg)]()
 
-**UEToolkit** 是面向 **Unreal Engine 5.1 ~ 5.8** 的通用模块化插件套件、工程规范体系与跨平台自动化工具链。16 个插件按 **Level 0 ~ 3** 单向分层，可单独引入，也可一键安装到任意 UE5 工程。
+**UEToolkit** 是面向 **Unreal Engine 5.1 ~ 5.8** 的通用模块化插件套件、工程规范体系与跨平台自动化工具链。17 个插件按 **Level 0 ~ 3** 单向分层，可单独引入，也可一键安装到任意 UE5 工程。
 
 ## 30 秒了解
 
@@ -29,6 +29,7 @@
 | GAS 绑定、属性集、ExecCalc、Cue 桥接 | [GameGameplay](Plugins/GameGameplay/README.md) | 业务层；默认含表现桥接（公开依赖 GameFeedback，插件级启用 Niagara），纯逻辑无表现需求选 GameGameplayCore |
 | 打击感、顿帧、震屏、受击闪白、网络表现 | [GameFeedback](Plugins/GameFeedback/README.md) | 消息总线 + 独立能力组件 |
 | 关卡流转、加载进度、就绪屏障 | [GameFlow](Plugins/GameFlow/README.md) | 三态流转 + 协程 / 蓝图等待 |
+| IMC 栈、模式仲裁、设备感知、输入缓冲、Tag 绑定 | [GameInput](Plugins/GameInput/README.md) | 策略内核 + 可插拔模式适配器，兼容 CommonUI |
 | Excel 配表、静态数据、分段存档、云存档 | [GameData](Plugins/GameData/README.md) | 含 GameDataCore 通用数据模块 |
 | WebSocket 长连接、心跳、重连、RPC | [GameNetService](Plugins/GameNetService/README.md) | 含 GameNetCore 线格式与传输契约 |
 | 局域网房间发现、OSS 会话、Travel 握手 | [GameNetSession](Plugins/GameNetSession/README.md) | 按需引入，纯单机项目可不装 |
@@ -49,6 +50,7 @@
 | 1 | [GameNetCore](Plugins/GameNetCore/README.md) | 16B 线格式、传输 / 序列化契约、内存回环 | GameCore, GameLogging |
 | 2 | [GameFeedback](Plugins/GameFeedback/README.md) | 打击感表现中枢、分层时间膨胀与网络派发 | GameCore, GameMessage, GameLogging, Niagara |
 | 2 | [GameFlow](Plugins/GameFlow/README.md) | 关卡流转状态机、代际就绪屏障与协程等待 | GameCore, GameLogging |
+| 2 | [GameInput](Plugins/GameInput/README.md) | EnhancedInput IMC 栈、模式仲裁、设备感知与动作缓冲 | GameCore, GameLogging |
 | 2 | [GameData](Plugins/GameData/README.md) | Excel 生成宿主与云存档门面（含 GameDataCore 模块） | GameCore, GameLogging, GameNetCore, GameNetService |
 | 2 | [GameNetService](Plugins/GameNetService/README.md) | WebSocket 长连接、心跳、重连与异步 RPC | GameNetCore, GameCore, GameMessage, GameLogging |
 | 2 | [GameNetSession](Plugins/GameNetSession/README.md) | 局域网 UDP 发现、OSS 会话与 Travel 握手 | GameNetCore, GameCore, GameLogging |
@@ -74,6 +76,7 @@
 | 1 | [GameNetCore](Plugins/GameNetCore/README.md) | 16B 报文头、粘包 / 半包解帧、传输与序列化契约、单机内存回环 | `FNetPacketHeader`、`FNetPacketCodec`、`INetTransport`、`FMockNetTransport` |
 | 2 | [GameFeedback](Plugins/GameFeedback/README.md) | 表现信号总线、震屏 / 顿帧 / 闪白 / VFX / 音效 / 触觉、分层时间膨胀、网络派发与预测去重 | `FGameFeedbackSignal`、`UGameFeedbackDefinition`、`UTimeDilationSubsystem`、`UGameFeedbackBlueprintLibrary` |
 | 2 | [GameFlow](Plugins/GameFlow/README.md) | 三态关卡流转、加权进度与遥测、代际就绪屏障、看门狗、协程 / 蓝图等待 | `ULoadingSubsystem`、`FLoadingBarrierToken`、`GameFlow::WaitLoadingComplete`、`UAsyncAction_WaitForLoadingComplete` |
+| 2 | [GameInput](Plugins/GameInput/README.md) | IMC 分层栈、三驱动模式仲裁、分屏/多 PIE 设备感知、Pawn 级输入缓冲、Tag 组合绑定 | `UGameInputSubsystem`、`UGameInputDeviceSubsystem`、`FInputBufferQueue`、`UGameInputBinderComponent` |
 | 2 | [GameData](Plugins/GameData/README.md) | Excel 生成宿主、静态数据仓库与快照（GameDataCore）、分段存档、云存档 RPC | `UGameCloudSaveSubsystem`、`USaveGameSubsystem`、`TStaticDataSnapshotStore` |
 | 2 | [GameNetService](Plugins/GameNetService/README.md) | WebSocket 长连接、心跳 RTT、退避重连、异步 RPC、消息总线桥接、远程日志转发 | `UGameNetServiceSubsystem`、`FNetReconnectPolicy`、`FNetHeartbeatKeeper`、`TNetRequestStructAwaiter` |
 | 2 | [GameNetSession](Plugins/GameNetSession/README.md) | 局域网 UDP 发现、OSS 会话适配、安全 Travel | `UGameNetSessionSubsystem`、`FLanBeaconBroadcaster`、`UNetTravelLibrary` |
@@ -96,6 +99,7 @@ graph TD
         GameData["GameData<br>生成代码宿主 / 云存档网络同步门面"]
         GameFeedback["GameFeedback<br>打击感表现中枢 / 网络派发 / 预测去重"]
         GameFlow["GameFlow<br>关卡流转状态机 / 代际就绪屏障 / 协程与蓝图等待"]
+        GameInput["GameInput<br>IMC 分层栈 / 模式仲裁 / 设备感知 / 动作缓冲 / Tag 绑定"]
         GameNetService["GameNetService<br>WebSocket 长连接 / 心跳 / 退避重连 / 异步 RPC / 日志转发"]
         GameNetSession["GameNetSession [按需]<br>零 SDK 局域网 UDP 发现 / OSS 会话 / Travel"]
     end
@@ -119,6 +123,7 @@ graph TD
     MyGame --> GameGameplay
     MyGame --> GameFeedback
     MyGame --> GameFlow
+    MyGame --> GameInput
     MyGame --> GameNetService
     MyGame --> GameNetSession
     GameDataSamples --> GameData
@@ -135,6 +140,8 @@ graph TD
     GameFeedback --> GameCore
     GameFlow --> GameCore
     GameFlow --> GameLogging
+    GameInput --> GameCore
+    GameInput --> GameLogging
     GameNetService --> GameNetCore
     GameNetService --> GameMessage
     GameNetSession --> GameNetCore
@@ -184,12 +191,12 @@ wget -qO- https://raw.githubusercontent.com/yiice/UEToolkit/main/.scripts/instal
 ```bash
 python3 .scripts/verify_install.py --project /path/to/EmptyProject
 python3 .scripts/verify_package.py --project /path/to/EmptyProject
-./.scripts/ci_local.sh              # 清理进程 → 文档校验 → Python 单测 → 编译 → 十三前缀测试 → 网络冒烟
+./.scripts/ci_local.sh              # 清理进程 → 文档校验 → Python 单测 → 编译 → 十四前缀测试 → 网络冒烟
 ./.scripts/ci_local.sh --skip-build # 复用已有二进制
 python3 .scripts/run_coverage.py    # Clang llvm-cov (C++ 插件) + stdlib trace (Tools/Excel) 覆盖率采集
 ```
 
-- 自动化覆盖 `Game.Asset` / `Game.Core` / `Game.Data` / `Game.Debug` / `Game.Feedback` / `Game.Flow` / `Game.Gameplay` / `Game.GameplayCore` / `Game.Logging` / `Game.Message` / `Game.Net` / `Game.Pool` / `Game.Spatial` 十三个前缀；
+- 自动化覆盖 `Game.Asset` / `Game.Core` / `Game.Data` / `Game.Debug` / `Game.Feedback` / `Game.Flow` / `Game.Gameplay` / `Game.GameplayCore` / `Game.Input` / `Game.Logging` / `Game.Message` / `Game.Net` / `Game.Pool` / `Game.Spatial` 十四个前缀；
 - 网络冒烟以 `-nullrhi` 起监听服务端与客户端，服务端施加带状态标签的 Buff，客户端确认标签复制到达后写 `Saved/NetSmoke/ClientResult.txt`；
 - 全部日志与结果归档到 `.memory/baseline/<时间戳>/`；覆盖率报告（Markdown / JSON / LCOV）输出至 `.memory/baseline/coverage_<时间戳>/`。
 - 托管 CI（`.github/workflows/ci-static.yml`）自动执行零引擎依赖门禁（文档校验、`Tools/Excel` 单测与行覆盖率、UE5/通用/Python 规范静态扫描）；完整引擎编译与 13 前缀自动化测试由本机 `.scripts/ci_local.sh` 承担。
@@ -198,7 +205,7 @@ python3 .scripts/run_coverage.py    # Clang llvm-cov (C++ 插件) + stdlib trace
 
 ```bash
 python3 .scripts/run_automation_tests.py                     # 7 个 SRP 解耦用例
-python3 .scripts/run_automation_tests.py --all               # 十三前缀全量回归
+python3 .scripts/run_automation_tests.py --all               # 十四前缀全量回归
 python3 .scripts/run_automation_tests.py --prefix Game.Core  # 追加前缀
 python3 .scripts/run_automation_tests.py --dry-run           # 仅打印命令行
 ```
@@ -235,6 +242,7 @@ UEToolkit/
 │   ├── GameGameplay/                # [Layer 3] GAS 业务绑定与引导组件
 │   ├── GameFeedback/                # [Layer 2] 打击感表现中枢 / 网络派发
 │   ├── GameFlow/                    # [Layer 2] 关卡流转状态机、代际就绪屏障与协程/蓝图等待原语
+│   ├── GameInput/                   # [Layer 2] IMC 分层栈、可插拔模式仲裁、设备感知、缓冲与 Tag 绑定
 │   ├── GameData/                    # [Layer 2] GameDataCore + 生成宿主双模块
 │   ├── GameDataSamples/             # [Layer 3] 示例域与 Profile 适配器（不随通用安装）
 │   ├── GameNetCore/                 # [Layer 1] 网络报文头契约 / 序列化器 / 单机内存回环

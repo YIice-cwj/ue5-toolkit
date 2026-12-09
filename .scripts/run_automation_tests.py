@@ -61,6 +61,7 @@ REGRESSION_PREFIXES = (
     "Game.Asset",
     "Game.Debug",
     "Game.Flow",
+    "Game.Input",
     "Game.Message",
     "Game.Pool",
     "Game.Spatial",

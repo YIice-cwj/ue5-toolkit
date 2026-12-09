@@ -17,6 +17,7 @@ INPUT                  = Plugins/GameAssetCore/Source/GameAssetCore/Public \
                          Plugins/GameFlow/Source/GameFlow/Public \
                          Plugins/GameGameplay/Source/GameGameplay/Public \
                          Plugins/GameGameplayCore/Source/GameGameplayCore/Public \
+                         Plugins/GameInput/Source/GameInput/Public \
                          Plugins/GameLogging/Source/GameLogging/Public \
                          Plugins/GameMessage/Source/GameMessage/Public \
                          Plugins/GameNetCore/Source/GameNetCore/Public \
