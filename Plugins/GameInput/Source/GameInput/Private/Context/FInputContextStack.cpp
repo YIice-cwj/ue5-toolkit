@@ -12,137 +12,64 @@ FInputContextHandle FInputContextStack::Acquire(const FInputContextRequest& Requ
         return FInputContextHandle();
     }
 
-    uint32 SlotIndex = 0u;
-    if (FreeLeaseIndices.Num() > 0) {
-        SlotIndex = FreeLeaseIndices.Pop(EAllowShrinking::No);
-    } else {
-        SlotIndex = static_cast<uint32>(LeaseSlots.AddDefaulted());
-    }
-
-    FLeaseSlot& Slot = LeaseSlots[static_cast<int32>(SlotIndex)];
-    Slot.bActive = true;
-    Slot.Sequence = NextSequence++;
-    Slot.Request = Request;
-    ++ActiveLeaseCount;
-    return FInputContextHandle(SlotIndex, Slot.Generation);
+    return LeaseSlots.Emplace(FContextLeaseRecord{ NextSequence++, Request });
 }
 
-bool FInputContextStack::Release(FInputContextHandle Handle) {
-    if (!Handle.IsValid()) {
-        return false;
+bool FInputContextStack::Release(FInputContextHandle Handle, uint32* OutReleasedContextKey) {
+    if (const FContextLeaseRecord* Record = LeaseSlots.Find(Handle)) {
+        if (OutReleasedContextKey != nullptr) {
+            *OutReleasedContextKey = Record->Request.ContextKey;
+        }
+        return LeaseSlots.Remove(Handle);
     }
-
-    const uint32 SlotIndex = Handle.GetIndex();
-    if (SlotIndex >= static_cast<uint32>(LeaseSlots.Num())) {
-        return false;
-    }
-
-    FLeaseSlot& Slot = LeaseSlots[static_cast<int32>(SlotIndex)];
-    if (!Slot.bActive || Slot.Generation != Handle.GetGeneration()) {
-        return false;
-    }
-
-    Slot.bActive = false;
-    Slot.Request = FInputContextRequest();
-    ++Slot.Generation;
-    if (Slot.Generation == 0u) {
-        Slot.Generation = 1u;
-    }
-    FreeLeaseIndices.Add(SlotIndex);
-    --ActiveLeaseCount;
-    return true;
+    return false;
 }
 
 bool FInputContextStack::IsHandleActive(FInputContextHandle Handle) const noexcept {
-    if (!Handle.IsValid()) {
-        return false;
-    }
-
-    const uint32 SlotIndex = Handle.GetIndex();
-    if (SlotIndex >= static_cast<uint32>(LeaseSlots.Num())) {
-        return false;
-    }
-
-    const FLeaseSlot& Slot = LeaseSlots[static_cast<int32>(SlotIndex)];
-    return Slot.bActive && Slot.Generation == Handle.GetGeneration();
+    return LeaseSlots.IsValidHandle(Handle);
 }
 
 FInputLayerSuspendHandle FInputContextStack::SuspendLayersUpTo(int32 MaxBlockedLayer) {
-    uint32 SlotIndex = 0u;
-    if (FreeSuspendIndices.Num() > 0) {
-        SlotIndex = FreeSuspendIndices.Pop(EAllowShrinking::No);
-    } else {
-        SlotIndex = static_cast<uint32>(SuspendSlots.AddDefaulted());
-    }
-
-    FSuspendSlot& Slot = SuspendSlots[static_cast<int32>(SlotIndex)];
-    Slot.bActive = true;
-    Slot.MaxBlockedLayer = MaxBlockedLayer;
-    ++ActiveSuspendCount;
-    return FInputLayerSuspendHandle(SlotIndex, Slot.Generation);
+    return SuspendSlots.Emplace(FSuspendRecord{ MaxBlockedLayer });
 }
 
 bool FInputContextStack::ReleaseLayerSuspend(FInputLayerSuspendHandle Handle) {
-    if (!Handle.IsValid()) {
-        return false;
-    }
-
-    const uint32 SlotIndex = Handle.GetIndex();
-    if (SlotIndex >= static_cast<uint32>(SuspendSlots.Num())) {
-        return false;
-    }
-
-    FSuspendSlot& Slot = SuspendSlots[static_cast<int32>(SlotIndex)];
-    if (!Slot.bActive || Slot.Generation != Handle.GetGeneration()) {
-        return false;
-    }
-
-    Slot.bActive = false;
-    Slot.MaxBlockedLayer = 0;
-    ++Slot.Generation;
-    if (Slot.Generation == 0u) {
-        Slot.Generation = 1u;
-    }
-    FreeSuspendIndices.Add(SlotIndex);
-    --ActiveSuspendCount;
-    return true;
+    return SuspendSlots.Remove(Handle);
 }
 
 bool FInputContextStack::IsSuspendHandleActive(FInputLayerSuspendHandle Handle) const noexcept {
-    if (!Handle.IsValid()) {
-        return false;
-    }
-
-    const uint32 SlotIndex = Handle.GetIndex();
-    if (SlotIndex >= static_cast<uint32>(SuspendSlots.Num())) {
-        return false;
-    }
-
-    const FSuspendSlot& Slot = SuspendSlots[static_cast<int32>(SlotIndex)];
-    return Slot.bActive && Slot.Generation == Handle.GetGeneration();
+    return SuspendSlots.IsValidHandle(Handle);
 }
 
 bool FInputContextStack::HasActiveLayerSuspend() const noexcept {
-    return ActiveSuspendCount > 0;
+    return !SuspendSlots.IsEmpty();
+}
+
+int32 FInputContextStack::GetContextKeyLeaseCount(uint32 ContextKey) const noexcept {
+    if (ContextKey == 0u) {
+        return 0;
+    }
+
+    int32 Count = 0;
+    for (const FContextLeaseRecord& Record : LeaseSlots.GetDenseValues()) {
+        if (Record.Request.ContextKey == ContextKey) {
+            ++Count;
+        }
+    }
+    return Count;
 }
 
 int32 FInputContextStack::GetMaxSuspendedLayer() const noexcept {
-    if (ActiveSuspendCount <= 0) {
-        return MIN_int32;
-    }
-
     int32 MaxLayer = MIN_int32;
-    for (const FSuspendSlot& Slot : SuspendSlots) {
-        if (Slot.bActive && Slot.MaxBlockedLayer > MaxLayer) {
-            MaxLayer = Slot.MaxBlockedLayer;
-        }
+    for (const FSuspendRecord& Record : SuspendSlots.GetDenseValues()) {
+        MaxLayer = FMath::Max(MaxLayer, Record.MaxBlockedLayer);
     }
     return MaxLayer;
 }
 
 TArray<FInputContextEffectiveEntry> FInputContextStack::BuildEffectiveSet() const {
     TArray<FInputContextEffectiveEntry> Entries;
-    if (ActiveLeaseCount <= 0) {
+    if (LeaseSlots.IsEmpty()) {
         return Entries;
     }
 
@@ -155,52 +82,55 @@ TArray<FInputContextEffectiveEntry> FInputContextStack::BuildEffectiveSet() cons
         uint64 TopActiveSequence = 0u;
         int32 TopAnyPriority = MIN_int32;
         uint64 TopAnySequence = 0u;
+        FName TopAnyDebugOwner = NAME_None;
     };
 
-    TMap<uint32, FAggregateState> AggregatedByKey;
-    AggregatedByKey.Reserve(ActiveLeaseCount);
-
-    for (const FLeaseSlot& Slot : LeaseSlots) {
-        if (!Slot.bActive) {
-            continue;
+    TArray<FAggregateState, TInlineAllocator<16>> Aggregated;
+    auto FindOrAddAggregate = [&Aggregated](uint32 ContextKey) -> FAggregateState& {
+        for (FAggregateState& Item : Aggregated) {
+            if (Item.Entry.ContextKey == ContextKey) {
+                return Item;
+            }
         }
+        FAggregateState& Added = Aggregated.AddDefaulted_GetRef();
+        Added.Entry.ContextKey = ContextKey;
+        return Added;
+    };
+    auto IsHigherRank = [](int32 Priority, uint64 Sequence, int32 BestPriority, uint64 BestSequence) -> bool {
+        return Priority > BestPriority || (Priority == BestPriority && Sequence > BestSequence);
+    };
 
-        const int32 CombinedPriority = Slot.Request.LayerPriority + Slot.Request.SubPriority;
-        const bool bLeaseSuspended = bHasSuspend && Slot.Request.LayerPriority <= MaxSuspendedLayer;
+    for (const FContextLeaseRecord& Record : LeaseSlots.GetDenseValues()) {
+        const int32 CombinedPriority = Record.Request.LayerPriority + Record.Request.SubPriority;
+        const bool bLeaseSuspended = bHasSuspend && Record.Request.LayerPriority <= MaxSuspendedLayer;
 
-        FAggregateState& Aggregate = AggregatedByKey.FindOrAdd(Slot.Request.ContextKey);
-        Aggregate.Entry.ContextKey = Slot.Request.ContextKey;
+        FAggregateState& Aggregate = FindOrAddAggregate(Record.Request.ContextKey);
         ++Aggregate.Entry.TotalRefCount;
 
-        if (CombinedPriority > Aggregate.TopAnyPriority
-            || (CombinedPriority == Aggregate.TopAnyPriority && Slot.Sequence > Aggregate.TopAnySequence)) {
+        if (IsHigherRank(CombinedPriority, Record.Sequence, Aggregate.TopAnyPriority, Aggregate.TopAnySequence)) {
             Aggregate.TopAnyPriority = CombinedPriority;
-            Aggregate.TopAnySequence = Slot.Sequence;
-            if (Aggregate.Entry.ActiveRefCount == 0) {
-                Aggregate.Entry.TopDebugOwner = Slot.Request.DebugOwner;
-            }
+            Aggregate.TopAnySequence = Record.Sequence;
+            Aggregate.TopAnyDebugOwner = Record.Request.DebugOwner;
         }
 
         if (!bLeaseSuspended) {
             ++Aggregate.Entry.ActiveRefCount;
-            if (Aggregate.Entry.ActiveRefCount == 1
-                || CombinedPriority > Aggregate.TopActivePriority
-                || (CombinedPriority == Aggregate.TopActivePriority && Slot.Sequence > Aggregate.TopActiveSequence)) {
+            if (IsHigherRank(CombinedPriority, Record.Sequence, Aggregate.TopActivePriority, Aggregate.TopActiveSequence)) {
                 Aggregate.TopActivePriority = CombinedPriority;
-                Aggregate.TopActiveSequence = Slot.Sequence;
+                Aggregate.TopActiveSequence = Record.Sequence;
                 Aggregate.Entry.EffectivePriority = CombinedPriority;
-                Aggregate.Entry.HighestLayerPriority = Slot.Request.LayerPriority;
-                Aggregate.Entry.TopDebugOwner = Slot.Request.DebugOwner;
+                Aggregate.Entry.TopDebugOwner = Record.Request.DebugOwner;
             }
         }
     }
 
-    Entries.Reserve(AggregatedByKey.Num());
-    for (TPair<uint32, FAggregateState>& Pair : AggregatedByKey) {
-        FInputContextEffectiveEntry& Entry = Pair.Value.Entry;
+    Entries.Reserve(Aggregated.Num());
+    for (FAggregateState& Item : Aggregated) {
+        FInputContextEffectiveEntry& Entry = Item.Entry;
         Entry.bSuspended = (Entry.ActiveRefCount == 0);
         if (Entry.bSuspended) {
-            Entry.EffectivePriority = Pair.Value.TopAnyPriority;
+            Entry.EffectivePriority = Item.TopAnyPriority;
+            Entry.TopDebugOwner = Item.TopAnyDebugOwner;
         }
         Entries.Add(Entry);
     }
@@ -220,10 +150,6 @@ TArray<FInputContextEffectiveEntry> FInputContextStack::BuildEffectiveSet() cons
 
 void FInputContextStack::Reset() {
     LeaseSlots.Reset();
-    FreeLeaseIndices.Reset();
     SuspendSlots.Reset();
-    FreeSuspendIndices.Reset();
-    ActiveLeaseCount = 0;
-    ActiveSuspendCount = 0;
     NextSequence = 1u;
 }

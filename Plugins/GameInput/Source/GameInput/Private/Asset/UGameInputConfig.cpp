@@ -6,35 +6,37 @@
 #include "Asset/UGameInputConfig.h"
 
 #include "InputAction.h"
+#if WITH_EDITOR
+#include "Misc/DataValidation.h"
+#endif
 
 const UInputAction* UGameInputConfig::FindActionByTag(const FGameplayTag& ActionTag) const {
-    if (!ActionTag.IsValid()) {
-        return nullptr;
-    }
-
-    for (const FGameInputActionBindingEntry& Entry : ActionEntries) {
-        if (Entry.ActionTag == ActionTag) {
-            return Entry.InputAction.Get();
-        }
-    }
-    return nullptr;
+    const FGameInputActionBindingEntry* Entry = FindEntryPtrByTag(ActionTag);
+    return Entry != nullptr ? Entry->InputAction.Get() : nullptr;
 }
 
 bool UGameInputConfig::FindEntryByTag(
     const FGameplayTag& ActionTag,
     FGameInputActionBindingEntry& OutEntry
 ) const {
+    if (const FGameInputActionBindingEntry* Entry = FindEntryPtrByTag(ActionTag)) {
+        OutEntry = *Entry;
+        return true;
+    }
+    return false;
+}
+
+const FGameInputActionBindingEntry* UGameInputConfig::FindEntryPtrByTag(const FGameplayTag& ActionTag) const {
     if (!ActionTag.IsValid()) {
-        return false;
+        return nullptr;
     }
 
     for (const FGameInputActionBindingEntry& Entry : ActionEntries) {
         if (Entry.ActionTag == ActionTag) {
-            OutEntry = Entry;
-            return true;
+            return &Entry;
         }
     }
-    return false;
+    return nullptr;
 }
 
 bool UGameInputConfig::ValidateConfig(TArray<FString>& OutErrors) const {
@@ -59,9 +61,23 @@ bool UGameInputConfig::ValidateConfig(TArray<FString>& OutErrors) const {
             OutErrors.Add(FString::Printf(TEXT("Entry[%d]: InputAction is null."), Index));
         }
 
+        if (Entry.BoundTriggerEventsMask == 0u && !Entry.bAutoBufferOnTrigger) {
+            OutErrors.Add(FString::Printf(
+                TEXT("Entry[%d]: BoundTriggerEventsMask is empty while bAutoBufferOnTrigger is disabled."),
+                Index
+            ));
+        }
+
         if (Entry.bAutoBufferOnTrigger && Entry.DefaultBufferWindowSeconds <= 0.0f) {
             OutErrors.Add(FString::Printf(
                 TEXT("Entry[%d]: DefaultBufferWindowSeconds must be positive when bAutoBufferOnTrigger is enabled."),
+                Index
+            ));
+        }
+
+        if (Entry.bAutoBufferOnTrigger && Entry.AutoBufferTriggerEvent == ETriggerEvent::None) {
+            OutErrors.Add(FString::Printf(
+                TEXT("Entry[%d]: AutoBufferTriggerEvent cannot be None when bAutoBufferOnTrigger is enabled."),
                 Index
             ));
         }
@@ -69,3 +85,19 @@ bool UGameInputConfig::ValidateConfig(TArray<FString>& OutErrors) const {
 
     return OutErrors.Num() == 0;
 }
+
+#if WITH_EDITOR
+EDataValidationResult UGameInputConfig::IsDataValid(FDataValidationContext& Context) const {
+    Super::IsDataValid(Context);
+
+    TArray<FString> Errors;
+    if (!ValidateConfig(Errors)) {
+        for (const FString& Error : Errors) {
+            Context.AddError(FText::FromString(Error));
+        }
+        return EDataValidationResult::Invalid;
+    }
+
+    return EDataValidationResult::Valid;
+}
+#endif

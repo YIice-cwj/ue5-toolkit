@@ -6,6 +6,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/TSlotMap.h"
 #include "Core/GameInputTypes.h"
 
 /**
@@ -53,7 +54,7 @@ public:
      * @return 活跃租约总数
      */
     [[nodiscard]] int32 GetActiveLeaseCount() const noexcept {
-        return ActiveLeaseCount;
+        return ModeSlots.Num();
     }
 
     /**
@@ -82,9 +83,7 @@ public:
     void Reset();
 
 private:
-    struct FModeSlot {
-        uint32 Generation = 1u;
-        bool bActive = false;
+    struct FModeLeaseRecord {
         uint64 Sequence = 0u;
         FGameInputModeDesc Desc;
     };
@@ -93,8 +92,6 @@ private:
     FGameInputModeState BaseState;
     FGameInputModeState LastCommittedState;
     bool bHasCommittedState = false;
-    TArray<FModeSlot> Slots;
-    TArray<uint32> FreeIndices;
-    int32 ActiveLeaseCount = 0;
+    TSlotMap<FModeLeaseRecord, FInputModeTag> ModeSlots;
     uint64 NextSequence = 1u;
 };

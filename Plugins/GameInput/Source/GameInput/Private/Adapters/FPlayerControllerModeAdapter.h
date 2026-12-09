@@ -34,12 +34,16 @@ public:
 
     /**
      * @brief 清空内部追踪的 Controller 与忽略边沿状态（用于切换驱动或 Reset）
-     * @param bResetControllerIgnoreFlags 若原 Controller 仍有效是否同步清理其忽略计数
      */
-    void Reset(bool bResetControllerIgnoreFlags = true);
+    void Reset();
 
 private:
     TWeakObjectPtr<APlayerController> LastControllerWeak;
+    bool bHasAppliedInputMode = false;
+    EGameInputMode AppliedMode = EGameInputMode::GameOnly;
+    bool bAppliedShowMouseCursor = false;
+    EMouseLockMode AppliedMouseLockMode = EMouseLockMode::LockAlways;
+    bool bAppliedHideCursorDuringCapture = true;
     bool bAppliedIgnoreMove = false;
     bool bAppliedIgnoreLook = false;
 };

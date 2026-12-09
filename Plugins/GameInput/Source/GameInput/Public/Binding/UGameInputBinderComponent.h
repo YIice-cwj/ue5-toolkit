@@ -5,7 +5,6 @@
 
 #pragma once
 
-#include "Asset/UGameInputConfig.h"
 #include "Buffer/FInputBufferQueue.h"
 #include "Components/ActorComponent.h"
 #include "Core/GameInputTypes.h"
@@ -17,6 +16,7 @@
 
 class UEnhancedInputComponent;
 class UGameInputConfig;
+struct FGameInputActionBindingEntry;
 
 /**
  * @brief Tag 驱动输入事件原生多播委托
@@ -86,23 +86,8 @@ public:
      * @param Config 输入 Tag 映射配置资产
      * @return 成功绑定至少零条及以上（输入有效）返回 true
      */
-    UFUNCTION(BlueprintCallable, Category = "GameInput|Binding")
+    UFUNCTION(BlueprintCallable, Category = "GameInput|Binding", meta = (DisplayName = "Bind To Input Component"))
     bool BindConfigToInputComponent(UEnhancedInputComponent* InputComponent, const UGameInputConfig* Config);
-
-    /**
-     * @brief 显式绑定单个 Tag 对应的特定触发阶段并记录句柄以便统一清理
-     * @param InputComponent 目标 EnhancedInputComponent
-     * @param Config 输入 Tag 映射配置资产
-     * @param ActionTag 目标动作标签
-     * @param TriggerEvent 触发阶段
-     * @return 成功绑定返回句柄；未找到组件或标签返回 Failure
-     */
-    TGameStatusResult<uint32> BindSingleActionByTag(
-        UEnhancedInputComponent* InputComponent,
-        const UGameInputConfig* Config,
-        const FGameplayTag& ActionTag,
-        ETriggerEvent TriggerEvent
-    );
 
     /**
      * @brief 解除当前组件追踪的全部输入绑定句柄
@@ -164,6 +149,28 @@ public:
     );
 
     /**
+     * @brief 只读窥视当前允许动作集合中的最优未过期缓冲条目（不移除）
+     * @param AllowedTags 允许匹配的动作标签集合
+     * @param OutEntry 输出匹配的缓冲条目拷贝
+     * @param ClockMode 时钟类型
+     * @return 存在未过期匹配记录返回 true
+     */
+    UFUNCTION(BlueprintPure, Category = "GameInput|Buffer")
+    bool PeekBestBufferedAction(
+        const FGameplayTagContainer& AllowedTags,
+        FBufferedInputEntry& OutEntry,
+        EGameInputClockMode ClockMode = EGameInputClockMode::RealTime
+    ) const;
+
+    /**
+     * @brief 按语义动作标签移除特定缓冲记录
+     * @param ActionTag 目标动作标签
+     * @return 移除的条目数
+     */
+    UFUNCTION(BlueprintCallable, Category = "GameInput|Buffer")
+    int32 ClearBufferedAction(const FGameplayTag& ActionTag);
+
+    /**
      * @brief 清空组件持有的全部动作缓冲记录
      */
     UFUNCTION(BlueprintCallable, Category = "GameInput|Buffer")
@@ -205,6 +212,7 @@ public:
     FOnGameInputTagAction OnTagActionEvent;
 
 private:
+    bool BindConfigEntry(UEnhancedInputComponent& InputComponent, const FGameInputActionBindingEntry& Entry);
     double ResolveClockTimeSeconds(EGameInputClockMode ClockMode) const;
     void DispatchTagActionEvent(
         const FGameplayTag& ActionTag,

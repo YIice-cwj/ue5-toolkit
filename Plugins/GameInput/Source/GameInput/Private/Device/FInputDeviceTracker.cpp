@@ -12,19 +12,18 @@ FInputDeviceTracker::FInputDeviceTracker(const FInputDeviceTrackerConfig& InConf
 }
 
 void FInputDeviceTracker::SetConfig(const FInputDeviceTrackerConfig& InConfig) {
+    auto SanitizeMin = [](double Value, double Fallback, double MinValue) {
+        return FMath::Max(MinValue, FMath::IsFinite(Value) ? Value : Fallback);
+    };
+
     Config.AnalogDeadZone = FMath::Clamp(
-        FMath::IsFinite(InConfig.AnalogDeadZone) ? InConfig.AnalogDeadZone : 0.25f,
+        static_cast<float>(SanitizeMin(InConfig.AnalogDeadZone, 0.25, 0.0)),
         0.0f,
         1.0f
     );
-    Config.MouseMoveThresholdPx = FMath::Max(
-        0.0f,
-        FMath::IsFinite(InConfig.MouseMoveThresholdPx) ? InConfig.MouseMoveThresholdPx : 16.0f
-    );
-    Config.SwitchCooldownSeconds = FMath::Max(
-        0.0,
-        FMath::IsFinite(InConfig.SwitchCooldownSeconds) ? InConfig.SwitchCooldownSeconds : 0.15
-    );
+    Config.MouseMoveThresholdPx = static_cast<float>(SanitizeMin(InConfig.MouseMoveThresholdPx, 16.0, 0.0));
+    Config.MouseAccumulationDecaySeconds = SanitizeMin(InConfig.MouseAccumulationDecaySeconds, 0.5, 0.0);
+    Config.SwitchCooldownSeconds = SanitizeMin(InConfig.SwitchCooldownSeconds, 0.15, 0.0);
 }
 
 bool FInputDeviceTracker::ProcessEvent(const FGameInputDeviceEvent& Event) {
@@ -36,18 +35,11 @@ bool FInputDeviceTracker::ProcessEvent(const FGameInputDeviceEvent& Event) {
         if (!FMath::IsFinite(Event.AnalogAbsValue) || FMath::Abs(Event.AnalogAbsValue) < Config.AnalogDeadZone) {
             return false;
         }
-    } else if (Event.EventType == EGameInputRawEventType::MouseMove) {
-        if (!FMath::IsFinite(Event.MouseDelta.X) || !FMath::IsFinite(Event.MouseDelta.Y)) {
-            return false;
-        }
-        const float StepDistance = static_cast<float>(Event.MouseDelta.Size());
-        AccumulatedMouseMovePx += StepDistance;
-        if (ActiveDeviceType != EGameInputDeviceType::KeyboardMouse
-            && ActiveDeviceType != EGameInputDeviceType::Unknown
-            && AccumulatedMouseMovePx < Config.MouseMoveThresholdPx) {
-            return false;
-        }
         AccumulatedMouseMovePx = 0.0f;
+    } else if (Event.EventType == EGameInputRawEventType::MouseMove) {
+        if (!EvaluateMouseMove(Event)) {
+            return false;
+        }
     } else {
         AccumulatedMouseMovePx = 0.0f;
     }
@@ -116,6 +108,32 @@ void FInputDeviceTracker::Reset() {
     ActiveGamepadFamily = EGameGamepadFamily::None;
     LastSwitchReason = NAME_None;
     LastSwitchTimeSeconds = -1000.0;
+    LastMouseMoveTimeSeconds = -1000.0;
     AccumulatedMouseMovePx = 0.0f;
     bHasEverSwitched = false;
+}
+
+bool FInputDeviceTracker::EvaluateMouseMove(const FGameInputDeviceEvent& Event) {
+    if (!FMath::IsFinite(Event.MouseDelta.X) || !FMath::IsFinite(Event.MouseDelta.Y)) {
+        return false;
+    }
+
+    const float StepDistance = static_cast<float>(Event.MouseDelta.Size());
+    if (StepDistance <= KINDA_SMALL_NUMBER) {
+        return false;
+    }
+
+    if (Config.MouseAccumulationDecaySeconds > 0.0
+        && (Event.TimestampSeconds - LastMouseMoveTimeSeconds) > Config.MouseAccumulationDecaySeconds) {
+        AccumulatedMouseMovePx = 0.0f;
+    }
+    LastMouseMoveTimeSeconds = Event.TimestampSeconds;
+
+    if (ActiveDeviceType == EGameInputDeviceType::KeyboardMouse) {
+        return false;
+    }
+
+    AccumulatedMouseMovePx += StepDistance;
+    return ActiveDeviceType == EGameInputDeviceType::Unknown
+        || AccumulatedMouseMovePx >= Config.MouseMoveThresholdPx;
 }

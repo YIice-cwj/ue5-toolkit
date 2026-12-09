@@ -7,6 +7,7 @@
 
 #if WITH_AUTOMATION_TESTS
 
+#include "HAL/PlatformTime.h"
 #include "Misc/AutomationTest.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
@@ -32,6 +33,8 @@ bool FGameInputContextStackPolicyTest::RunTest([[maybe_unused]] const FString& P
     TestFalse(TEXT("无层屏障时 HasActiveLayerSuspend 返回 false"), Stack.HasActiveLayerSuspend());
     TestEqual(TEXT("无层屏障时最大屏蔽层返回 MIN_int32"), Stack.GetMaxSuspendedLayer(), MIN_int32);
     TestEqual(TEXT("空栈有效集合为空"), Stack.BuildEffectiveSet().Num(), 0);
+    TestEqual(TEXT("ContextKey 为 0 时 GetContextKeyLeaseCount 返回 0"), Stack.GetContextKeyLeaseCount(0u), 0);
+    TestEqual(TEXT("空栈 GetContextKeyLeaseCount(1) 返回 0"), Stack.GetContextKeyLeaseCount(1u), 0);
 
     const FInputContextHandle Key1Base = Stack.Acquire(FInputContextRequest{
         1u,
@@ -54,6 +57,8 @@ bool FGameInputContextStackPolicyTest::RunTest([[maybe_unused]] const FString& P
 
     TestTrue(TEXT("Key1Base 句柄有效"), Stack.IsHandleActive(Key1Base));
     TestEqual(TEXT("当前活跃租约总数应为 3"), Stack.GetActiveLeaseCount(), 3);
+    TestEqual(TEXT("Key1 的 GetContextKeyLeaseCount 应为 2"), Stack.GetContextKeyLeaseCount(1u), 2);
+    TestEqual(TEXT("未登记 Key99 的 GetContextKeyLeaseCount 应为 0"), Stack.GetContextKeyLeaseCount(99u), 0);
 
     TArray<FInputContextEffectiveEntry> Effective = Stack.BuildEffectiveSet();
     TestEqual(TEXT("聚合后应包含 2 个独立 ContextKey"), Effective.Num(), 2);
@@ -120,6 +125,42 @@ bool FGameInputContextStackPolicyTest::RunTest([[maybe_unused]] const FString& P
     Effective = Stack.BuildEffectiveSet();
     TestFalse(TEXT("Key1 无损恢复活跃"), Effective[1].bSuspended);
 
+    {
+        FInputContextStack TieBreakStack;
+        const FInputContextHandle TieKey2 = TieBreakStack.Acquire(FInputContextRequest{ 2u, 100, 0, TEXT("TieKey2") });
+        const FInputContextHandle TieKey1 = TieBreakStack.Acquire(FInputContextRequest{ 1u, 100, 0, TEXT("TieKey1") });
+        const TArray<FInputContextEffectiveEntry> TieSet = TieBreakStack.BuildEffectiveSet();
+        TestEqual(TEXT("同有效优先级时 ContextKey 升序排列（Key1 在前）"), TieSet[0].ContextKey, 1u);
+        TestEqual(TEXT("同有效优先级时 ContextKey 升序排列（Key2 在后）"), TieSet[1].ContextKey, 2u);
+
+        const FInputContextHandle Key1Active = TieBreakStack.Acquire(FInputContextRequest{ 1u, 300, 0, TEXT("ActiveHighLayer") });
+        const FInputContextHandle Key1BlockedHigher = TieBreakStack.Acquire(FInputContextRequest{ 1u, 100, 500, TEXT("BlockedHigherCombined") });
+        const FInputLayerSuspendHandle BlockCombat = TieBreakStack.SuspendLayersUpTo(200);
+        const TArray<FInputContextEffectiveEntry> MixedSet = TieBreakStack.BuildEffectiveSet();
+        TestEqual(TEXT("活跃租约胜出时首位为 Key1"), MixedSet[0].ContextKey, 1u);
+        TestFalse(TEXT("存在未屏蔽租约时 Key1 bSuspended 为 false"), MixedSet[0].bSuspended);
+        TestEqual(TEXT("未屏蔽租约主导时有效优先级为 300"), MixedSet[0].EffectivePriority, 300);
+        TestEqual(TEXT("存在未屏蔽租约时 TopDebugOwner 取未屏蔽胜出者"), MixedSet[0].TopDebugOwner, FName(TEXT("ActiveHighLayer")));
+
+        TieBreakStack.Release(Key1Active);
+        const TArray<FInputContextEffectiveEntry> AllBlockedSet = TieBreakStack.BuildEffectiveSet();
+        TestEqual(TEXT("全部租约屏蔽后按合并优先级排序首位仍为 Key1"), AllBlockedSet[0].ContextKey, 1u);
+        TestTrue(TEXT("全部租约屏蔽后 Key1 bSuspended 为 true"), AllBlockedSet[0].bSuspended);
+        TestEqual(TEXT("全部租约屏蔽后 EffectivePriority 取合并最高 600"), AllBlockedSet[0].EffectivePriority, 600);
+        TestEqual(TEXT("全部租约屏蔽后 TopDebugOwner 回落至最高优先级被屏蔽租约"), AllBlockedSet[0].TopDebugOwner, FName(TEXT("BlockedHigherCombined")));
+
+        TieBreakStack.Release(Key1BlockedHigher);
+        TieBreakStack.Release(TieKey1);
+        TieBreakStack.Release(TieKey2);
+        TieBreakStack.ReleaseLayerSuspend(BlockCombat);
+    }
+
+    TestEqual(
+        TEXT("非法层枚举 ToInputContextLayerPriority 回落 0"),
+        ToInputContextLayerPriority(static_cast<EGameInputContextLayer>(255)),
+        0
+    );
+
     const FInputContextHandle ReusedHandle = Stack.Acquire(FInputContextRequest{ 3u, 50, 0, TEXT("Reuse") });
     TestTrue(TEXT("槽位复用后生成新代际句柄"), ReusedHandle.IsValid());
     TestFalse(TEXT("旧 Key1Combat 代际句柄不可误判新槽位"), Stack.IsHandleActive(Key1Combat));
@@ -127,6 +168,20 @@ bool FGameInputContextStackPolicyTest::RunTest([[maybe_unused]] const FString& P
     Stack.Reset();
     TestEqual(TEXT("Reset 后租约归零"), Stack.GetActiveLeaseCount(), 0);
     TestEqual(TEXT("Reset 后有效集合为空"), Stack.BuildEffectiveSet().Num(), 0);
+    TestFalse(TEXT("TSlotMap Reset 后旧复用句柄自动代际失效"), Stack.IsHandleActive(ReusedHandle));
+
+    TArray<FInputContextHandle> BenchHandles;
+    for (uint32 KeyIdx = 1u; KeyIdx <= 8u; ++KeyIdx) {
+        BenchHandles.Add(Stack.Acquire(FInputContextRequest{ KeyIdx, 100, static_cast<int32>(KeyIdx), TEXT("Bench") }));
+    }
+    const double BenchStart = FPlatformTime::Seconds();
+    int32 AggregateSum = 0;
+    for (int32 Iter = 0; Iter < 1000; ++Iter) {
+        AggregateSum += Stack.BuildEffectiveSet().Num();
+    }
+    const double BenchElapsed = FPlatformTime::Seconds() - BenchStart;
+    TestEqual(TEXT("微基准累计有效条目总数一致"), AggregateSum, 8000);
+    TestTrue(TEXT("1000 次 8-IMC BuildEffectiveSet 应在 50ms 内完成"), BenchElapsed < 0.05);
     return true;
 }
 

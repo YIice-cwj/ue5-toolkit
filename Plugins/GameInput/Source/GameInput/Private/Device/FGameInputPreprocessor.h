@@ -143,6 +143,13 @@ public:
     static FGameInputDeviceEvent ClassifyMouseWheel(double TimestampSeconds);
 
     /**
+     * @brief 从名称标识特征推导手柄外观家族（未命中明确厂商时返回 None）
+     * @param IdentifierName 按键名或硬件设备标识名
+     * @return 识别出的手柄家族枚举
+     */
+    static EGameGamepadFamily ResolveGamepadFamilyFromName(FName IdentifierName);
+
+    /**
      * @brief 从按键名称特征推导手柄外观家族
      * @param Key 手柄按键
      * @return 识别出的手柄家族枚举
@@ -150,7 +157,7 @@ public:
     static EGameGamepadFamily ResolveGamepadFamily(const FKey& Key);
 
 private:
-    bool TryDispatchSlateEvent(const FSlateApplication& SlateApp, int32 UserIndex, const FGameInputDeviceEvent& Event) const;
+    void DispatchSlateEvent(const FSlateApplication& SlateApp, int32 UserIndex, const FGameInputDeviceEvent& Event) const;
 
 private:
     TWeakObjectPtr<UGameInputDeviceSubsystem> OwnerSubsystemWeak;

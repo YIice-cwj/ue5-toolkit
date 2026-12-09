@@ -7,11 +7,12 @@
 
 #include "CoreMinimal.h"
 #include "Context/FInputContextStack.h"
-#include "Context/FInputContextToken.h"
 #include "Core/GameInputTypes.h"
+#include "Core/TGameInputLeaseToken.h"
 #include "Device/FInputDeviceTracker.h"
+#include "Engine/TimerHandle.h"
+#include "InputCoreTypes.h"
 #include "Mode/FInputModeArbiter.h"
-#include "Mode/FInputModeToken.h"
 #include "Subsystems/LocalPlayerSubsystem.h"
 #include "Templates/SharedPointer.h"
 #include "Types/TGameResult.h"
@@ -20,8 +21,12 @@
 
 class APlayerController;
 class FEnhancedInputModeAdapter;
+class FInputContextEngineSync;
+class FInputOwnerLeaseRegistry;
 class FPlayerControllerModeAdapter;
 class UEnhancedInputLocalPlayerSubsystem;
+class UGameInputConfig;
+class UInputAction;
 class UInputMappingContext;
 class ULocalPlayer;
 
@@ -55,7 +60,8 @@ public:
      * @param PlayerController 本地玩家控制器指针
      * @return 子系统指针，非本地玩家或未就绪时返回 nullptr
      */
-    [[nodiscard]] static UGameInputSubsystem* GetFromController(const APlayerController* PlayerController);
+    UFUNCTION(BlueprintPure, Category = "GameInput|System")
+    static UGameInputSubsystem* GetFromController(const APlayerController* PlayerController);
 
     /**
      * @brief 初始化子系统并同步默认项目配置
@@ -108,28 +114,6 @@ public:
     );
 
     /**
-     * @brief 按句柄释放 IMC 租约（幂等安全）
-     * @param Handle 上下文租约句柄
-     * @return 成功释放返回 true
-     */
-    bool ReleaseContextByHandle(FInputContextHandle Handle);
-
-    /**
-     * @brief 按蓝图句柄释放 IMC 租约（幂等安全）
-     * @param Handle 蓝图句柄包装
-     * @return 成功释放返回 true
-     */
-    UFUNCTION(BlueprintCallable, Category = "GameInput|Context")
-    bool ReleaseContextHandle(const FGameInputBlueprintHandle& Handle);
-
-    /**
-     * @brief 检查上下文租约句柄当前是否活跃
-     * @param Handle 上下文租约句柄
-     * @return 活跃返回 true
-     */
-    [[nodiscard]] bool IsContextHandleActive(FInputContextHandle Handle) const;
-
-    /**
      * @brief 申请层屏障挂起指定语义层及以下全部 IMC（C++ RAII 令牌方式）
      * @param MaxBlockedLayer 被屏蔽的最高语义层级
      * @return 层屏障 RAII 令牌
@@ -149,28 +133,6 @@ public:
     );
 
     /**
-     * @brief 按句柄解除层屏障挂起
-     * @param Handle 层屏障句柄
-     * @return 成功解除返回 true
-     */
-    bool ReleaseLayerSuspendByHandle(FInputLayerSuspendHandle Handle);
-
-    /**
-     * @brief 按蓝图句柄解除层屏障挂起
-     * @param Handle 蓝图句柄包装
-     * @return 成功解除返回 true
-     */
-    UFUNCTION(BlueprintCallable, Category = "GameInput|Context")
-    bool ReleaseLayerSuspendHandle(const FGameInputBlueprintHandle& Handle);
-
-    /**
-     * @brief 检查层屏障句柄当前是否活跃
-     * @param Handle 层屏障句柄
-     * @return 活跃返回 true
-     */
-    [[nodiscard]] bool IsLayerSuspendHandleActive(FInputLayerSuspendHandle Handle) const;
-
-    /**
      * @brief 申请输入模式与光标租约（C++ RAII 令牌方式）
      * @param Desc 输入模式描述与仲裁优先级
      * @return 输入模式 RAII 令牌
@@ -187,26 +149,24 @@ public:
     FGameInputBlueprintHandle AcquireInputModeForOwner(UObject* Owner, const FGameInputModeDesc& Desc);
 
     /**
-     * @brief 按句柄释放输入模式租约
-     * @param Handle 输入模式句柄
-     * @return 成功释放返回 true
+     * @brief 统一按蓝图句柄内置类型释放对应输入租约（幂等安全）
+     * @param Handle 蓝图通用输入租约句柄包装
+     * @return 成功释放活跃租约返回 true
      */
-    bool ReleaseInputModeByHandle(FInputModeHandle Handle);
+    UFUNCTION(BlueprintCallable, Category = "GameInput|Handle")
+    bool ReleaseBlueprintHandle(const FGameInputBlueprintHandle& Handle);
 
     /**
-     * @brief 按蓝图句柄释放输入模式租约
-     * @param Handle 蓝图句柄包装
-     * @return 成功释放返回 true
+     * @brief 开启输入状态批量事务（可嵌套，暂缓引擎同步直至最外层提交）
      */
-    UFUNCTION(BlueprintCallable, Category = "GameInput|Mode")
-    bool ReleaseInputModeHandle(const FGameInputBlueprintHandle& Handle);
+    UFUNCTION(BlueprintCallable, Category = "GameInput|System")
+    void BeginInputBatch();
 
     /**
-     * @brief 检查输入模式租约句柄是否活跃
-     * @param Handle 输入模式句柄
-     * @return 活跃返回 true
+     * @brief 结束输入状态批量事务（最外层退出时一次性同步上下文与模式至引擎）
      */
-    [[nodiscard]] bool IsInputModeHandleActive(FInputModeHandle Handle) const;
+    UFUNCTION(BlueprintCallable, Category = "GameInput|System")
+    void EndInputBatch();
 
     /**
      * @brief 设置无活跃模式租约时的基础回落状态
@@ -257,6 +217,38 @@ public:
     }
 
     /**
+     * @brief 查询指定动作当前映射到玩家的物理按键列表（支持按当前活跃设备类型过滤）
+     * @param Action 目标输入动作资产
+     * @param bFilterByActiveDevice 是否仅返回匹配当前活跃设备类型的按键
+     * @return 匹配的物理按键列表
+     */
+    UFUNCTION(BlueprintPure, Category = "GameInput|Device")
+    TArray<FKey> QueryKeysForAction(const UInputAction* Action, bool bFilterByActiveDevice = true) const;
+
+    /**
+     * @brief 查询指定动作匹配当前活跃设备的首选物理按键（常用于 UI 图标显示）
+     * @param Action 目标输入动作资产
+     * @param bFilterByActiveDevice 是否按当前活跃设备类型过滤
+     * @return 首选物理按键，未找到时返回无效 FKey
+     */
+    UFUNCTION(BlueprintPure, Category = "GameInput|Device")
+    FKey QueryPrimaryKeyForAction(const UInputAction* Action, bool bFilterByActiveDevice = true) const;
+
+    /**
+     * @brief 按 ActionTag 从配置资产查询匹配当前活跃设备的首选物理按键
+     * @param Config 输入 Tag 配置资产
+     * @param ActionTag 动作语义标签
+     * @param bFilterByActiveDevice 是否按当前活跃设备类型过滤
+     * @return 首选物理按键，未找到时返回无效 FKey
+     */
+    UFUNCTION(BlueprintPure, Category = "GameInput|Device")
+    FKey QueryPrimaryKeyForTag(
+        const UGameInputConfig* Config,
+        const FGameplayTag& ActionTag,
+        bool bFilterByActiveDevice = true
+    ) const;
+
+    /**
      * @brief 投递物理设备事件至当前本地玩家的防抖状态机（支持外部单测直接驱动）
      * @param Event 纯数据输入事件
      * @return 触发了设备或家族切换返回 true
@@ -279,7 +271,7 @@ public:
 
     /**
      * @brief 主动将当前上下文栈与模式状态全量重放到引擎
-     * @return 引擎子系统可用并完成重放返回 Success，否则返回 Failure
+     * @return 引擎子系统与 PlayerInput 可用并完成重放返回 Success，否则返回 Failure
      */
     TGameStatusResult<void> ReplayToEngine();
 
@@ -301,7 +293,7 @@ public:
      * @return 诊断快照结构体
      */
     UFUNCTION(BlueprintPure, Category = "GameInput|Debug")
-    FGameInputDebugSnapshot BuildDebugSnapshot();
+    FGameInputDebugSnapshot BuildDebugSnapshot() const;
 
     /**
      * @brief 原生输入模式变更委托（在 External 驱动模式下供外部桥接层订阅）
@@ -326,26 +318,33 @@ public:
     FOnGameInputDeviceChanged OnInputDeviceChanged;
 
 private:
-    struct FOwnerContextLease {
-        TWeakObjectPtr<UObject> OwnerWeak;
-        FInputContextHandle Handle;
-    };
+    friend void Game::Input::Detail::ReleaseLease(UGameInputSubsystem* Subsystem, FInputContextHandle Handle);
+    friend void Game::Input::Detail::ReleaseLease(UGameInputSubsystem* Subsystem, FInputLayerSuspendHandle Handle);
+    friend void Game::Input::Detail::ReleaseLease(UGameInputSubsystem* Subsystem, FInputModeHandle Handle);
+    friend bool Game::Input::Detail::IsLeaseActive(const UGameInputSubsystem* Subsystem, FInputContextHandle Handle) noexcept;
+    friend bool Game::Input::Detail::IsLeaseActive(const UGameInputSubsystem* Subsystem, FInputLayerSuspendHandle Handle) noexcept;
+    friend bool Game::Input::Detail::IsLeaseActive(const UGameInputSubsystem* Subsystem, FInputModeHandle Handle) noexcept;
 
-    struct FOwnerSuspendLease {
-        TWeakObjectPtr<UObject> OwnerWeak;
-        FInputLayerSuspendHandle Handle;
-    };
+    FInputContextHandle AcquireContextInternal(
+        UInputMappingContext* Context,
+        EGameInputContextLayer Layer,
+        int32 SubPriority,
+        FName DebugOwner
+    );
+    FInputLayerSuspendHandle AcquireLayerSuspendInternal(EGameInputContextLayer MaxBlockedLayer);
+    FInputModeHandle AcquireInputModeInternal(const FGameInputModeDesc& Desc);
 
-    struct FOwnerModeLease {
-        TWeakObjectPtr<UObject> OwnerWeak;
-        FInputModeHandle Handle;
-    };
+    bool ReleaseContextByHandle(FInputContextHandle Handle);
+    bool ReleaseLayerSuspendByHandle(FInputLayerSuspendHandle Handle);
+    bool ReleaseInputModeByHandle(FInputModeHandle Handle);
 
-private:
-    uint32 RegisterOrFindContextKey(UInputMappingContext* Context);
+    void HandlePostGarbageCollect();
+    void RequestSyncContexts();
+    void RequestSyncMode(bool bForceReapply);
     void SyncContextsToEngine();
     void SyncModeToEngine(bool bForceReapply);
     void SchedulePendingReplayIfNeeded();
+    void ClearPendingReplay();
     bool IsPrimaryLocalPlayer() const;
     UEnhancedInputLocalPlayerSubsystem* GetEnhancedInputSubsystem() const;
     void BroadcastDeviceChangedIfNeeded(bool bChanged);
@@ -358,17 +357,22 @@ private:
     FInputModeArbiter ModeArbiter;
     FInputDeviceTracker DeviceTracker;
 
-    TMap<uint32, int32> AppliedContextPriorities;
+    TSharedPtr<FInputContextEngineSync> ContextEngineSync;
     TSharedPtr<FPlayerControllerModeAdapter> PlayerControllerAdapter;
     TSharedPtr<FEnhancedInputModeAdapter> EnhancedInputAdapter;
+    TSharedPtr<FInputOwnerLeaseRegistry> OwnerLeaseRegistry;
 
-    TArray<FOwnerContextLease> OwnerContextLeases;
-    TArray<FOwnerSuspendLease> OwnerSuspendLeases;
-    TArray<FOwnerModeLease> OwnerModeLeases;
+    FDelegateHandle PostGarbageCollectHandle;
+    TWeakObjectPtr<UWorld> PendingReplayWorldWeak;
+    FTimerHandle PendingReplayTimerHandle;
+
+    int32 BatchDepth = 0;
+    bool bBatchContextDirty = false;
+    bool bBatchModeDirty = false;
+    bool bBatchForceModeReapply = false;
 
     EGameInputModeDriver ActiveModeDriver = EGameInputModeDriver::PlayerController;
     bool bIgnorePressedKeysOnContextChange = true;
     bool bEnforceSplitScreenPlayerZeroCursorOnly = true;
     bool bSplitScreenCursorSuppressed = false;
-    bool bPendingReplayScheduled = false;
 };

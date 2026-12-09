@@ -5,6 +5,8 @@
 
 #include "Binding/UGameInputBinderComponent.h"
 
+#include "Asset/UGameInputConfig.h"
+#include "Binding/FGameInputBindingUtils.h"
 #include "Config/UGameInputSettings.h"
 #include "Core/InputErrorCodes.h"
 #include "Engine/World.h"
@@ -13,11 +15,7 @@
 #include "HAL/PlatformTime.h"
 
 UGameInputBinderComponent::UGameInputBinderComponent()
-    : BufferQueue(
-        GetDefault<UGameInputSettings>() != nullptr
-            ? GetDefault<UGameInputSettings>()->DefaultBufferCapacity
-            : FInputBufferQueue::DefaultCapacity
-    ) {
+    : BufferQueue(GetDefault<UGameInputSettings>()->DefaultBufferCapacity) {
     PrimaryComponentTick.bCanEverTick = false;
 }
 
@@ -53,87 +51,75 @@ TGameStatusResult<int32> UGameInputBinderComponent::BindToInputComponent(
     BoundInputComponentWeak = InputComponent;
 
     int32 BoundEntryCount = 0;
-    TWeakObjectPtr<UGameInputBinderComponent> WeakSelf(this);
-
     for (const FGameInputActionBindingEntry& Entry : Config->ActionEntries) {
         if (!Entry.ActionTag.IsValid() || !IsValid(Entry.InputAction)) {
             continue;
         }
 
-        const FGameplayTag ActionTag = Entry.ActionTag;
-        const bool bAutoBuffer = Entry.bAutoBufferOnTrigger;
-        const float WindowSeconds = Entry.DefaultBufferWindowSeconds;
-        const int32 Priority = Entry.DefaultBufferPriority;
-        const EGameInputClockMode ClockMode = Entry.BufferClockMode;
-        const ETriggerEvent AutoBufferEvent = Entry.AutoBufferTriggerEvent;
-
-        const FEnhancedInputActionEventBinding& StartedBinding = InputComponent->BindActionValueLambda(
-            Entry.InputAction,
-            ETriggerEvent::Started,
-            [WeakSelf, ActionTag, bAutoBuffer, AutoBufferEvent, WindowSeconds, Priority, ClockMode](
-                const FInputActionValue& Value
-            ) {
-                if (UGameInputBinderComponent* Self = WeakSelf.Get()) {
-                    const bool bShouldBuffer = bAutoBuffer && AutoBufferEvent == ETriggerEvent::Started;
-                    Self->DispatchTagActionEvent(
-                        ActionTag,
-                        ETriggerEvent::Started,
-                        Value,
-                        bShouldBuffer,
-                        WindowSeconds,
-                        Priority,
-                        ClockMode
-                    );
-                }
-            }
-        );
-        BoundHandles.Add(StartedBinding.GetHandle());
-
-        const FEnhancedInputActionEventBinding& TriggeredBinding = InputComponent->BindActionValueLambda(
-            Entry.InputAction,
-            ETriggerEvent::Triggered,
-            [WeakSelf, ActionTag, bAutoBuffer, AutoBufferEvent, WindowSeconds, Priority, ClockMode](
-                const FInputActionValue& Value
-            ) {
-                if (UGameInputBinderComponent* Self = WeakSelf.Get()) {
-                    const bool bShouldBuffer = bAutoBuffer && AutoBufferEvent == ETriggerEvent::Triggered;
-                    Self->DispatchTagActionEvent(
-                        ActionTag,
-                        ETriggerEvent::Triggered,
-                        Value,
-                        bShouldBuffer,
-                        WindowSeconds,
-                        Priority,
-                        ClockMode
-                    );
-                }
-            }
-        );
-        BoundHandles.Add(TriggeredBinding.GetHandle());
-
-        const FEnhancedInputActionEventBinding& CompletedBinding = InputComponent->BindActionValueLambda(
-            Entry.InputAction,
-            ETriggerEvent::Completed,
-            [WeakSelf, ActionTag](const FInputActionValue& Value) {
-                if (UGameInputBinderComponent* Self = WeakSelf.Get()) {
-                    Self->DispatchTagActionEvent(
-                        ActionTag,
-                        ETriggerEvent::Completed,
-                        Value,
-                        false,
-                        0.0f,
-                        0,
-                        EGameInputClockMode::RealTime
-                    );
-                }
-            }
-        );
-        BoundHandles.Add(CompletedBinding.GetHandle());
-
-        ++BoundEntryCount;
+        if (BindConfigEntry(*InputComponent, Entry)) {
+            ++BoundEntryCount;
+        }
     }
 
     return TGameStatusResult<int32>::Success(BoundEntryCount);
+}
+
+bool UGameInputBinderComponent::BindConfigEntry(
+    UEnhancedInputComponent& InputComponent,
+    const FGameInputActionBindingEntry& Entry
+) {
+    const FGameplayTag ActionTag = Entry.ActionTag;
+    const bool bAutoBuffer = Entry.bAutoBufferOnTrigger;
+    const float WindowSeconds = Entry.DefaultBufferWindowSeconds;
+    const int32 Priority = Entry.DefaultBufferPriority;
+    const EGameInputClockMode ClockMode = Entry.BufferClockMode;
+    const ETriggerEvent AutoBufferEvent = Entry.AutoBufferTriggerEvent;
+
+    const uint8 AutoBufferBit = (bAutoBuffer && AutoBufferEvent != ETriggerEvent::None)
+        ? static_cast<uint8>(AutoBufferEvent)
+        : 0u;
+    const uint8 EffectiveMask = Entry.BoundTriggerEventsMask | AutoBufferBit;
+    if (EffectiveMask == 0u) {
+        return false;
+    }
+
+    static constexpr ETriggerEvent SupportedEvents[] = {
+        ETriggerEvent::Started,
+        ETriggerEvent::Triggered,
+        ETriggerEvent::Ongoing,
+        ETriggerEvent::Canceled,
+        ETriggerEvent::Completed
+    };
+
+    TWeakObjectPtr<UGameInputBinderComponent> WeakSelf(this);
+    for (const ETriggerEvent CandidateEvent : SupportedEvents) {
+        if ((EffectiveMask & static_cast<uint8>(CandidateEvent)) == 0u) {
+            continue;
+        }
+
+        const bool bShouldBuffer = bAutoBuffer && AutoBufferEvent == CandidateEvent;
+        const FEnhancedInputActionEventBinding& Binding = InputComponent.BindActionValueLambda(
+            Entry.InputAction,
+            CandidateEvent,
+            [WeakSelf, ActionTag, CandidateEvent, bShouldBuffer, WindowSeconds, Priority, ClockMode](
+                const FInputActionValue& Value
+            ) {
+                if (UGameInputBinderComponent* Self = WeakSelf.Get()) {
+                    Self->DispatchTagActionEvent(
+                        ActionTag,
+                        CandidateEvent,
+                        Value,
+                        bShouldBuffer,
+                        WindowSeconds,
+                        Priority,
+                        ClockMode
+                    );
+                }
+            }
+        );
+        BoundHandles.Add(Binding.GetHandle());
+    }
+    return true;
 }
 
 bool UGameInputBinderComponent::BindConfigToInputComponent(
@@ -143,82 +129,8 @@ bool UGameInputBinderComponent::BindConfigToInputComponent(
     return BindToInputComponent(InputComponent, Config).IsSuccess();
 }
 
-TGameStatusResult<uint32> UGameInputBinderComponent::BindSingleActionByTag(
-    UEnhancedInputComponent* InputComponent,
-    const UGameInputConfig* Config,
-    const FGameplayTag& ActionTag,
-    ETriggerEvent TriggerEvent
-) {
-    if (!IsValid(InputComponent)) {
-        return TGameStatusResult<uint32>::Failure(
-            Game::ModuleId::Input,
-            Game::InputErrorCodes::InputComponentNotFound,
-            TEXT("UEnhancedInputComponent is null or invalid.")
-        );
-    }
-    if (!IsValid(Config) || !ActionTag.IsValid()) {
-        return TGameStatusResult<uint32>::Failure(
-            Game::ModuleId::Input,
-            Game::InputErrorCodes::InvalidArgument,
-            TEXT("Invalid UGameInputConfig or ActionTag.")
-        );
-    }
-
-    FGameInputActionBindingEntry Entry;
-    if (!Config->FindEntryByTag(ActionTag, Entry) || !IsValid(Entry.InputAction)) {
-        return TGameStatusResult<uint32>::Failure(
-            Game::ModuleId::Input,
-            Game::InputErrorCodes::ActionNotFound,
-            FString::Printf(TEXT("ActionTag '%s' not found in config."), *ActionTag.ToString())
-        );
-    }
-
-    if (BoundInputComponentWeak.Get() != InputComponent) {
-        UnbindAll();
-        BoundInputComponentWeak = InputComponent;
-    }
-
-    TWeakObjectPtr<UGameInputBinderComponent> WeakSelf(this);
-    const bool bAutoBuffer = Entry.bAutoBufferOnTrigger && Entry.AutoBufferTriggerEvent == TriggerEvent;
-    const float WindowSeconds = Entry.DefaultBufferWindowSeconds;
-    const int32 Priority = Entry.DefaultBufferPriority;
-    const EGameInputClockMode ClockMode = Entry.BufferClockMode;
-
-    const FEnhancedInputActionEventBinding& Binding = InputComponent->BindActionValueLambda(
-        Entry.InputAction,
-        TriggerEvent,
-        [WeakSelf, ActionTag, TriggerEvent, bAutoBuffer, WindowSeconds, Priority, ClockMode](
-            const FInputActionValue& Value
-        ) {
-            if (UGameInputBinderComponent* Self = WeakSelf.Get()) {
-                Self->DispatchTagActionEvent(
-                    ActionTag,
-                    TriggerEvent,
-                    Value,
-                    bAutoBuffer,
-                    WindowSeconds,
-                    Priority,
-                    ClockMode
-                );
-            }
-        }
-    );
-
-    const uint32 Handle = Binding.GetHandle();
-    BoundHandles.Add(Handle);
-    return TGameStatusResult<uint32>::Success(Handle);
-}
-
 int32 UGameInputBinderComponent::UnbindAll() {
-    int32 RemovedCount = 0;
-    if (UEnhancedInputComponent* InputComponent = BoundInputComponentWeak.Get()) {
-        for (const uint32 Handle : BoundHandles) {
-            if (InputComponent->RemoveBindingByHandle(Handle)) {
-                ++RemovedCount;
-            }
-        }
-    }
-    BoundHandles.Reset();
+    const int32 RemovedCount = FGameInputBindingUtils::UnbindHandles(BoundInputComponentWeak.Get(), BoundHandles);
     BoundInputComponentWeak.Reset();
     return RemovedCount;
 }
@@ -257,6 +169,19 @@ bool UGameInputBinderComponent::ConsumeBestBufferedAction(
     return BufferQueue.ConsumeBestAction(AllowedTags, NowSeconds, OutEntry, ClockMode);
 }
 
+bool UGameInputBinderComponent::PeekBestBufferedAction(
+    const FGameplayTagContainer& AllowedTags,
+    FBufferedInputEntry& OutEntry,
+    EGameInputClockMode ClockMode
+) const {
+    const double NowSeconds = ResolveClockTimeSeconds(ClockMode);
+    return BufferQueue.PeekBestAction(AllowedTags, NowSeconds, OutEntry, ClockMode);
+}
+
+int32 UGameInputBinderComponent::ClearBufferedAction(const FGameplayTag& ActionTag) {
+    return BufferQueue.ClearAction(ActionTag);
+}
+
 void UGameInputBinderComponent::ClearAllBufferedActions() {
     BufferQueue.ClearAll();
 }
@@ -282,5 +207,7 @@ void UGameInputBinderComponent::DispatchTagActionEvent(
     }
 
     OnTagActionEventNative.Broadcast(ActionTag, TriggerEvent, Value);
-    OnTagActionEvent.Broadcast(ActionTag, TriggerEvent, Value);
+    if (OnTagActionEvent.IsBound()) {
+        OnTagActionEvent.Broadcast(ActionTag, TriggerEvent, Value);
+    }
 }

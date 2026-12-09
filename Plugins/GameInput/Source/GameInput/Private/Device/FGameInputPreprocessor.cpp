@@ -7,6 +7,7 @@
 
 #include "HAL/PlatformTime.h"
 #include "Input/Events.h"
+#include "Misc/StringBuilder.h"
 #include "System/UGameInputDeviceSubsystem.h"
 
 FGameInputPreprocessor::FGameInputPreprocessor(UGameInputDeviceSubsystem* InOwnerSubsystem)
@@ -21,9 +22,13 @@ void FGameInputPreprocessor::Tick(
 }
 
 bool FGameInputPreprocessor::HandleKeyDownEvent(FSlateApplication& SlateApp, const FKeyEvent& InKeyEvent) {
+    if (InKeyEvent.IsRepeat()) {
+        return false;
+    }
+
     FGameInputDeviceEvent Event;
     if (ClassifyKeyDown(InKeyEvent.GetKey(), FPlatformTime::Seconds(), Event)) {
-        TryDispatchSlateEvent(SlateApp, InKeyEvent.GetUserIndex(), Event);
+        DispatchSlateEvent(SlateApp, InKeyEvent.GetUserIndex(), Event);
     }
     return false;
 }
@@ -39,7 +44,7 @@ bool FGameInputPreprocessor::HandleAnalogInputEvent(
             FPlatformTime::Seconds(),
             Event
         )) {
-        TryDispatchSlateEvent(SlateApp, InAnalogInputEvent.GetUserIndex(), Event);
+        DispatchSlateEvent(SlateApp, InAnalogInputEvent.GetUserIndex(), Event);
     }
     return false;
 }
@@ -50,7 +55,7 @@ bool FGameInputPreprocessor::HandleMouseMoveEvent(FSlateApplication& SlateApp, c
         MouseEvent.IsTouchEvent(),
         FPlatformTime::Seconds()
     );
-    TryDispatchSlateEvent(SlateApp, MouseEvent.GetUserIndex(), Event);
+    DispatchSlateEvent(SlateApp, MouseEvent.GetUserIndex(), Event);
     return false;
 }
 
@@ -60,7 +65,7 @@ bool FGameInputPreprocessor::HandleMouseButtonDownEvent(FSlateApplication& Slate
         MouseEvent.IsTouchEvent(),
         FPlatformTime::Seconds()
     );
-    TryDispatchSlateEvent(SlateApp, MouseEvent.GetUserIndex(), Event);
+    DispatchSlateEvent(SlateApp, MouseEvent.GetUserIndex(), Event);
     return false;
 }
 
@@ -69,7 +74,7 @@ bool FGameInputPreprocessor::HandleMouseWheelOrGestureEvent(
     const FPointerEvent& InWheelEvent,
     [[maybe_unused]] const FPointerEvent* InGestureEvent
 ) {
-    TryDispatchSlateEvent(SlateApp, InWheelEvent.GetUserIndex(), ClassifyMouseWheel(FPlatformTime::Seconds()));
+    DispatchSlateEvent(SlateApp, InWheelEvent.GetUserIndex(), ClassifyMouseWheel(FPlatformTime::Seconds()));
     return false;
 }
 
@@ -166,34 +171,53 @@ FGameInputDeviceEvent FGameInputPreprocessor::ClassifyMouseWheel(double Timestam
     return Event;
 }
 
-EGameGamepadFamily FGameInputPreprocessor::ResolveGamepadFamily(const FKey& Key) {
-    const FString KeyName = Key.GetFName().ToString();
-    if (KeyName.Contains(TEXT("PS4"), ESearchCase::IgnoreCase)
-        || KeyName.Contains(TEXT("PS5"), ESearchCase::IgnoreCase)
-        || KeyName.Contains(TEXT("DualSense"), ESearchCase::IgnoreCase)
-        || KeyName.Contains(TEXT("PlayStation"), ESearchCase::IgnoreCase)) {
-        return EGameGamepadFamily::PlayStation;
+EGameGamepadFamily FGameInputPreprocessor::ResolveGamepadFamilyFromName(FName IdentifierName) {
+    if (IdentifierName.IsNone()) {
+        return EGameGamepadFamily::None;
     }
-    if (KeyName.Contains(TEXT("Switch"), ESearchCase::IgnoreCase)
-        || KeyName.Contains(TEXT("JoyCon"), ESearchCase::IgnoreCase)
-        || KeyName.Contains(TEXT("ProController"), ESearchCase::IgnoreCase)) {
-        return EGameGamepadFamily::Switch;
+
+    TStringBuilder<128> NameBuffer;
+    IdentifierName.AppendString(NameBuffer);
+    const TCHAR* NamePtr = *NameBuffer;
+
+    struct FFamilyToken {
+        const TCHAR* Token;
+        EGameGamepadFamily Family;
+    };
+    static constexpr FFamilyToken FamilyTokens[] = {
+        { TEXT("PS4"), EGameGamepadFamily::PlayStation },
+        { TEXT("PS5"), EGameGamepadFamily::PlayStation },
+        { TEXT("DualSense"), EGameGamepadFamily::PlayStation },
+        { TEXT("DualShock"), EGameGamepadFamily::PlayStation },
+        { TEXT("PlayStation"), EGameGamepadFamily::PlayStation },
+        { TEXT("Switch"), EGameGamepadFamily::Switch },
+        { TEXT("JoyCon"), EGameGamepadFamily::Switch },
+        { TEXT("ProController"), EGameGamepadFamily::Switch },
+        { TEXT("Nintendo"), EGameGamepadFamily::Switch },
+        { TEXT("Xbox"), EGameGamepadFamily::Xbox },
+        { TEXT("XInput"), EGameGamepadFamily::Xbox }
+    };
+
+    for (const FFamilyToken& Entry : FamilyTokens) {
+        if (FCString::Stristr(NamePtr, Entry.Token) != nullptr) {
+            return Entry.Family;
+        }
     }
-    if (KeyName.Contains(TEXT("Xbox"), ESearchCase::IgnoreCase)
-        || KeyName.Contains(TEXT("XInput"), ESearchCase::IgnoreCase)) {
-        return EGameGamepadFamily::Xbox;
-    }
-    return EGameGamepadFamily::Generic;
+    return EGameGamepadFamily::None;
 }
 
-bool FGameInputPreprocessor::TryDispatchSlateEvent(
+EGameGamepadFamily FGameInputPreprocessor::ResolveGamepadFamily(const FKey& Key) {
+    return ResolveGamepadFamilyFromName(Key.GetFName());
+}
+
+void FGameInputPreprocessor::DispatchSlateEvent(
     const FSlateApplication& SlateApp,
     int32 UserIndex,
     const FGameInputDeviceEvent& Event
 ) const {
     UGameInputDeviceSubsystem* Subsystem = OwnerSubsystemWeak.Get();
-    if (Subsystem != nullptr && Subsystem->ShouldAcceptSlateEvent(SlateApp, UserIndex)) {
+    const bool bIsMouseMove = (Event.EventType == EGameInputRawEventType::MouseMove);
+    if (Subsystem != nullptr && Subsystem->ShouldAcceptSlateEvent(SlateApp, UserIndex, bIsMouseMove)) {
         Subsystem->RouteDeviceEventBySlateUserIndex(UserIndex, Event);
     }
-    return false;
 }

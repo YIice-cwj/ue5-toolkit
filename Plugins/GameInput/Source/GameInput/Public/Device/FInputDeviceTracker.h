@@ -34,6 +34,11 @@ struct GAMEINPUT_API FInputDeviceTrackerConfig {
     float MouseMoveThresholdPx = 16.0f;
 
     /**
+     * @brief 鼠标移动累计位移的时间衰减窗口（秒，超过该间隔后重新累计）
+     */
+    double MouseAccumulationDecaySeconds = 0.5;
+
+    /**
      * @brief 两次设备切换之间的最小防抖冷却时间（秒）
      */
     double SwitchCooldownSeconds = 0.15;
@@ -164,11 +169,15 @@ public:
     void Reset();
 
 private:
+    bool EvaluateMouseMove(const FGameInputDeviceEvent& Event);
+
+private:
     FInputDeviceTrackerConfig Config;
     EGameInputDeviceType ActiveDeviceType = EGameInputDeviceType::Unknown;
     EGameGamepadFamily ActiveGamepadFamily = EGameGamepadFamily::None;
     FName LastSwitchReason = NAME_None;
     double LastSwitchTimeSeconds = -1000.0;
+    double LastMouseMoveTimeSeconds = -1000.0;
     float AccumulatedMouseMovePx = 0.0f;
     bool bHasEverSwitched = false;
 };

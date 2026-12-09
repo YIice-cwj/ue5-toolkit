@@ -73,8 +73,21 @@ bool FGameInputModeArbiterPolicyTest::RunTest([[maybe_unused]] const FString& Pa
     TestTrue(TEXT("Cinematic 切入触发变更"), Arbiter.EvaluateIfChanged(Evaluated));
     TestTrue(TEXT("Cinematic 忽略移动与视角且隐藏光标"), Evaluated.bIgnoreMoveInput && Evaluated.bIgnoreLookInput && !Evaluated.bShowMouseCursor);
 
+    {
+        FInputModeArbiter OrderArbiter;
+        const FInputModeHandle EarlyFirst = OrderArbiter.Acquire(FGameInputModeDesc::GameOnly(300, TEXT("Early1")));
+        const FInputModeHandle EarlySecond = OrderArbiter.Acquire(FGameInputModeDesc::GameAndUI(300, TEXT("Early2")));
+        TestTrue(TEXT("释放首位记录触发 swap-remove"), OrderArbiter.Release(EarlyFirst));
+        const FInputModeHandle NewerInSlot0 = OrderArbiter.Acquire(FGameInputModeDesc::UIOnly(300, TEXT("NewerInSlot0")));
+        TestTrue(TEXT("稠密数组高序号在前低序号在后时仍正确由高序号胜出"), OrderArbiter.EvaluateIfChanged(Evaluated));
+        TestEqual(TEXT("高序号 UIOnly 胜出"), Evaluated.Mode, EGameInputMode::UIOnly);
+        OrderArbiter.Release(EarlySecond);
+        OrderArbiter.Release(NewerInSlot0);
+    }
+
     Arbiter.Reset();
     TestEqual(TEXT("Reset 后租约数归零"), Arbiter.GetActiveLeaseCount(), 0);
+    TestFalse(TEXT("TSlotMap Reset 后旧过场句柄自动代际失效"), Arbiter.IsHandleActive(CinematicHandle));
     TestTrue(TEXT("Reset 后 EvaluateIfChanged 重新触发回落"), Arbiter.EvaluateIfChanged(Evaluated));
     TestFalse(TEXT("回落到基础状态不再忽略移动"), Evaluated.bIgnoreMoveInput);
     return true;

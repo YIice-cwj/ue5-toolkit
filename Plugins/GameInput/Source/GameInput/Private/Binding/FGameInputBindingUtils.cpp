@@ -1,13 +1,14 @@
 /**
- * @file UGameInputBindingLibrary.cpp
- * @brief 无需挂载组件的 Tag 驱动输入静态绑定函数库实现
+ * @file FGameInputBindingUtils.cpp
+ * @brief 无需挂载组件的 Tag 驱动输入静态绑定工具类实现
  */
 
-#include "Binding/UGameInputBindingLibrary.h"
+#include "Binding/FGameInputBindingUtils.h"
 
+#include "Asset/UGameInputConfig.h"
 #include "Core/InputErrorCodes.h"
 
-int32 UGameInputBindingLibrary::UnbindHandles(
+int32 FGameInputBindingUtils::UnbindHandles(
     UEnhancedInputComponent* InputComponent,
     TArray<uint32>& BindingHandles
 ) {
@@ -23,7 +24,7 @@ int32 UGameInputBindingLibrary::UnbindHandles(
     return RemovedCount;
 }
 
-TGameStatusResult<void> UGameInputBindingLibrary::ResolveActionForBinding(
+TGameStatusResult<void> FGameInputBindingUtils::ResolveActionForBinding(
     const UEnhancedInputComponent* InputComponent,
     const UGameInputConfig* Config,
     const FGameplayTag& ActionTag,

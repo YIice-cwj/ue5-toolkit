@@ -1,25 +1,22 @@
 /**
- * @file UGameInputBindingLibrary.h
- * @brief 无需挂载组件的 Tag 驱动输入静态绑定函数库声明
+ * @file FGameInputBindingUtils.h
+ * @brief 无需挂载组件的 Tag 驱动输入静态绑定工具类声明
  */
 
 #pragma once
 
 #include "CoreMinimal.h"
 #include "EnhancedInputComponent.h"
-#include "Asset/UGameInputConfig.h"
-#include "Kismet/BlueprintFunctionLibrary.h"
+#include "GameplayTagContainer.h"
 #include "Types/TGameResult.h"
 
-#include "UGameInputBindingLibrary.generated.h"
+class UGameInputConfig;
+class UInputAction;
 
 /**
- * @brief 无组件静态 Tag 输入绑定与批量解绑工具函数库
+ * @brief 无组件静态 Tag 输入绑定与批量解绑纯 C++ 工具类
  */
-UCLASS()
-class GAMEINPUT_API UGameInputBindingLibrary : public UBlueprintFunctionLibrary {
-    GENERATED_BODY()
-
+class GAMEINPUT_API FGameInputBindingUtils {
 public:
     /**
      * @brief 按 ActionTag 将成员方法绑定到指定 EnhancedInputComponent

@@ -29,6 +29,15 @@ bool FGameInputDeviceTrackerPolicyTest::RunTest([[maybe_unused]] const FString& 
     Config.MouseMoveThresholdPx = 16.0f;
     Config.SwitchCooldownSeconds = 0.15;
 
+    FInputDeviceTracker UnknownTracker(Config);
+    FGameInputDeviceEvent ZeroDeltaMouse;
+    ZeroDeltaMouse.EventType = EGameInputRawEventType::MouseMove;
+    ZeroDeltaMouse.SourceDevice = EGameInputDeviceType::KeyboardMouse;
+    ZeroDeltaMouse.MouseDelta = FVector2D::ZeroVector;
+    ZeroDeltaMouse.TimestampSeconds = 0.5;
+    TestFalse(TEXT("Unknown 状态下零位移鼠标事件不触发切入键鼠"), UnknownTracker.ProcessEvent(ZeroDeltaMouse));
+    TestEqual(TEXT("零位移后仍保持 Unknown"), UnknownTracker.GetActiveDeviceType(), EGameInputDeviceType::Unknown);
+
     FInputDeviceTracker Tracker(Config);
     TestEqual(TEXT("初始设备为 Unknown"), Tracker.GetActiveDeviceType(), EGameInputDeviceType::Unknown);
     TestEqual(TEXT("初始手柄家族为 None"), Tracker.GetActiveGamepadFamily(), EGameGamepadFamily::None);
@@ -36,6 +45,30 @@ bool FGameInputDeviceTrackerPolicyTest::RunTest([[maybe_unused]] const FString& 
     FGameInputDeviceEvent InvalidEvent;
     InvalidEvent.SourceDevice = EGameInputDeviceType::Unknown;
     TestFalse(TEXT("Unknown 设备事件被忽略"), Tracker.ProcessEvent(InvalidEvent));
+    InvalidEvent.SourceDevice = EGameInputDeviceType::KeyboardMouse;
+    InvalidEvent.TimestampSeconds = std::numeric_limits<double>::quiet_NaN();
+    TestFalse(TEXT("NaN 时间戳事件被忽略"), Tracker.ProcessEvent(InvalidEvent));
+
+    FInputDeviceTracker GenericPadTracker(Config);
+    FGameInputDeviceEvent GenericFirstPad;
+    GenericFirstPad.EventType = EGameInputRawEventType::KeyDown;
+    GenericFirstPad.SourceDevice = EGameInputDeviceType::Gamepad;
+    GenericFirstPad.SourceGamepadFamily = EGameGamepadFamily::None;
+    GenericFirstPad.TimestampSeconds = 1.0;
+    TestTrue(TEXT("Unknown 态无厂商手柄按键回落 Generic"), GenericPadTracker.ProcessEvent(GenericFirstPad));
+    TestEqual(TEXT("无厂商手柄家族回落 Generic"), GenericPadTracker.GetActiveGamepadFamily(), EGameGamepadFamily::Generic);
+    TestTrue(TEXT("ForceSetDevice(Gamepad, None) 规范为 Generic"), GenericPadTracker.ForceSetDevice(EGameInputDeviceType::Gamepad, EGameGamepadFamily::None, 2.0) == false);
+    TestTrue(
+        TEXT("ForceSetDevice 切为键鼠且 NaN 时间戳安全归零"),
+        GenericPadTracker.ForceSetDevice(
+            EGameInputDeviceType::KeyboardMouse,
+            EGameGamepadFamily::Xbox,
+            std::numeric_limits<double>::quiet_NaN(),
+            TEXT("ForceKBM")
+        )
+    );
+    TestEqual(TEXT("NaN ForceSetDevice 时间戳归零"), GenericPadTracker.GetLastSwitchTimeSeconds(), 0.0);
+    TestEqual(TEXT("切为键鼠后手柄家族强制归 None"), GenericPadTracker.GetActiveGamepadFamily(), EGameGamepadFamily::None);
 
     FGameInputDeviceEvent KeyEvent;
     KeyEvent.EventType = EGameInputRawEventType::KeyDown;
@@ -49,10 +82,20 @@ bool FGameInputDeviceTrackerPolicyTest::RunTest([[maybe_unused]] const FString& 
     DriftAnalog.EventType = EGameInputRawEventType::AnalogAxis;
     DriftAnalog.SourceDevice = EGameInputDeviceType::Gamepad;
     DriftAnalog.SourceGamepadFamily = EGameGamepadFamily::Xbox;
+    DriftAnalog.AnalogAbsValue = std::numeric_limits<float>::quiet_NaN();
+    DriftAnalog.TimestampSeconds = 1.9;
+    TestFalse(TEXT("NaN 摇杆轴值被安全忽略"), Tracker.ProcessEvent(DriftAnalog));
     DriftAnalog.AnalogAbsValue = 0.20f;
     DriftAnalog.TimestampSeconds = 2.0;
     TestFalse(TEXT("低于死区 0.25 的摇杆漂移不触发切换"), Tracker.ProcessEvent(DriftAnalog));
     TestEqual(TEXT("设备仍保持 KeyboardMouse"), Tracker.GetActiveDeviceType(), EGameInputDeviceType::KeyboardMouse);
+
+    FGameInputDeviceEvent RedundantMouseMove;
+    RedundantMouseMove.EventType = EGameInputRawEventType::MouseMove;
+    RedundantMouseMove.SourceDevice = EGameInputDeviceType::KeyboardMouse;
+    RedundantMouseMove.MouseDelta = FVector2D(30.0, 0.0);
+    RedundantMouseMove.TimestampSeconds = 2.01;
+    TestFalse(TEXT("已在键鼠态下收到 MouseMove 直接短路返回 false"), Tracker.ProcessEvent(RedundantMouseMove));
 
     FGameInputDeviceEvent ValidAnalog = DriftAnalog;
     ValidAnalog.AnalogAbsValue = 0.40f;
@@ -90,13 +133,17 @@ bool FGameInputDeviceTrackerPolicyTest::RunTest([[maybe_unused]] const FString& 
     PsButton.TimestampSeconds = 4.0;
     TestTrue(TEXT("切换为 PlayStation 手柄"), Tracker.ProcessEvent(PsButton));
 
-    FGameInputDeviceEvent GenericAxis;
-    GenericAxis.EventType = EGameInputRawEventType::AnalogAxis;
-    GenericAxis.SourceDevice = EGameInputDeviceType::Gamepad;
-    GenericAxis.SourceGamepadFamily = EGameGamepadFamily::None;
-    GenericAxis.AnalogAbsValue = 0.8f;
-    GenericAxis.TimestampSeconds = 4.1;
-    TestFalse(TEXT("通用手柄轴事件继承已有 PlayStation 家族，不引发冗余切换"), Tracker.ProcessEvent(GenericAxis));
+    FGameInputDeviceEvent GenericButton;
+    TestTrue(
+        TEXT("标准手柄按钮 ClassifyKeyDown 分类成功"),
+        FGameInputPreprocessor::ClassifyKeyDown(EKeys::Gamepad_FaceButton_Bottom, 4.15, GenericButton)
+    );
+    TestEqual(
+        TEXT("未标明厂商的标准按钮返回 None 以便继承"),
+        FGameInputPreprocessor::ResolveGamepadFamily(EKeys::Gamepad_FaceButton_Bottom),
+        EGameGamepadFamily::None
+    );
+    TestFalse(TEXT("标准按钮事件继承已有 PlayStation 家族，不引发覆盖误切换"), Tracker.ProcessEvent(GenericButton));
     TestEqual(TEXT("家族仍保持 PlayStation"), Tracker.GetActiveGamepadFamily(), EGameGamepadFamily::PlayStation);
 
     TestTrue(
@@ -111,9 +158,59 @@ bool FGameInputDeviceTrackerPolicyTest::RunTest([[maybe_unused]] const FString& 
     TestEqual(TEXT("GetLastSwitchReason 返回 CommonUI"), Tracker.GetLastSwitchReason(), FName(TEXT("CommonUI")));
     TestEqual(TEXT("GetLastSwitchTimeSeconds 返回 5.0"), Tracker.GetLastSwitchTimeSeconds(), 5.0);
 
+    FGameInputDeviceEvent DecayedMove;
+    DecayedMove.EventType = EGameInputRawEventType::MouseMove;
+    DecayedMove.SourceDevice = EGameInputDeviceType::KeyboardMouse;
+    DecayedMove.MouseDelta = FVector2D(10.0, 0.0);
+    DecayedMove.TimestampSeconds = 6.0;
+    TestFalse(TEXT("衰减前首次 10px 移动未达阈值"), Tracker.ProcessEvent(DecayedMove));
+    DecayedMove.TimestampSeconds = 6.65;
+    TestFalse(TEXT("超过 0.5s 衰减窗口后旧 10px 位移已清零，新 10px 不触发切回"), Tracker.ProcessEvent(DecayedMove));
+
+    FGameInputDeviceEvent CooldownOverMove = DecayedMove;
+    CooldownOverMove.MouseDelta = FVector2D(20.0, 0.0);
+    CooldownOverMove.TimestampSeconds = 7.0;
+    TestTrue(TEXT("恢复键鼠后再做冷却测试"), Tracker.ProcessEvent(CooldownOverMove));
+
+    FGameInputDeviceEvent DecayTestGamepad;
+    DecayTestGamepad.EventType = EGameInputRawEventType::KeyDown;
+    DecayTestGamepad.SourceDevice = EGameInputDeviceType::Gamepad;
+    DecayTestGamepad.SourceGamepadFamily = EGameGamepadFamily::Xbox;
+    DecayTestGamepad.TimestampSeconds = 7.50;
+    TestTrue(TEXT("切入手柄并进入 0.15s 冷却期"), Tracker.ProcessEvent(DecayTestGamepad));
+
+    CooldownOverMove.MouseDelta = FVector2D(20.0, 0.0);
+    CooldownOverMove.TimestampSeconds = 7.55;
+    TestFalse(TEXT("冷却期内超阈值鼠标位移暂被拦截但保留累计位移"), Tracker.ProcessEvent(CooldownOverMove));
+    CooldownOverMove.MouseDelta = FVector2D(1.0, 0.0);
+    CooldownOverMove.TimestampSeconds = 7.70;
+    TestTrue(TEXT("冷却期满后微小后续移动立即利用保留累计位移切回键鼠"), Tracker.ProcessEvent(CooldownOverMove));
+
+    DecayTestGamepad.TimestampSeconds = 8.00;
+    TestTrue(TEXT("再次切入手柄以验证有效摇杆输入清空残留鼠标位移"), Tracker.ProcessEvent(DecayTestGamepad));
+    FGameInputDeviceEvent PartialMouseNudge = DecayedMove;
+    PartialMouseNudge.MouseDelta = FVector2D(10.0, 0.0);
+    PartialMouseNudge.TimestampSeconds = 8.20;
+    TestFalse(TEXT("手柄模式下轻微误碰鼠标 10px 暂不切回"), Tracker.ProcessEvent(PartialMouseNudge));
+
+    FGameInputDeviceEvent ActiveStickMove;
+    ActiveStickMove.EventType = EGameInputRawEventType::AnalogAxis;
+    ActiveStickMove.SourceDevice = EGameInputDeviceType::Gamepad;
+    ActiveStickMove.SourceGamepadFamily = EGameGamepadFamily::None;
+    ActiveStickMove.AnalogAbsValue = 0.8f;
+    ActiveStickMove.TimestampSeconds = 8.25;
+    TestFalse(TEXT("有效摇杆输入继承手柄家族且清空先前 10px 鼠标累计位移"), Tracker.ProcessEvent(ActiveStickMove));
+
+    PartialMouseNudge.MouseDelta = FVector2D(6.0, 0.0);
+    PartialMouseNudge.TimestampSeconds = 8.30;
+    TestFalse(TEXT("残留累计已被有效摇杆清零，后续 6px 不误切回键鼠"), Tracker.ProcessEvent(PartialMouseNudge));
+    TestEqual(TEXT("仍稳定保持 Gamepad"), Tracker.GetActiveDeviceType(), EGameInputDeviceType::Gamepad);
+
     FGameInputDeviceEvent NanMouse = SmallMouseMove;
     NanMouse.MouseDelta = FVector2D(std::numeric_limits<double>::quiet_NaN(), 0.0);
-    TestFalse(TEXT("NaN 鼠标增量被安全忽略"), Tracker.ProcessEvent(NanMouse));
+    TestFalse(TEXT("NaN X 鼠标增量被安全忽略"), Tracker.ProcessEvent(NanMouse));
+    NanMouse.MouseDelta = FVector2D(0.0, std::numeric_limits<double>::quiet_NaN());
+    TestFalse(TEXT("NaN Y 鼠标增量被安全忽略"), Tracker.ProcessEvent(NanMouse));
 
     FGameInputDeviceEvent ClassifiedEvent;
     TestFalse(TEXT("无效 FKey 分类返回 false"), FGameInputPreprocessor::ClassifyKeyDown(FKey(), 1.0, ClassifiedEvent));
@@ -167,14 +264,61 @@ bool FGameInputDeviceTrackerPolicyTest::RunTest([[maybe_unused]] const FString& 
         EGameGamepadFamily::Xbox
     );
 
+    TestEqual(
+        TEXT("NAME_None 手柄标识返回 None"),
+        FGameInputPreprocessor::ResolveGamepadFamilyFromName(NAME_None),
+        EGameGamepadFamily::None
+    );
+    TestEqual(
+        TEXT("标准 Gamepad_LeftX 返回 None"),
+        FGameInputPreprocessor::ResolveGamepadFamilyFromName(FName(TEXT("Gamepad_LeftX"))),
+        EGameGamepadFamily::None
+    );
+    TestEqual(
+        TEXT("硬件标识 Gamepad_PS5 不被 Gamepad_ 误杀，识别为 PlayStation"),
+        FGameInputPreprocessor::ResolveGamepadFamilyFromName(FName(TEXT("Gamepad_PS5"))),
+        EGameGamepadFamily::PlayStation
+    );
+    TestEqual(
+        TEXT("硬件标识 Gamepad_Xbox 不被 Gamepad_ 误杀，识别为 Xbox"),
+        FGameInputPreprocessor::ResolveGamepadFamilyFromName(FName(TEXT("Gamepad_Xbox"))),
+        EGameGamepadFamily::Xbox
+    );
+    TestEqual(
+        TEXT("硬件标识 Gamepad_Switch 识别为 Switch"),
+        FGameInputPreprocessor::ResolveGamepadFamilyFromName(FName(TEXT("Gamepad_Switch"))),
+        EGameGamepadFamily::Switch
+    );
+    TestEqual(
+        TEXT("未知厂商标识符返回 None"),
+        FGameInputPreprocessor::ResolveGamepadFamilyFromName(FName(TEXT("UnknownHardwareDevice"))),
+        EGameGamepadFamily::None
+    );
+
     FInputDeviceTrackerConfig BadConfig;
     BadConfig.AnalogDeadZone = std::numeric_limits<float>::quiet_NaN();
-    BadConfig.MouseMoveThresholdPx = -5.0f;
-    BadConfig.SwitchCooldownSeconds = -1.0;
+    BadConfig.MouseMoveThresholdPx = std::numeric_limits<float>::quiet_NaN();
+    BadConfig.MouseAccumulationDecaySeconds = std::numeric_limits<double>::quiet_NaN();
+    BadConfig.SwitchCooldownSeconds = std::numeric_limits<double>::quiet_NaN();
     Tracker.SetConfig(BadConfig);
     TestEqual(TEXT("非法死区回落默认 0.25"), Tracker.GetConfig().AnalogDeadZone, 0.25f);
+    TestEqual(TEXT("非法位移阈值回落默认 16"), Tracker.GetConfig().MouseMoveThresholdPx, 16.0f);
+    TestEqual(TEXT("非法衰减窗口回落默认 0.5"), Tracker.GetConfig().MouseAccumulationDecaySeconds, 0.5);
+    TestEqual(TEXT("非法冷却时间回落默认 0.15"), Tracker.GetConfig().SwitchCooldownSeconds, 0.15);
+
+    BadConfig.AnalogDeadZone = -0.5f;
+    BadConfig.MouseMoveThresholdPx = -5.0f;
+    BadConfig.MouseAccumulationDecaySeconds = 0.0;
+    BadConfig.SwitchCooldownSeconds = -1.0;
+    Tracker.SetConfig(BadConfig);
     TestEqual(TEXT("负位移阈值钳位为 0"), Tracker.GetConfig().MouseMoveThresholdPx, 0.0f);
+    TestEqual(TEXT("零衰减窗口保留 0"), Tracker.GetConfig().MouseAccumulationDecaySeconds, 0.0);
     TestEqual(TEXT("负冷却时间钳位为 0"), Tracker.GetConfig().SwitchCooldownSeconds, 0.0);
+
+    FGameInputDeviceEvent ZeroDecayMove = SmallMouseMove;
+    ZeroDecayMove.MouseDelta = FVector2D(10.0, 0.0);
+    ZeroDecayMove.TimestampSeconds = 20.0;
+    TestTrue(TEXT("衰减窗口与位移阈值为 0 时立即切回键鼠"), Tracker.ProcessEvent(ZeroDecayMove));
 
     Tracker.Reset();
     TestEqual(TEXT("Reset 后回到 Unknown"), Tracker.GetActiveDeviceType(), EGameInputDeviceType::Unknown);

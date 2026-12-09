@@ -176,6 +176,12 @@ public:
     }
 
 private:
+    struct FBufferedSlot {
+        FBufferedInputEntry Entry;
+        uint64 Sequence = 0u;
+    };
+
+private:
     int32 FindVictimIndex() const noexcept;
     int32 FindBestMatchIndex(
         const FGameplayTagContainer& AllowedTags,
@@ -184,6 +190,7 @@ private:
     ) const noexcept;
 
 private:
-    TArray<FBufferedInputEntry, TInlineAllocator<DefaultCapacity>> Entries;
+    TArray<FBufferedSlot, TInlineAllocator<DefaultCapacity>> Entries;
     int32 MaxCapacity = DefaultCapacity;
+    uint64 NextSequence = 1u;
 };

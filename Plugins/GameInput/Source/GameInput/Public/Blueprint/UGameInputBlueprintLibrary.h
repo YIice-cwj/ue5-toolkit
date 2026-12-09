@@ -1,6 +1,6 @@
 /**
  * @file UGameInputBlueprintLibrary.h
- * @brief 面向蓝图的 GameInput 便捷函数库（子系统查找、输入模式工厂与句柄校验）
+ * @brief 面向蓝图的 GameInput 便捷函数库（输入模式工厂与句柄校验）
  */
 
 #pragma once
@@ -11,9 +11,6 @@
 
 #include "UGameInputBlueprintLibrary.generated.h"
 
-class APlayerController;
-class UGameInputSubsystem;
-
 /**
  * @brief GameInput 蓝图辅助函数库
  */
@@ -22,14 +19,6 @@ class GAMEINPUT_API UGameInputBlueprintLibrary : public UBlueprintFunctionLibrar
     GENERATED_BODY()
 
 public:
-    /**
-     * @brief 从 PlayerController 获取对应本地玩家的 UGameInputSubsystem
-     * @param PlayerController 本地玩家控制器
-     * @return 子系统指针，失败返回 nullptr
-     */
-    UFUNCTION(BlueprintPure, Category = "GameInput|System")
-    static UGameInputSubsystem* GetGameInputSubsystem(const APlayerController* PlayerController);
-
     /**
      * @brief 构造纯游戏模式描述
      * @param Priority 仲裁优先级

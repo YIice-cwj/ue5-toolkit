@@ -34,6 +34,19 @@ struct GAMEINPUT_API FGameInputActionBindingEntry {
     FGameplayTag ActionTag;
 
     /**
+     * @brief 默认绑定并广播给委托的触发阶段位掩码（自动缓冲指定阶段会自动并入）
+     */
+    UPROPERTY(
+        EditDefaultsOnly,
+        BlueprintReadOnly,
+        Category = "GameInput|Binding",
+        meta = (Bitmask, BitmaskEnum = "/Script/GameInput.EGameInputTriggerEventMask")
+    )
+    uint8 BoundTriggerEventsMask = static_cast<uint8>(EGameInputTriggerEventMask::Started)
+        | static_cast<uint8>(EGameInputTriggerEventMask::Triggered)
+        | static_cast<uint8>(EGameInputTriggerEventMask::Completed);
+
+    /**
      * @brief 是否在 Triggered / Started 触发时自动写入输入缓冲队列
      */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "GameInput|Buffer")
@@ -95,10 +108,22 @@ public:
      */
     [[nodiscard]] bool ValidateConfig(TArray<FString>& OutErrors) const;
 
+#if WITH_EDITOR
+    /**
+     * @brief 编辑器保存或资产检查时自动校验配置合法性
+     * @param Context 资产校验上下文
+     * @return 校验结果枚举
+     */
+    EDataValidationResult IsDataValid(class FDataValidationContext& Context) const override;
+#endif
+
 public:
     /**
      * @brief 动作映射配置清单
      */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "GameInput|Binding")
     TArray<FGameInputActionBindingEntry> ActionEntries;
+
+private:
+    const FGameInputActionBindingEntry* FindEntryPtrByTag(const FGameplayTag& ActionTag) const;
 };

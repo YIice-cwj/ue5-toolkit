@@ -6,14 +6,14 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Device/FInputDeviceTracker.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 
 #include "UGameInputDeviceSubsystem.generated.h"
 
 class FGameInputPreprocessor;
 class FSlateApplication;
-class UGameInputSubsystem;
+class ULocalPlayer;
+struct FGameInputDeviceEvent;
 
 /**
  * @brief GameInstance 级输入设备感知路由子系统（持有唯一 Slate IInputProcessor，按 UserIndex 与 PIE 视口隔离）
@@ -23,16 +23,6 @@ class GAMEINPUT_API UGameInputDeviceSubsystem : public UGameInstanceSubsystem {
     GENERATED_BODY()
 
 public:
-    /**
-     * @brief 默认构造函数
-     */
-    UGameInputDeviceSubsystem() = default;
-
-    /**
-     * @brief 虚析构函数
-     */
-    ~UGameInputDeviceSubsystem() override = default;
-
     /**
      * @brief 从上下文对象解析所属 UGameInputDeviceSubsystem
      * @param WorldContextObject 世界上下文对象
@@ -75,12 +65,38 @@ public:
     }
 
     /**
-     * @brief 校验 Slate 事件是否属于本 GameInstance 对应的窗口与用户（防止多 PIE 串输入）
+     * @brief 校验 Slate 事件是否属于本 GameInstance 对应的窗口、视口与用户（防止多 PIE 串输入与编辑器面板误触发）
      * @param SlateApp Slate 应用引用
      * @param SlateUserIndex 事件携带的 Slate 用户索引
+     * @param bIsMouseMove 是否为鼠标移动事件（需要视口悬停或捕获）
      * @return 属于本实例视口焦点返回 true
      */
-    [[nodiscard]] bool ShouldAcceptSlateEvent(const FSlateApplication& SlateApp, int32 SlateUserIndex) const;
+    [[nodiscard]] bool ShouldAcceptSlateEvent(
+        const FSlateApplication& SlateApp,
+        int32 SlateUserIndex,
+        bool bIsMouseMove = false
+    ) const;
+
+    /**
+     * @brief 纯数据窗口与视口事件归属判定（无 Slate 运行态依赖，支持无头全分支验证）
+     * @param bActiveWindowMatches 活跃顶层窗口是否匹配本视口窗口
+     * @param bFocusedWindowMatches 用户焦点所在窗口是否匹配本视口窗口
+     * @param bHasViewportWidget 是否存在宿主游戏视口控件
+     * @param bViewportHovered 游标是否悬停于游戏视口之上
+     * @param bViewportFocused 游戏视口或其子控件是否拥有焦点
+     * @param bViewportHasMouseCapture 游戏视口是否持有鼠标捕获
+     * @param bIsMouseMove 是否为鼠标移动事件
+     * @return 允许接收事件返回 true
+     */
+    [[nodiscard]] static bool EvaluateViewportEligibility(
+        bool bActiveWindowMatches,
+        bool bFocusedWindowMatches,
+        bool bHasViewportWidget,
+        bool bViewportHovered,
+        bool bViewportFocused,
+        bool bViewportHasMouseCapture,
+        bool bIsMouseMove
+    ) noexcept;
 
     /**
      * @brief 按 Slate UserIndex 查找匹配的 LocalPlayer 并投递设备事件
@@ -101,7 +117,8 @@ public:
 private:
     void RegisterPreprocessorIfAllowed();
     void UnregisterPreprocessor();
-    UGameInputSubsystem* FindInputSubsystemForSlateUserIndex(int32 SlateUserIndex) const;
+    bool DispatchDeviceEventToPlayer(ULocalPlayer* LocalPlayer, const FGameInputDeviceEvent& Event);
+    ULocalPlayer* FindLocalPlayerForSlateUserIndex(int32 SlateUserIndex) const;
 
 private:
     TSharedPtr<FGameInputPreprocessor> Preprocessor;

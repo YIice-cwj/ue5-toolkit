@@ -24,6 +24,7 @@ public class GameInput : ModuleRules {
         });
 
         PrivateDependencyModuleNames.AddRange(new string[] {
+            "ApplicationCore",
             "GameLogging",
             "Slate",
             "SlateCore",

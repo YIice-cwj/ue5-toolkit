@@ -10,79 +10,32 @@ void FInputModeArbiter::SetBaseMode(const FGameInputModeState& InBaseState) {
 }
 
 FInputModeHandle FInputModeArbiter::Acquire(const FGameInputModeDesc& Desc) {
-    uint32 SlotIndex = 0u;
-    if (FreeIndices.Num() > 0) {
-        SlotIndex = FreeIndices.Pop(EAllowShrinking::No);
-    } else {
-        SlotIndex = static_cast<uint32>(Slots.AddDefaulted());
-    }
-
-    FModeSlot& Slot = Slots[static_cast<int32>(SlotIndex)];
-    Slot.bActive = true;
-    Slot.Sequence = NextSequence++;
-    Slot.Desc = Desc;
-    ++ActiveLeaseCount;
-    return FInputModeHandle(SlotIndex, Slot.Generation);
+    return ModeSlots.Emplace(FModeLeaseRecord{ NextSequence++, Desc });
 }
 
 bool FInputModeArbiter::Release(FInputModeHandle Handle) {
-    if (!Handle.IsValid()) {
-        return false;
-    }
-
-    const uint32 SlotIndex = Handle.GetIndex();
-    if (SlotIndex >= static_cast<uint32>(Slots.Num())) {
-        return false;
-    }
-
-    FModeSlot& Slot = Slots[static_cast<int32>(SlotIndex)];
-    if (!Slot.bActive || Slot.Generation != Handle.GetGeneration()) {
-        return false;
-    }
-
-    Slot.bActive = false;
-    Slot.Desc = FGameInputModeDesc();
-    ++Slot.Generation;
-    if (Slot.Generation == 0u) {
-        Slot.Generation = 1u;
-    }
-    FreeIndices.Add(SlotIndex);
-    --ActiveLeaseCount;
-    return true;
+    return ModeSlots.Remove(Handle);
 }
 
 bool FInputModeArbiter::IsHandleActive(FInputModeHandle Handle) const noexcept {
-    if (!Handle.IsValid()) {
-        return false;
-    }
-
-    const uint32 SlotIndex = Handle.GetIndex();
-    if (SlotIndex >= static_cast<uint32>(Slots.Num())) {
-        return false;
-    }
-
-    const FModeSlot& Slot = Slots[static_cast<int32>(SlotIndex)];
-    return Slot.bActive && Slot.Generation == Handle.GetGeneration();
+    return ModeSlots.IsValidHandle(Handle);
 }
 
 FGameInputModeState FInputModeArbiter::Evaluate() const {
-    if (ActiveLeaseCount <= 0) {
+    if (ModeSlots.IsEmpty()) {
         return BaseState;
     }
 
-    const FModeSlot* BestSlot = nullptr;
-    for (const FModeSlot& Slot : Slots) {
-        if (!Slot.bActive) {
-            continue;
-        }
-        if (BestSlot == nullptr
-            || Slot.Desc.Priority > BestSlot->Desc.Priority
-            || (Slot.Desc.Priority == BestSlot->Desc.Priority && Slot.Sequence > BestSlot->Sequence)) {
-            BestSlot = &Slot;
+    const FModeLeaseRecord* BestRecord = nullptr;
+    for (const FModeLeaseRecord& Record : ModeSlots.GetDenseValues()) {
+        if (BestRecord == nullptr
+            || Record.Desc.Priority > BestRecord->Desc.Priority
+            || (Record.Desc.Priority == BestRecord->Desc.Priority && Record.Sequence > BestRecord->Sequence)) {
+            BestRecord = &Record;
         }
     }
 
-    return BestSlot != nullptr ? BestSlot->Desc.State : BaseState;
+    return BestRecord->Desc.State;
 }
 
 bool FInputModeArbiter::EvaluateIfChanged(FGameInputModeState& OutState) {
@@ -98,9 +51,7 @@ bool FInputModeArbiter::EvaluateIfChanged(FGameInputModeState& OutState) {
 }
 
 void FInputModeArbiter::Reset() {
-    Slots.Reset();
-    FreeIndices.Reset();
-    ActiveLeaseCount = 0;
+    ModeSlots.Reset();
     NextSequence = 1u;
     bHasCommittedState = false;
     LastCommittedState = FGameInputModeState();

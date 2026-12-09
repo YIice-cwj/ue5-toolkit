@@ -3,19 +3,31 @@
  * @brief UGameInputSubsystem 与 UGameInputDeviceSubsystem 生命周期、模式驱动、分屏及 RAII 集成测试
  */
 
+#include "Adapters/FEnhancedInputModeAdapter.h"
+#include "Asset/UGameInputConfig.h"
 #include "Blueprint/UGameInputBlueprintLibrary.h"
+#include "Config/UGameInputSettings.h"
 #include "Device/FGameInputPreprocessor.h"
+#include "System/FScopedInputBatch.h"
 #include "Tests/GameInputTestUtils.h"
 #include "Tests/UGameInputTestReceiver.h"
 
 #if WITH_AUTOMATION_TESTS
 
 #include "EnhancedInputSubsystems.h"
+#include "EnhancedPlayerInput.h"
 #include "Framework/Application/SlateApplication.h"
+#include "GameFramework/InputDeviceSubsystem.h"
 #include "GameplayTagsManager.h"
+#include "GenericPlatform/GenericApplication.h"
+#include "GenericPlatform/GenericPlatformInputDeviceMapper.h"
+#include "GenericPlatform/InputDeviceRegistry.h"
 #include "Input/Events.h"
+#include "InputAction.h"
 #include "InputMappingContext.h"
 #include "Misc/AutomationTest.h"
+#include "UObject/UnrealType.h"
+#include "UObject/UObjectGlobals.h"
 
 using Game::Input::Test::FScopedTestInputWorld;
 
@@ -42,8 +54,8 @@ bool FGameInputSubsystemLifecycleTest::RunTest([[maybe_unused]] const FString& P
     TestNull(TEXT("空 LocalPlayer 获取子系统返回 nullptr"), UGameInputSubsystem::Get(nullptr));
     TestNull(TEXT("空 PlayerController 获取子系统返回 nullptr"), UGameInputSubsystem::GetFromController(nullptr));
     TestEqual(
-        TEXT("GetGameInputSubsystem 蓝图库解析一致"),
-        UGameInputBlueprintLibrary::GetGameInputSubsystem(FirstPC),
+        TEXT("GetFromController 解析一致"),
+        UGameInputSubsystem::GetFromController(FirstPC),
         InputSub
     );
     TestFalse(
@@ -78,6 +90,11 @@ bool FGameInputSubsystemLifecycleTest::RunTest([[maybe_unused]] const FString& P
         TokenB = MoveTemp(TokenAMoved);
         TestTrue(TEXT("移动赋值后 TokenB 接管 TokenAMoved"), TokenB.IsValid());
 
+        FInputContextToken ReprioritizeToken = InputSub->AcquireContext(ContextA, EGameInputContextLayer::CombatOverride, 5, TEXT("Reprioritize"));
+        TestEqual(TEXT("无屏障时同 IMC 提升优先级至 205"), InputSub->BuildDebugSnapshot().ActiveContexts[0].EffectivePriority, 205);
+        ReprioritizeToken.Release();
+        TestEqual(TEXT("释放高优先级租约后同 IMC 降级回 0"), InputSub->BuildDebugSnapshot().ActiveContexts[0].EffectivePriority, 0);
+
         FInputLayerSuspendToken SuspendToken = InputSub->SuspendLayersUpTo(EGameInputContextLayer::CombatOverride);
         FInputLayerSuspendToken SuspendMovedCtor = MoveTemp(SuspendToken);
         TestTrue(TEXT("层屏障移动构造后源令牌已置空"), SuspendToken.IsReleased());
@@ -89,7 +106,9 @@ bool FGameInputSubsystemLifecycleTest::RunTest([[maybe_unused]] const FString& P
 
         FInputContextToken TokenHighPriority = InputSub->AcquireContext(ContextA, EGameInputContextLayer::ModalDialog, 10, TEXT("ModalCtx"));
         TestTrue(TEXT("高优先级叠加同 IMC 有效"), TokenHighPriority.IsValid());
+        TestEqual(TEXT("优先级提升时 EffectivePriority 更新为 410"), InputSub->BuildDebugSnapshot().ActiveContexts[0].EffectivePriority, 410);
         TokenHighPriority.Release();
+        TestEqual(TEXT("释放高优先级租约后 EffectivePriority 回落至 0"), InputSub->BuildDebugSnapshot().ActiveContexts[0].EffectivePriority, 0);
 
         const FGameInputDebugSnapshot SnapshotDuringSuspend = InputSub->BuildDebugSnapshot();
         TestTrue(TEXT("调试快照显示存在层屏蔽"), SnapshotDuringSuspend.bHasLayerSuspend);
@@ -127,10 +146,54 @@ bool FGameInputSubsystemLifecycleTest::RunTest([[maybe_unused]] const FString& P
     TestTrue(TEXT("蓝图模式句柄有效"), UGameInputBlueprintLibrary::IsBlueprintHandleValid(BpModeHandle));
     TestFalse(TEXT("空蓝图句柄校验返回 false"), UGameInputBlueprintLibrary::IsBlueprintHandleValid(FGameInputBlueprintHandle()));
 
+    TestFalse(TEXT("未标注 HandleKind 的非零句柄 ReleaseBlueprintHandle 返回 false"), InputSub->ReleaseBlueprintHandle(FGameInputBlueprintHandle::FromPacked(1, EGameInputHandleKind::None)));
+    TestFalse(
+        TEXT("非法枚举值 HandleKind 的 ReleaseBlueprintHandle 返回 false"),
+        InputSub->ReleaseBlueprintHandle(FGameInputBlueprintHandle::FromPacked(1, static_cast<EGameInputHandleKind>(99)))
+    );
+    TestEqual(
+        TEXT("UGameInputSettings::GetCategoryName 返回 Game"),
+        GetDefault<UGameInputSettings>()->GetCategoryName(),
+        FName(TEXT("Game"))
+    );
+    TestEqual(
+        TEXT("MakeCinematicModeDesc 构造过场屏蔽模式"),
+        UGameInputBlueprintLibrary::MakeCinematicModeDesc(450, TEXT("Cinematic")).Priority,
+        450
+    );
+    InputSub->EndInputBatch();
+    {
+        FScopedInputBatch NullBatch(nullptr);
+    }
+
+    UObject* LiveOwner = NewObject<UGameInputTestReceiver>(TestWorld.GetGameInstance());
+    const FGameInputBlueprintHandle LiveCtxHandle = InputSub->AcquireContextForOwner(
+        LiveOwner,
+        ContextA,
+        EGameInputContextLayer::BaseGameplay,
+        0,
+        TEXT("LiveCtx")
+    );
+    const FGameInputBlueprintHandle LiveSuspendHandle = InputSub->SuspendLayersUpToForOwner(
+        LiveOwner,
+        EGameInputContextLayer::BaseGameplay
+    );
+    const FGameInputBlueprintHandle LiveModeHandle = InputSub->AcquireInputModeForOwner(
+        LiveOwner,
+        UGameInputBlueprintLibrary::MakeGameOnlyModeDesc(10, TEXT("LiveMode"))
+    );
+
     EphemeralOwner->MarkAsGarbage();
-    const int32 CleanedCount = InputSub->CleanupExpiredOwnerLeases();
-    TestEqual(TEXT("过期蓝图宿主弱引用被自动回收 3 份租约"), CleanedCount, 3);
-    TestEqual(TEXT("回收后模式回落到 GameOnly"), InputSub->GetCurrentModeState().Mode, EGameInputMode::GameOnly);
+    const FGameInputDebugSnapshot PreGcSnapshot = InputSub->BuildDebugSnapshot();
+    TestEqual(TEXT("BuildDebugSnapshot 只读统计过期蓝图宿主租约数为 3 且未产生副作用"), PreGcSnapshot.ExpiredOwnerLeaseCount, 3);
+    FCoreUObjectDelegates::GetPostGarbageCollect().Broadcast();
+    TestEqual(TEXT("PostGarbageCollect 自动回收 3 份失效宿主租约"), InputSub->BuildDebugSnapshot().ExpiredOwnerLeaseCount, 0);
+    TestEqual(TEXT("存活宿主租约未受 GC 回收影响"), InputSub->BuildDebugSnapshot().ActiveContexts.Num(), 1);
+    TestEqual(TEXT("GC 自动回收后重复调用 CleanupExpiredOwnerLeases 返回 0"), InputSub->CleanupExpiredOwnerLeases(), 0);
+    TestTrue(TEXT("显式释放存活上下文租约"), InputSub->ReleaseBlueprintHandle(LiveCtxHandle));
+    TestTrue(TEXT("显式释放存活层屏蔽租约"), InputSub->ReleaseBlueprintHandle(LiveSuspendHandle));
+    TestTrue(TEXT("显式释放存活模式租约"), InputSub->ReleaseBlueprintHandle(LiveModeHandle));
+    TestEqual(TEXT("释放全部存活租约后模式回落到 GameOnly"), InputSub->GetCurrentModeState().Mode, EGameInputMode::GameOnly);
 
     const FGameInputBlueprintHandle ManualCtx = InputSub->AcquireContextForOwner(
         TestWorld.GetGameInstance(),
@@ -143,14 +206,13 @@ bool FGameInputSubsystemLifecycleTest::RunTest([[maybe_unused]] const FString& P
     );
     const FGameInputBlueprintHandle ManualMode = InputSub->AcquireInputModeForOwner(
         TestWorld.GetGameInstance(),
-        UGameInputBlueprintLibrary::MakeGameOnlyModeDesc(10, TEXT("Manual"))
+        UGameInputBlueprintLibrary::MakeGameOnlyModeDesc(10)
     );
-    TestTrue(TEXT("显式释放蓝图上下文成功"), InputSub->ReleaseContextHandle(ManualCtx));
-    TestFalse(TEXT("重复释放无效蓝图上下文返回 false"), InputSub->ReleaseContextHandle(FGameInputBlueprintHandle()));
-    TestTrue(TEXT("显式释放蓝图屏蔽成功"), InputSub->ReleaseLayerSuspendHandle(ManualSuspend));
-    TestFalse(TEXT("重复释放无效蓝图屏蔽返回 false"), InputSub->ReleaseLayerSuspendHandle(FGameInputBlueprintHandle()));
-    TestTrue(TEXT("显式释放蓝图模式成功"), InputSub->ReleaseInputModeHandle(ManualMode));
-    TestFalse(TEXT("重复释放无效蓝图模式返回 false"), InputSub->ReleaseInputModeHandle(FGameInputBlueprintHandle()));
+    TestTrue(TEXT("统一 ReleaseBlueprintHandle 释放上下文成功"), InputSub->ReleaseBlueprintHandle(ManualCtx));
+    TestFalse(TEXT("重复释放同一上下文句柄返回 false"), InputSub->ReleaseBlueprintHandle(ManualCtx));
+    TestFalse(TEXT("释放空蓝图句柄返回 false"), InputSub->ReleaseBlueprintHandle(FGameInputBlueprintHandle()));
+    TestTrue(TEXT("统一 ReleaseBlueprintHandle 释放层屏蔽成功"), InputSub->ReleaseBlueprintHandle(ManualSuspend));
+    TestTrue(TEXT("统一 ReleaseBlueprintHandle 释放模式成功"), InputSub->ReleaseBlueprintHandle(ManualMode));
 
     FGameInputModeState BaseMenuState = FGameInputModeDesc::GameAndUI(0, TEXT("BaseMenu")).State;
     InputSub->SetBaseInputMode(BaseMenuState);
@@ -178,11 +240,99 @@ bool FGameInputSubsystemLifecycleTest::RunTest([[maybe_unused]] const FString& P
     TestFalse(TEXT("ForceReset 后旧 ReplayToken 失效"), ReplayToken.IsValid());
     TestFalse(TEXT("ForceReset 后旧 MovedMode 失效"), MovedMode.IsValid());
     TestEqual(TEXT("ForceReset 后模式回落 GameOnly"), InputSub->GetCurrentModeState().Mode, EGameInputMode::GameOnly);
+    TestTrue(
+        TEXT("ForceReset 后 PlayerController 光标与忽略移动输入同步复位"),
+        FirstPC == nullptr || (!FirstPC->ShouldShowMouseCursor() && !FirstPC->IsMoveInputIgnored())
+    );
+    {
+        FInputModeToken PostResetMode = InputSub->AcquireInputMode(FGameInputModeDesc::UIOnly(400, TEXT("PostReset")));
+        TestTrue(TEXT("ForceReset 后适配器依然存活，后续 AcquireInputMode 正常生效"), PostResetMode.IsValid());
+        TestTrue(
+            TEXT("ForceReset 后新申请 UIOnly 正确驱动光标与忽略移动"),
+            FirstPC == nullptr || (FirstPC->ShouldShowMouseCursor() && FirstPC->IsMoveInputIgnored())
+        );
+    }
+
+    {
+        UInputMappingContext* EphemeralContext = NewObject<UInputMappingContext>(TestWorld.GetGameInstance());
+        FInputContextToken EphemeralToken = InputSub->AcquireContext(EphemeralContext, EGameInputContextLayer::BaseGameplay, 0, TEXT("SlotReuse"));
+        TestTrue(TEXT("临时上下文申请成功"), EphemeralToken.IsValid());
+        EphemeralToken.Release();
+        UInputMappingContext* ReusedSlotContext = NewObject<UInputMappingContext>(TestWorld.GetGameInstance());
+        FInputContextToken ReusedSlotToken = InputSub->AcquireContext(ReusedSlotContext, EGameInputContextLayer::BaseGameplay, 0, TEXT("SlotReuse2"));
+        TestTrue(TEXT("释放后的 ContextAssetTable 槽位可正常复用"), ReusedSlotToken.IsValid());
+    }
+
+    {
+        UInputMappingContext* CountTrackedIMC = NewObject<UInputMappingContext>(TestWorld.GetGameInstance());
+        if (FByteProperty* RegProp = FindFProperty<FByteProperty>(UInputMappingContext::StaticClass(), TEXT("RegistrationTrackingMode"))) {
+            RegProp->SetPropertyValue_InContainer(
+                CountTrackedIMC,
+                static_cast<uint8>(EMappingContextRegistrationTrackingMode::CountRegistrations)
+            );
+        }
+        UEnhancedInputLocalPlayerSubsystem* EnhancedInputSub =
+            TestWorld.GetLocalPlayer(0)->GetSubsystem<UEnhancedInputLocalPlayerSubsystem>();
+        FInputContextToken CountToken = InputSub->AcquireContext(CountTrackedIMC, EGameInputContextLayer::CombatOverride, 0, TEXT("CountTracked"));
+        TestTrue(TEXT("CountRegistrations 上下文成功挂载"), EnhancedInputSub->HasMappingContext(CountTrackedIMC));
+        TestTrue(TEXT("首次 ReplayToEngine 成功"), InputSub->ReplayToEngine().IsSuccess());
+        TestTrue(TEXT("二次 ReplayToEngine 成功"), InputSub->ReplayToEngine().IsSuccess());
+        CountToken.Release();
+        TestFalse(TEXT("多次 ReplayToEngine 后释放 Token 仍能彻底卸除 CountRegistrations 上下文"), EnhancedInputSub->HasMappingContext(CountTrackedIMC));
+    }
+
+    {
+        UInputAction* MappedAction = NewObject<UInputAction>(TestWorld.GetGameInstance());
+        UInputMappingContext* KeyQueryIMC = NewObject<UInputMappingContext>(TestWorld.GetGameInstance());
+        KeyQueryIMC->MapKey(MappedAction, EKeys::SpaceBar);
+        KeyQueryIMC->MapKey(MappedAction, EKeys::Gamepad_FaceButton_Bottom);
+        KeyQueryIMC->MapKey(MappedAction, EKeys::TouchKeys[0]);
+
+        const FGameplayTag QueryTag = UGameplayTagsManager::Get().AddNativeGameplayTag(FName(TEXT("Input.Test.Query.Jump")));
+        UGameInputConfig* QueryConfig = NewObject<UGameInputConfig>(TestWorld.GetGameInstance());
+        FGameInputActionBindingEntry QueryEntry;
+        QueryEntry.InputAction = MappedAction;
+        QueryEntry.ActionTag = QueryTag;
+        QueryConfig->ActionEntries.Add(QueryEntry);
+
+        FInputContextToken KeyQueryToken = InputSub->AcquireContext(KeyQueryIMC, EGameInputContextLayer::BaseGameplay, 0, TEXT("KeyQuery"));
+        if (UEnhancedInputLocalPlayerSubsystem* EnhancedInputSub =
+            TestWorld.GetLocalPlayer(0)->GetSubsystem<UEnhancedInputLocalPlayerSubsystem>()) {
+            FModifyContextOptions ForceRebuildOptions;
+            ForceRebuildOptions.bForceImmediately = true;
+            EnhancedInputSub->RequestRebuildControlMappings(ForceRebuildOptions);
+        }
+        TestEqual(TEXT("空 Action QueryKeysForAction 返回空数组"), InputSub->QueryKeysForAction(nullptr).Num(), 0);
+        TestFalse(TEXT("空 Config QueryPrimaryKeyForTag 返回无效键"), InputSub->QueryPrimaryKeyForTag(nullptr, QueryTag).IsValid());
+        TestEqual(TEXT("Unknown 设备下过滤模式返回全部 3 个映射按键"), InputSub->QueryKeysForAction(MappedAction, true).Num(), 3);
+
+        InputSub->InjectExternalDeviceState(EGameInputDeviceType::KeyboardMouse, EGameGamepadFamily::None, TEXT("KeyQueryKBM"));
+        TestEqual(TEXT("键鼠模式下 QueryPrimaryKeyForAction 返回 SpaceBar"), InputSub->QueryPrimaryKeyForAction(MappedAction), EKeys::SpaceBar);
+        TestEqual(TEXT("键鼠模式下过滤后仅保留 1 个键鼠按键"), InputSub->QueryKeysForAction(MappedAction, true).Num(), 1);
+        TestEqual(TEXT("未过滤模式下返回全部 3 个映射按键"), InputSub->QueryKeysForAction(MappedAction, false).Num(), 3);
+
+        InputSub->InjectExternalDeviceState(EGameInputDeviceType::Touch, EGameGamepadFamily::None, TEXT("KeyQueryTouch"));
+        TestEqual(TEXT("触控模式下 QueryPrimaryKeyForAction 返回 TouchKeys[0]"), InputSub->QueryPrimaryKeyForAction(MappedAction), EKeys::TouchKeys[0]);
+
+        InputSub->InjectExternalDeviceState(EGameInputDeviceType::Gamepad, EGameGamepadFamily::Xbox, TEXT("KeyQueryPad"));
+        TestEqual(
+            TEXT("手柄模式下 QueryPrimaryKeyForTag 返回 Gamepad_FaceButton_Bottom"),
+            InputSub->QueryPrimaryKeyForTag(QueryConfig, QueryTag),
+            EKeys::Gamepad_FaceButton_Bottom
+        );
+    }
 
     FInputContextToken KeepUntilShutdown = InputSub->AcquireContext(ContextA, EGameInputContextLayer::BaseGameplay, 0, TEXT("Shutdown"));
-    TestTrue(TEXT("Shutdown 前租约有效"), KeepUntilShutdown.IsValid());
+    FInputLayerSuspendToken KeepSuspendUntilShutdown = InputSub->SuspendLayersUpTo(EGameInputContextLayer::BaseGameplay);
+    FInputModeToken KeepModeUntilShutdown = InputSub->AcquireInputMode(FGameInputModeDesc::UIOnly(400, TEXT("ShutdownMode")));
+    TestTrue(TEXT("Shutdown 前三类令牌均有效"), KeepUntilShutdown.IsValid() && KeepSuspendUntilShutdown.IsValid() && KeepModeUntilShutdown.IsValid());
     TestWorld.ShutdownNow();
-    TestFalse(TEXT("GameInstance Shutdown 后令牌自动失效"), KeepUntilShutdown.IsValid());
+    TestFalse(TEXT("GameInstance Shutdown 后上下文令牌自动失效"), KeepUntilShutdown.IsValid());
+    TestFalse(TEXT("GameInstance Shutdown 后层屏蔽令牌自动失效"), KeepSuspendUntilShutdown.IsValid());
+    TestFalse(TEXT("GameInstance Shutdown 后模式令牌自动失效"), KeepModeUntilShutdown.IsValid());
+    KeepUntilShutdown.Release();
+    KeepSuspendUntilShutdown.Release();
+    KeepModeUntilShutdown.Release();
 
     return true;
 }
@@ -212,6 +362,30 @@ bool FGameInputModeDriversAndSplitScreenTest::RunTest([[maybe_unused]] const FSt
 
     Player0Sub->SetModeDriverOverride(EGameInputModeDriver::PlayerController);
     {
+        UInputMappingContext* BatchIMC1 = NewObject<UInputMappingContext>(TestWorld.GetGameInstance());
+        UInputMappingContext* BatchIMC2 = NewObject<UInputMappingContext>(TestWorld.GetGameInstance());
+        const int32 PreBatchModeCount = Receiver->ModeChangeCount;
+        FInputContextToken BatchCtx1;
+        FInputContextToken BatchCtx2;
+        FInputModeToken BatchMode;
+        {
+            FScopedInputBatch OuterBatch(Player0Sub);
+            FScopedInputBatch InnerBatch(Player0Sub);
+            BatchCtx1 = Player0Sub->AcquireContext(BatchIMC1, EGameInputContextLayer::BaseGameplay, 0, TEXT("Batch1"));
+            BatchCtx2 = Player0Sub->AcquireContext(BatchIMC2, EGameInputContextLayer::CombatOverride, 0, TEXT("Batch2"));
+            BatchMode = Player0Sub->AcquireInputMode(FGameInputModeDesc::GameAndUI(250, TEXT("BatchIntermediate")));
+            FInputModeToken BatchOverrideMode = Player0Sub->AcquireInputMode(FGameInputModeDesc::UIOnly(350, TEXT("BatchFinal")));
+            TestEqual(TEXT("批处理作用域未退出前不广播模式变更"), Receiver->ModeChangeCount, PreBatchModeCount);
+            BatchMode = MoveTemp(BatchOverrideMode);
+            TestEqual(TEXT("嵌套批处理仍暂缓模式广播"), Receiver->ModeChangeCount, PreBatchModeCount);
+        }
+        TestEqual(TEXT("退出最外层批处理后合并为 1 次模式变更广播"), Receiver->ModeChangeCount, PreBatchModeCount + 1);
+        TestEqual(TEXT("批处理最终生效模式为 UIOnly"), Player0Sub->GetCurrentModeState().Mode, EGameInputMode::UIOnly);
+        TestEqual(TEXT("批处理同步了 2 个上下文"), Player0Sub->BuildDebugSnapshot().ActiveContexts.Num(), 2);
+    }
+    Receiver->ModeChangeCount = 0;
+
+    {
         FInputModeToken UiToken = Player0Sub->AcquireInputMode(FGameInputModeDesc::UIOnly(400, TEXT("Modal")));
         TestTrue(TEXT("Player 0 开启光标"), Player0PC == nullptr || Player0PC->ShouldShowMouseCursor());
         TestTrue(TEXT("Player 0 忽略移动输入"), Player0PC == nullptr || Player0PC->IsMoveInputIgnored());
@@ -225,6 +399,35 @@ bool FGameInputModeDriversAndSplitScreenTest::RunTest([[maybe_unused]] const FSt
         }
     }
     TestTrue(TEXT("退出 UIOnly 后恢复移动输入"), TestWorld.GetPlayerController(0) == nullptr || !TestWorld.GetPlayerController(0)->IsMoveInputIgnored());
+
+    {
+        APlayerController* ActivePC = TestWorld.GetPlayerController(0);
+        FInputModeToken BaseUiToken = Player0Sub->AcquireInputMode(FGameInputModeDesc::GameAndUI(300, TEXT("MoveEdgeBase")));
+        TestTrue(TEXT("基础 GameAndUI 不忽略移动输入"), ActivePC == nullptr || !ActivePC->IsMoveInputIgnored());
+
+        FGameInputModeDesc IgnoreMoveDesc = FGameInputModeDesc::GameAndUI(350, TEXT("MoveEdgeLock"));
+        IgnoreMoveDesc.State.bIgnoreMoveInput = true;
+        FInputModeToken IgnoreMoveToken = Player0Sub->AcquireInputMode(IgnoreMoveDesc);
+        TestTrue(TEXT("仅变更 bIgnoreMoveInput 时正确生效"), ActivePC == nullptr || ActivePC->IsMoveInputIgnored());
+
+        if (ActivePC != nullptr) {
+            TestWorld.GetLocalPlayer(0)->PlayerController = nullptr;
+            Player0Sub->PlayerControllerChanged(nullptr);
+            TestFalse(TEXT("控制器置空时 FPlayerControllerModeAdapter::Apply(nullptr) 自动清理旧 PC 的忽略移动计数"), ActivePC->IsMoveInputIgnored());
+            TestWorld.GetLocalPlayer(0)->PlayerController = ActivePC;
+            Player0Sub->PlayerControllerChanged(ActivePC);
+            TestTrue(TEXT("控制器恢复后重新应用忽略移动"), ActivePC->IsMoveInputIgnored());
+        }
+
+        IgnoreMoveToken.Release();
+        TestTrue(TEXT("释放后恢复移动输入"), ActivePC == nullptr || !ActivePC->IsMoveInputIgnored());
+    }
+
+    {
+        FEnhancedInputModeAdapter NullAdapter;
+        NullAdapter.Apply(nullptr, FGameInputModeDesc::UIOnly().State);
+        NullAdapter.Reset(nullptr);
+    }
 
     Player0Sub->SetModeDriverOverride(EGameInputModeDriver::External);
     Player0Sub->SetModeDriverOverride(EGameInputModeDriver::External);
@@ -247,16 +450,72 @@ bool FGameInputModeDriversAndSplitScreenTest::RunTest([[maybe_unused]] const FSt
         FInputModeToken TagToken2 = Player0Sub->AcquireInputMode(TagDesc2);
         TestEqual(TEXT("当前驱动为 EnhancedInputTags"), Player0Sub->GetActiveModeDriver(), EGameInputModeDriver::EnhancedInputTags);
         TagToken2.Release();
+
+        APlayerController* TagSwitchedPC = TestWorld.GetWorld()->SpawnActor<APlayerController>();
+        if (TagSwitchedPC != nullptr) {
+            TagSwitchedPC->SetPlayer(TestWorld.GetLocalPlayer(0));
+            const UEnhancedInputLocalPlayerSubsystem* EnhancedInputSub =
+                TestWorld.GetLocalPlayer(0)->GetSubsystem<UEnhancedInputLocalPlayerSubsystem>();
+            const UEnhancedPlayerInput* PlayerInput = EnhancedInputSub != nullptr ? EnhancedInputSub->GetPlayerInput() : nullptr;
+            TestTrue(
+                TEXT("EnhancedInputTags 驱动下切换 PlayerController 重放后 ModeTags 未丢失"),
+                PlayerInput == nullptr || PlayerInput->GetCurrentInputMode().HasTagExact(ModeMenuTag)
+            );
+        }
+
         TagToken1.Release();
+    }
+
+    {
+        APlayerController* OriginalEnhancedPC = TestWorld.GetPlayerController(0);
+        APlayerController* NullInputEnhancedPC = TestWorld.GetWorld()->SpawnActor<APlayerController>();
+        if (OriginalEnhancedPC != nullptr && NullInputEnhancedPC != nullptr) {
+            TestWorld.GetLocalPlayer(0)->PlayerController = NullInputEnhancedPC;
+            Player0Sub->PlayerControllerChanged(NullInputEnhancedPC);
+
+            FGameInputModeDesc DeferredTagDesc = FGameInputModeDesc::GameOnly(320, TEXT("DeferredEnhancedTag"));
+            DeferredTagDesc.State.ModeTags.AddTag(ModeMenuTag);
+            FInputModeToken DeferredTagToken = Player0Sub->AcquireInputMode(DeferredTagDesc);
+            TestTrue(TEXT("PlayerInput 为空时带 ModeTags 的 ReplayToEngine 返回 Failure"), Player0Sub->ReplayToEngine().IsFailure());
+
+            TestWorld.GetLocalPlayer(0)->PlayerController = OriginalEnhancedPC;
+            TestWorld.GetWorld()->GetTimerManager().Tick(0.02f);
+            const UEnhancedInputLocalPlayerSubsystem* EnhancedInputSub =
+                TestWorld.GetLocalPlayer(0)->GetSubsystem<UEnhancedInputLocalPlayerSubsystem>();
+            const UEnhancedPlayerInput* PlayerInput = EnhancedInputSub != nullptr ? EnhancedInputSub->GetPlayerInput() : nullptr;
+            TestTrue(
+                TEXT("恢复 PlayerInput 后延迟重放自动下发 ModeTags 且未丢失"),
+                PlayerInput == nullptr || PlayerInput->GetCurrentInputMode().HasTagExact(ModeMenuTag)
+            );
+            DeferredTagToken.Release();
+        }
+        if (NullInputEnhancedPC != nullptr) {
+            NullInputEnhancedPC->Destroy();
+        }
     }
     Player0Sub->SetModeDriverOverride(EGameInputModeDriver::PlayerController);
 
     APlayerController* DummyNoInputPC = TestWorld.GetWorld()->SpawnActor<APlayerController>();
     if (DummyNoInputPC != nullptr) {
+        APlayerController* OriginalPC = TestWorld.GetPlayerController(0);
+        UInputMappingContext* DeferredIMC = NewObject<UInputMappingContext>(TestWorld.GetGameInstance());
+        FInputContextToken DeferredToken = Player0Sub->AcquireContext(DeferredIMC, EGameInputContextLayer::BaseGameplay, 0, TEXT("Deferred"));
+        TestWorld.GetLocalPlayer(0)->PlayerController = DummyNoInputPC;
         Player0Sub->PlayerControllerChanged(DummyNoInputPC);
-        TestWorld.GetWorld()->GetTimerManager().Tick(0.02f);
+        TestTrue(TEXT("无 PlayerInput 时 ReplayToEngine 返回 Failure 而非假成功"), Player0Sub->ReplayToEngine().IsFailure());
+        Player0Sub->ForceResetAllTransientStates();
+        TestTrue(TEXT("ForceResetAllTransientStates 清理挂起定时器后可恢复调度"), !DeferredToken.IsValid());
+
+        FInputContextToken PostTimerToken = Player0Sub->AcquireContext(DeferredIMC, EGameInputContextLayer::BaseGameplay, 0, TEXT("PostTimer"));
+        Player0Sub->PlayerControllerChanged(DummyNoInputPC);
+        {
+            FInputContextToken ExtraDeferredToken = Player0Sub->AcquireContext(DeferredIMC, EGameInputContextLayer::CombatOverride, 0, TEXT("PostTimer2"));
+            TestWorld.GetLocalPlayer(0)->PlayerController = OriginalPC;
+            TestWorld.GetWorld()->GetTimerManager().Tick(0.02f);
+        }
         DummyNoInputPC->Destroy();
-        Player0Sub->PlayerControllerChanged(TestWorld.GetPlayerController(0));
+        Player0Sub->PlayerControllerChanged(OriginalPC);
+        TestEqual(TEXT("切回有效控制器后延迟重放与上下文恢复正常"), Player0Sub->BuildDebugSnapshot().ActiveContexts.Num(), 1);
     }
 
     ULocalPlayer* Player1 = TestWorld.CreateAdditionalLocalPlayer(1, true);
@@ -268,6 +527,8 @@ bool FGameInputModeDriversAndSplitScreenTest::RunTest([[maybe_unused]] const FSt
         FInputModeToken P1UiToken = Player1Sub->AcquireInputMode(FGameInputModeDesc::GameAndUI(300, TEXT("P1Menu")));
         const FGameInputDebugSnapshot P1Snapshot = Player1Sub->BuildDebugSnapshot();
         TestTrue(TEXT("分屏非 Player 0 请求显示光标时被视口约束抑制并记录诊断标记"), P1Snapshot.bSplitScreenCursorSuppressed);
+        FInputModeToken P1NoCursorToken = Player1Sub->AcquireInputMode(FGameInputModeDesc::GameOnly(350, TEXT("P1Game")));
+        TestFalse(TEXT("分屏非 Player 0 不请求显示光标时不标记抑制"), Player1Sub->BuildDebugSnapshot().bSplitScreenCursorSuppressed);
     }
 
     return true;
@@ -337,7 +598,16 @@ bool FGameInputDeviceRoutingTest::RunTest([[maybe_unused]] const FString& Parame
         TestTrue(TEXT("启用状态且无外部冲突窗口时 ShouldAcceptSlateEvent 返回 true"), DeviceSub->ShouldAcceptSlateEvent(SlateApp, 0));
 
         FGameInputPreprocessor TestPreprocessor(DeviceSub);
+        TestEqual(
+            TEXT("预处理器 GetDebugName 返回固定调试标识"),
+            FString(TestPreprocessor.GetDebugName()),
+            FString(TEXT("GameInputDevicePreprocessor"))
+        );
+        if (SlateApp.GetPlatformApplication().IsValid() && SlateApp.GetPlatformApplication()->Cursor.IsValid()) {
+            TestPreprocessor.Tick(0.016f, SlateApp, SlateApp.GetPlatformApplication()->Cursor.ToSharedRef());
+        }
         const FKeyEvent KeyEv(EKeys::W, FModifierKeysState(), 0u, false, 0u, 0u);
+        const FKeyEvent RepeatKeyEv(EKeys::W, FModifierKeysState(), 0u, true, 0u, 0u);
         const FAnalogInputEvent AnalogEv(EKeys::Gamepad_LeftX, FModifierKeysState(), 0u, false, 0u, 0u, 0.8f);
         const FPointerEvent PointerEv(
             0u,
@@ -349,11 +619,45 @@ bool FGameInputDeviceRoutingTest::RunTest([[maybe_unused]] const FString& Parame
             FModifierKeysState()
         );
         TestFalse(TEXT("HandleKeyDownEvent 不拦截输入"), TestPreprocessor.HandleKeyDownEvent(SlateApp, KeyEv));
+        TestFalse(TEXT("HandleKeyDownEvent 自动忽略重复按键"), TestPreprocessor.HandleKeyDownEvent(SlateApp, RepeatKeyEv));
         TestFalse(TEXT("HandleAnalogInputEvent 不拦截输入"), TestPreprocessor.HandleAnalogInputEvent(SlateApp, AnalogEv));
         TestFalse(TEXT("HandleMouseMoveEvent 不拦截输入"), TestPreprocessor.HandleMouseMoveEvent(SlateApp, PointerEv));
         TestFalse(TEXT("HandleMouseButtonDownEvent 不拦截输入"), TestPreprocessor.HandleMouseButtonDownEvent(SlateApp, PointerEv));
         TestFalse(TEXT("HandleMouseWheelOrGestureEvent 不拦截输入"), TestPreprocessor.HandleMouseWheelOrGestureEvent(SlateApp, PointerEv, nullptr));
     }
+
+    TestFalse(
+        TEXT("非活跃顶层窗口拦截 Slate 事件"),
+        UGameInputDeviceSubsystem::EvaluateViewportEligibility(false, true, true, true, true, true, false)
+    );
+    TestFalse(
+        TEXT("非本实例焦点窗口拦截 Slate 事件"),
+        UGameInputDeviceSubsystem::EvaluateViewportEligibility(true, false, true, true, true, true, false)
+    );
+    TestTrue(
+        TEXT("无 GameViewportWidget 时回退放行"),
+        UGameInputDeviceSubsystem::EvaluateViewportEligibility(true, true, false, false, false, false, true)
+    );
+    TestFalse(
+        TEXT("PIE 下鼠标移出视口且无捕获时拦截 MouseMove"),
+        UGameInputDeviceSubsystem::EvaluateViewportEligibility(true, true, true, false, true, false, true)
+    );
+    TestTrue(
+        TEXT("PIE 下鼠标在视口内捕获时放行 MouseMove"),
+        UGameInputDeviceSubsystem::EvaluateViewportEligibility(true, true, true, false, false, true, true)
+    );
+    TestTrue(
+        TEXT("PIE 下鼠标在视口内捕获时放行非 MouseMove 事件"),
+        UGameInputDeviceSubsystem::EvaluateViewportEligibility(true, true, true, false, false, true, false)
+    );
+    TestFalse(
+        TEXT("PIE 下编辑器面板持有焦点且未悬停视口时拦截按键"),
+        UGameInputDeviceSubsystem::EvaluateViewportEligibility(true, true, true, false, false, false, false)
+    );
+    TestTrue(
+        TEXT("PIE 下视口聚焦时放行按键"),
+        UGameInputDeviceSubsystem::EvaluateViewportEligibility(true, true, true, false, true, false, false)
+    );
 
     DeviceSub->SetDevicePreprocessorEnabled(false);
     DeviceSub->SetDevicePreprocessorEnabled(false);
@@ -374,6 +678,54 @@ bool FGameInputDeviceRoutingTest::RunTest([[maybe_unused]] const FString& Parame
     );
     TestEqual(TEXT("P0 更新为 Gamepad"), P0Sub->GetActiveDeviceType(), EGameInputDeviceType::Gamepad);
     TestEqual(TEXT("P0 手柄家族更新为 PlayStation"), P0Sub->GetActiveGamepadFamily(), EGameGamepadFamily::PlayStation);
+
+    if (UInputDeviceSubsystem::Get() != nullptr) {
+        const FInputDeviceId DefaultDeviceId = IPlatformInputDeviceMapper::Get().GetDefaultInputDevice();
+        if (DefaultDeviceId.IsValid()) {
+            const TOptional<FInputDeviceDescriptor> PreviousDescriptor = FInputDeviceRegistry::FindDescriptor(DefaultDeviceId);
+
+            P0Sub->InjectExternalDeviceState(EGameInputDeviceType::KeyboardMouse, EGameGamepadFamily::None, TEXT("PreHwTest"));
+            FInputDeviceDescriptor XboxDescriptor;
+            XboxDescriptor.HardwareDeviceHandle = DefaultDeviceId;
+            XboxDescriptor.InputDeviceName = TEXT("TestInput");
+            XboxDescriptor.HardwareDeviceIdentifier = TEXT("Gamepad_Xbox");
+            FInputDeviceRegistry::RegisterDevice(XboxDescriptor);
+            FGameInputDeviceEvent GenericGamepadEv;
+            GenericGamepadEv.EventType = EGameInputRawEventType::KeyDown;
+            GenericGamepadEv.SourceDevice = EGameInputDeviceType::Gamepad;
+            GenericGamepadEv.SourceGamepadFamily = EGameGamepadFamily::None;
+            GenericGamepadEv.TimestampSeconds = FPlatformTime::Seconds() + 1.0;
+            GenericGamepadEv.ReasonName = TEXT("Gamepad_FaceButton_Bottom");
+            TestTrue(
+                TEXT("按 SlateUserIndex 路由无厂商手柄事件时从 HardwareDeviceIdentifier 自动解析 Xbox 家族"),
+                DeviceSub->RouteDeviceEventBySlateUserIndex(0, GenericGamepadEv)
+            );
+            TestEqual(TEXT("HardwareDeviceIdentifier 解析为 Xbox"), P0Sub->GetActiveGamepadFamily(), EGameGamepadFamily::Xbox);
+
+            P0Sub->InjectExternalDeviceState(EGameInputDeviceType::KeyboardMouse, EGameGamepadFamily::None, TEXT("PreClassFallback"));
+            FInputDeviceDescriptor PsDescriptor;
+            PsDescriptor.HardwareDeviceHandle = DefaultDeviceId;
+            PsDescriptor.InputDeviceName = TEXT("DualSenseController");
+            PsDescriptor.HardwareDeviceIdentifier = TEXT("Generic");
+            FInputDeviceRegistry::RegisterDevice(PsDescriptor);
+            GenericGamepadEv.TimestampSeconds = FPlatformTime::Seconds() + 2.0;
+            TestTrue(
+                TEXT("HardwareDeviceIdentifier 未指定厂商时回落 InputClassName 解析 PlayStation 家族"),
+                DeviceSub->RouteDeviceEventBySlateUserIndex(0, GenericGamepadEv)
+            );
+            TestEqual(TEXT("InputClassName 解析为 PlayStation"), P0Sub->GetActiveGamepadFamily(), EGameGamepadFamily::PlayStation);
+
+            if (PreviousDescriptor.IsSet()) {
+                FInputDeviceRegistry::RegisterDevice(PreviousDescriptor.GetValue());
+            } else {
+                FInputDeviceRegistry::RemoveDevice(DefaultDeviceId);
+            }
+        }
+    }
+    TestFalse(
+        TEXT("不存在的 SlateUserIndex 路由安全返回 false"),
+        DeviceSub->RouteDeviceEventBySlateUserIndex(99, P1Keyboard)
+    );
     return true;
 }
 

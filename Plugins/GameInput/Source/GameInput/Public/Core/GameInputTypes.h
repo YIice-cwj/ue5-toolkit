@@ -43,6 +43,17 @@ using FInputLayerSuspendHandle = TGameHandle<FInputLayerSuspendTag>;
 using FInputModeHandle = TGameHandle<FInputModeTag>;
 
 /**
+ * @brief 蓝图通用输入租约句柄所属类型标识（防止跨类型误释放）
+ */
+UENUM(BlueprintType)
+enum class EGameInputHandleKind : uint8 {
+    None         = 0 UMETA(DisplayName = "None"),
+    Context      = 1 UMETA(DisplayName = "Context"),
+    LayerSuspend = 2 UMETA(DisplayName = "Layer Suspend"),
+    Mode         = 3 UMETA(DisplayName = "Mode")
+};
+
+/**
  * @brief 面向蓝图脚本的通用输入租约句柄包装
  */
 USTRUCT(BlueprintType)
@@ -56,21 +67,32 @@ struct GAMEINPUT_API FGameInputBlueprintHandle {
     int64 PackedHandle = 0;
 
     /**
+     * @brief 句柄所属租约种类
+     */
+    UPROPERTY(BlueprintReadOnly, Category = "GameInput|Handle")
+    EGameInputHandleKind HandleKind = EGameInputHandleKind::None;
+
+    /**
      * @brief 检查当前蓝图句柄是否有效
      * @return 有效返回 true
      */
     [[nodiscard]] bool IsValid() const noexcept {
-        return PackedHandle != 0;
+        return PackedHandle != 0 && HandleKind != EGameInputHandleKind::None;
     }
 
     /**
      * @brief 从 64 位无符号强类型句柄打包构造蓝图句柄
      * @param InPacked 打包整数值
+     * @param InKind 句柄所属类型
      * @return 蓝图句柄包装
      */
-    [[nodiscard]] static FGameInputBlueprintHandle FromPacked(uint64 InPacked) noexcept {
+    [[nodiscard]] static FGameInputBlueprintHandle FromPacked(
+        uint64 InPacked,
+        EGameInputHandleKind InKind
+    ) noexcept {
         FGameInputBlueprintHandle Out;
         Out.PackedHandle = static_cast<int64>(InPacked);
+        Out.HandleKind = InKind;
         return Out;
     }
 
@@ -132,6 +154,20 @@ enum class EGameInputModeDriver : uint8 {
     EnhancedInputTags UMETA(DisplayName = "Enhanced Input Tags"),
     External          UMETA(DisplayName = "External (CommonUI / Custom)")
 };
+
+/**
+ * @brief 输入动作绑定与自动缓冲触发阶段位掩码（与 ETriggerEvent 位序一致）
+ */
+UENUM(BlueprintType, meta = (Bitflags, UseEnumValuesAsMaskValuesInEditor = "true"))
+enum class EGameInputTriggerEventMask : uint8 {
+    None      = 0 UMETA(Hidden),
+    Triggered = 1 << 0 UMETA(DisplayName = "Triggered"),
+    Started   = 1 << 1 UMETA(DisplayName = "Started"),
+    Ongoing   = 1 << 2 UMETA(DisplayName = "Ongoing"),
+    Canceled  = 1 << 3 UMETA(DisplayName = "Canceled"),
+    Completed = 1 << 4 UMETA(DisplayName = "Completed")
+};
+ENUM_CLASS_FLAGS(EGameInputTriggerEventMask)
 
 /**
  * @brief 输入缓冲时钟类型
@@ -219,24 +255,7 @@ struct GAMEINPUT_API FGameInputModeState {
      * @param Other 对照状态
      * @return 全部状态字段一致返回 true
      */
-    [[nodiscard]] bool operator==(const FGameInputModeState& Other) const {
-        return Mode == Other.Mode
-            && bShowMouseCursor == Other.bShowMouseCursor
-            && MouseLockMode == Other.MouseLockMode
-            && bHideCursorDuringCapture == Other.bHideCursorDuringCapture
-            && bIgnoreMoveInput == Other.bIgnoreMoveInput
-            && bIgnoreLookInput == Other.bIgnoreLookInput
-            && ModeTags == Other.ModeTags;
-    }
-
-    /**
-     * @brief 不等性比较运算符
-     * @param Other 对照状态
-     * @return 任一字段不一致返回 true
-     */
-    [[nodiscard]] bool operator!=(const FGameInputModeState& Other) const {
-        return !(*this == Other);
-    }
+    [[nodiscard]] bool operator==(const FGameInputModeState& Other) const = default;
 };
 
 /**
@@ -405,6 +424,12 @@ struct GAMEINPUT_API FGameInputDebugSnapshot {
      */
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "GameInput|Debug")
     int32 ActiveModeLeaseCount = 0;
+
+    /**
+     * @brief 已失效但尚未回收的蓝图宿主租约数量
+     */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "GameInput|Debug")
+    int32 ExpiredOwnerLeaseCount = 0;
 
     /**
      * @brief 分屏非 Player 0 的光标显示请求是否被视口约束抑制

@@ -35,6 +35,10 @@ bool FGameInputBufferQueuePolicyTest::RunTest([[maybe_unused]] const FString& Pa
     TestFalse(TEXT("无效 Tag 入队失败"), Queue.BufferAction(FGameplayTag(), 1.0, 0.2, 10, FInputActionValue(true)));
     TestFalse(TEXT("零窗口期入队失败"), Queue.BufferAction(DodgeTag, 1.0, 0.0, 10, FInputActionValue(true)));
     TestFalse(
+        TEXT("NaN 窗口期入队失败"),
+        Queue.BufferAction(DodgeTag, 1.0, std::numeric_limits<double>::quiet_NaN(), 10, FInputActionValue(true))
+    );
+    TestFalse(
         TEXT("NaN 时间戳入队失败"),
         Queue.BufferAction(DodgeTag, std::numeric_limits<double>::quiet_NaN(), 0.2, 10, FInputActionValue(true))
     );
@@ -61,8 +65,24 @@ bool FGameInputBufferQueuePolicyTest::RunTest([[maybe_unused]] const FString& Pa
 
     FBufferedInputEntry OutEntry;
     TestFalse(TEXT("无效 Tag 精确消费返回 false"), Queue.ConsumeAction(FGameplayTag(), 10.08, OutEntry));
+    TestFalse(
+        TEXT("NaN 时间精确消费返回 false"),
+        Queue.ConsumeAction(DodgeTag, std::numeric_limits<double>::quiet_NaN(), OutEntry)
+    );
+    TestFalse(
+        TEXT("异时钟精确消费相同 Tag 返回 false"),
+        Queue.ConsumeAction(DodgeTag, 10.08, OutEntry, EGameInputClockMode::WorldTime)
+    );
     TestFalse(TEXT("空允许集合 ConsumeBestAction 返回 false"), Queue.ConsumeBestAction(FGameplayTagContainer(), 10.08, OutEntry));
+    TestFalse(
+        TEXT("NaN 时间 ConsumeBestAction 返回 false"),
+        Queue.ConsumeBestAction(FGameplayTagContainer(DodgeTag), std::numeric_limits<double>::quiet_NaN(), OutEntry)
+    );
     TestFalse(TEXT("空允许集合 PeekBestAction 返回 false"), Queue.PeekBestAction(FGameplayTagContainer(), 10.08, OutEntry));
+    TestFalse(
+        TEXT("NaN 时间 PeekBestAction 返回 false"),
+        Queue.PeekBestAction(FGameplayTagContainer(DodgeTag), std::numeric_limits<double>::quiet_NaN(), OutEntry)
+    );
     TestEqual(TEXT("NaN 时间 PurgeExpired 返回 0"), Queue.PurgeExpired(std::numeric_limits<double>::quiet_NaN()), 0);
     TestEqual(TEXT("无效 Tag ClearAction 返回 0"), Queue.ClearAction(FGameplayTag()), 0);
     TestFalse(TEXT("被淘汰的 Attack 无法再被精确消费"), Queue.ConsumeAction(AttackTag, 10.08, OutEntry));
@@ -124,6 +144,67 @@ bool FGameInputBufferQueuePolicyTest::RunTest([[maybe_unused]] const FString& Pa
     Queue.BufferAction(DodgeTag, 200.0, 1.0, 5, FInputActionValue(true));
     Queue.ClearAll();
     TestEqual(TEXT("ClearAll 后队内归零"), Queue.Num(), 0);
+
+    Queue.SetMaxCapacity(2);
+    TestTrue(
+        TEXT("混用时钟淘汰验证：先入队高时间戳 RealTime 条目"),
+        Queue.BufferAction(AttackTag, 100.0, 1.0, 10, FInputActionValue(true), EGameInputClockMode::RealTime)
+    );
+    TestTrue(
+        TEXT("混用时钟淘汰验证：后入队低数值 WorldTime 条目"),
+        Queue.BufferAction(DodgeTag, 5.0, 1.0, 10, FInputActionValue(true), EGameInputClockMode::WorldTime)
+    );
+    TestTrue(
+        TEXT("同优先级满容入队新动作时应按 Sequence 淘汰最先入队的 RealTime 条目"),
+        Queue.BufferAction(UltimateTag, 100.1, 1.0, 10, FInputActionValue(true), EGameInputClockMode::RealTime)
+    );
+    TestFalse(TEXT("更早入队的 Attack(RealTime) 已被正确淘汰"), Queue.ConsumeAction(AttackTag, 100.2, OutEntry, EGameInputClockMode::RealTime));
+    TestTrue(TEXT("后入队的 Dodge(WorldTime) 仍保留在队列中"), Queue.ConsumeAction(DodgeTag, 5.1, OutEntry, EGameInputClockMode::WorldTime));
+    Queue.ClearAll();
+
+    Queue.BufferAction(AttackTag, 20.0, 1.0, 10, FInputActionValue(true));
+    Queue.BufferAction(DodgeTag, 20.0, 1.0, 10, FInputActionValue(true));
+    TestTrue(TEXT("同帧同时间戳同优先级消费按 Sequence 稳定选中后入队的 Dodge"), Queue.ConsumeBestAction(AllowedTags, 20.1, OutEntry));
+    TestEqual(TEXT("同帧同级最新胜出为 DodgeTag"), OutEntry.ActionTag, DodgeTag);
+
+    Queue.BufferAction(DodgeTag, 21.0, 1.0, 5, FInputActionValue(true));
+    Queue.BufferAction(UltimateTag, 21.0, 1.0, 20, FInputActionValue(true));
+    TestTrue(TEXT("高优先级后入队条目胜过先入队低优先级条目"), Queue.ConsumeBestAction(AllowedTags, 21.1, OutEntry));
+    TestEqual(TEXT("高优先级 UltimateTag 胜出"), OutEntry.ActionTag, UltimateTag);
+    Queue.ClearAll();
+
+    Queue.BufferAction(DodgeTag, 30.0, 0.05, 50, FInputActionValue(true));
+    Queue.BufferAction(UltimateTag, 30.0, 1.0, 10, FInputActionValue(true));
+    TestTrue(TEXT("PeekBestAction 跳过已过期条目选中有效低优先级条目"), Queue.PeekBestAction(AllowedTags, 30.1, OutEntry));
+    TestEqual(TEXT("PeekBestAction 跳过过期后命中 UltimateTag"), OutEntry.ActionTag, UltimateTag);
+    TestEqual(TEXT("ClearAction 跳过不匹配条目并精确清理目标标签"), Queue.ClearAction(UltimateTag), 1);
+    Queue.ClearAll();
+
+    Queue.SetMaxCapacity(3);
+    Queue.BufferAction(AttackTag, 40.0, 1.0, 10, FInputActionValue(true));
+    Queue.BufferAction(DodgeTag, 40.1, 1.0, 10, FInputActionValue(true));
+    Queue.BufferAction(JumpTag, 40.2, 1.0, 10, FInputActionValue(true));
+    Queue.ClearAction(AttackTag);
+    Queue.BufferAction(UltimateTag, 40.3, 1.0, 10, FInputActionValue(true));
+    Queue.ClearAction(DodgeTag);
+    Queue.BufferAction(AttackTag, 40.4, 1.0, 10, FInputActionValue(true));
+    Queue.BufferAction(DodgeTag, 40.5, 1.0, 10, FInputActionValue(true));
+    TestTrue(TEXT("无序槽位同优先级满容淘汰最早 Sequence 的 JumpTag"), Queue.Num() == 3);
+    TestFalse(TEXT("JumpTag 已被 FindVictimIndex 选中淘汰"), Queue.ConsumeAction(JumpTag, 40.6, OutEntry));
+
+    Queue.ClearAll();
+    Queue.SetMaxCapacity(4);
+    Queue.BufferAction(UltimateTag, 50.0, 1.0, 10, FInputActionValue(true));
+    Queue.BufferAction(DodgeTag, 50.1, 1.0, 10, FInputActionValue(true));
+    Queue.ClearAction(UltimateTag);
+    Queue.BufferAction(JumpTag, 50.2, 1.0, 10, FInputActionValue(true));
+    Queue.BufferAction(UltimateTag, 50.3, 1.0, 5, FInputActionValue(true));
+    Queue.ClearAction(JumpTag);
+    Queue.BufferAction(AttackTag, 50.4, 1.0, 10, FInputActionValue(true));
+    AllowedTags.AddTag(JumpTag);
+    AllowedTags.AddTag(AttackTag);
+    TestTrue(TEXT("无序槽位 FindBestMatchIndex 同时存在低优先级与低序号候选时仍选最新高优先级"), Queue.ConsumeBestAction(AllowedTags, 50.5, OutEntry));
+    TestEqual(TEXT("FindBestMatchIndex 正确选中 AttackTag"), OutEntry.ActionTag, AttackTag);
     return true;
 }
 

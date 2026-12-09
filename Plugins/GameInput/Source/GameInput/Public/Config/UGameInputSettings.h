@@ -67,6 +67,12 @@ public:
     float MouseMoveThresholdPx = 16.0f;
 
     /**
+     * @brief 鼠标移动累计位移的时间衰减窗口（秒，超时无移动则清零累计）
+     */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Device", meta = (ClampMin = "0.0"))
+    double MouseAccumulationDecaySeconds = 0.5;
+
+    /**
      * @brief 两次设备切换之间的最小防抖冷却时间（秒）
      */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Device", meta = (ClampMin = "0.0"))

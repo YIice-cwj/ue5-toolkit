@@ -6,6 +6,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/TSlotMap.h"
 #include "Core/GameInputTypes.h"
 
 /**
@@ -48,11 +49,6 @@ struct GAMEINPUT_API FInputContextEffectiveEntry {
     int32 EffectivePriority = 0;
 
     /**
-     * @brief 非屏蔽租约中的最高基础层级优先级
-     */
-    int32 HighestLayerPriority = 0;
-
-    /**
      * @brief 未被层屏障屏蔽的活跃租约数量
      */
     int32 ActiveRefCount = 0;
@@ -88,9 +84,10 @@ public:
     /**
      * @brief 幂等释放一个上下文租约句柄
      * @param Handle 待释放租约句柄
+     * @param OutReleasedContextKey 可选输出被释放租约关联的 ContextKey
      * @return 成功释放活跃租约返回 true，无效或已释放返回 false
      */
-    bool Release(FInputContextHandle Handle);
+    bool Release(FInputContextHandle Handle, uint32* OutReleasedContextKey = nullptr);
 
     /**
      * @brief 检查上下文租约句柄当前是否仍处于活跃状态
@@ -137,8 +134,15 @@ public:
      * @return 活跃租约数量
      */
     [[nodiscard]] int32 GetActiveLeaseCount() const noexcept {
-        return ActiveLeaseCount;
+        return LeaseSlots.Num();
     }
+
+    /**
+     * @brief 统计指定 ContextKey 当前在栈中持有的活跃租约数量（含被挂起租约）
+     * @param ContextKey 上下文键标识
+     * @return 关联的活跃租约总数
+     */
+    [[nodiscard]] int32 GetContextKeyLeaseCount(uint32 ContextKey) const noexcept;
 
     /**
      * @brief 按 ContextKey 聚合计算当前生效上下文集合（按有效优先级降序、ContextKey 升序排序）
@@ -152,25 +156,17 @@ public:
     void Reset();
 
 private:
-    struct FLeaseSlot {
-        uint32 Generation = 1u;
-        bool bActive = false;
+    struct FContextLeaseRecord {
         uint64 Sequence = 0u;
         FInputContextRequest Request;
     };
 
-    struct FSuspendSlot {
-        uint32 Generation = 1u;
-        bool bActive = false;
+    struct FSuspendRecord {
         int32 MaxBlockedLayer = 0;
     };
 
 private:
-    TArray<FLeaseSlot> LeaseSlots;
-    TArray<uint32> FreeLeaseIndices;
-    TArray<FSuspendSlot> SuspendSlots;
-    TArray<uint32> FreeSuspendIndices;
-    int32 ActiveLeaseCount = 0;
-    int32 ActiveSuspendCount = 0;
+    TSlotMap<FContextLeaseRecord, FInputContextTag> LeaseSlots;
+    TSlotMap<FSuspendRecord, FInputLayerSuspendTag> SuspendSlots;
     uint64 NextSequence = 1u;
 };

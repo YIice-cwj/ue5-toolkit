@@ -5,13 +5,6 @@
 
 #include "Blueprint/UGameInputBlueprintLibrary.h"
 
-#include "GameFramework/PlayerController.h"
-#include "System/UGameInputSubsystem.h"
-
-UGameInputSubsystem* UGameInputBlueprintLibrary::GetGameInputSubsystem(const APlayerController* PlayerController) {
-    return UGameInputSubsystem::GetFromController(PlayerController);
-}
-
 FGameInputModeDesc UGameInputBlueprintLibrary::MakeGameOnlyModeDesc(int32 Priority, FName DebugOwnerName) {
     return FGameInputModeDesc::GameOnly(Priority, DebugOwnerName);
 }
