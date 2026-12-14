@@ -189,6 +189,31 @@ bool FPriorityArbitratorNonArithmeticAndGuardTest::RunTest([[maybe_unused]] cons
     StringArbitrator.SetChannel(FName(TEXT("StateOverride")), MoveTemp(DynamicPayload), 5);
     TestEqual(TEXT("右值 SetChannel 正确移动写入 FString 通道"), StringArbitrator.GetEffectiveValue(TEXT("Default")), FString(TEXT("OverrideStateString")));
 
+    TestEqual(TEXT("Single 通道 Num() == 1"), StringArbitrator.Num(), 1);
+    TestFalse(TEXT("ClearChannel(NAME_None) 返回 false"), StringArbitrator.ClearChannel(NAME_None));
+    TestFalse(TEXT("ClearChannel(Missing) 返回 false"), StringArbitrator.ClearChannel(FName(TEXT("MissingChannel"))));
+    TestFalse(TEXT("HasChannel(NAME_None) 返回 false"), StringArbitrator.HasChannel(NAME_None));
+    TestFalse(TEXT("HasChannel(Missing) 返回 false"), StringArbitrator.HasChannel(FName(TEXT("MissingChannel"))));
+
+    StringArbitrator.Reset();
+    StringArbitrator.SetChannel(FName(TEXT("Channel_B")), FString(TEXT("B")), 1);
+    StringArbitrator.SetChannel(FName(TEXT("Channel_A")), FString(TEXT("A")), 10);
+    TestEqual(
+        TEXT("FString 非交换 Additive 聚合严格按 FName 字典序拼接"),
+        StringArbitrator.GetEffectiveValue(FString(TEXT("Root:")), EPriorityArbitrationMode::Additive),
+        FString(TEXT("Root:AB"))
+    );
+
+    TPriorityArbitrator<int32> TieBreakArbitrator(EPriorityArbitrationMode::OverrideHighestPriority);
+    TieBreakArbitrator.SetMode(EPriorityArbitrationMode::OverrideHighestPriority);
+    TieBreakArbitrator.SetChannel(FName(TEXT("MinPriFirst")), 100, TNumericLimits<int32>::Lowest());
+    TieBreakArbitrator.SetChannel(FName(TEXT("MinPriSecond")), 200, TNumericLimits<int32>::Lowest());
+    TestEqual(
+        TEXT("INT32_MIN 极小优先级下后注册同级通道仍能胜出"),
+        TieBreakArbitrator.GetEffectiveValue(0),
+        200
+    );
+
     return true;
 }
 

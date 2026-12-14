@@ -34,7 +34,7 @@ public:
     /**
      * @brief 解析命令行参数中带指定前缀的覆盖项（如 -Config.Combat.Crit=0.5）并注入 FConfigRegistry
      * @param CommandLine 原始命令行字符串
-     * @param ArgPrefix 命令行参数匹配前缀（默认 TEXT("Config.")，自动兼容前导 -）
+     * @param ArgPrefix 命令行参数匹配前缀（默认 TEXT("Config.")，自动兼容前导 - 与 --）
      * @param WorldContextObject 关联的世界上下文对象（为空表示全局根注册表）
      * @return 成功解析并写入的配置项数量
      */
@@ -50,5 +50,5 @@ public:
      * @param WorldContextObject 关联的世界上下文对象（为空表示全局根注册表）
      * @return 解析合法且成功写入返回 true；只读拦截或格式非法返回 false
      */
-    static bool ApplySingleEntry(const FString& RawKeySpec, const FString& RawValue, const UObject* WorldContextObject = nullptr);
+    [[nodiscard]] static bool ApplySingleEntry(const FString& RawKeySpec, const FString& RawValue, const UObject* WorldContextObject = nullptr);
 };

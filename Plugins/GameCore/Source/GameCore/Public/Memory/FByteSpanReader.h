@@ -6,9 +6,10 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include <type_traits>
 #include "Containers/ArrayView.h"
 #include "Containers/StringView.h"
+
+#include <type_traits>
 
 /**
  * @brief 零堆分配连续内存二进制切片读取器
@@ -28,15 +29,15 @@ public:
     }
 
     /**
-     * @brief 读取平凡标量数据（整数、浮点、枚举）
-     * @tparam T 平凡可复制类型
+     * @brief 读取平凡标量数据（整数、浮点、枚举，排除指针、const 与 C 风格数组）
+     * @tparam T 平凡可复制非指针非数组类型
      * @param OutValue 传出数值引用
      * @return 成功读取返回 true，越界返回 false
      */
     template <typename T>
-    requires std::is_trivially_copyable_v<T>
+    requires (std::is_trivially_copyable_v<T> && !std::is_pointer_v<T> && !std::is_const_v<T> && !std::is_array_v<T>)
     bool Read(T& OutValue) noexcept {
-        if (bHasError || static_cast<int32>(sizeof(T)) > (Buffer.Num() - ReadOffset)) {
+        if (bHasError || static_cast<size_t>(sizeof(T)) > static_cast<size_t>(Buffer.Num() - ReadOffset)) {
             bHasError = true;
             return false;
         }
@@ -58,14 +59,14 @@ public:
 
     /**
      * @brief 原位探测读取平凡标量数据（不移动读取游标）
-     * @tparam T 平凡可复制类型
+     * @tparam T 平凡可复制非指针非数组类型
      * @param OutValue 传出数值引用
      * @return 探测成功返回 true，越界或非法 bool 返回 false
      */
     template <typename T>
-    requires std::is_trivially_copyable_v<T>
+    requires (std::is_trivially_copyable_v<T> && !std::is_pointer_v<T> && !std::is_const_v<T> && !std::is_array_v<T>)
     [[nodiscard]] bool Peek(T& OutValue) const noexcept {
-        if (bHasError || static_cast<int32>(sizeof(T)) > (Buffer.Num() - ReadOffset)) {
+        if (bHasError || static_cast<size_t>(sizeof(T)) > static_cast<size_t>(Buffer.Num() - ReadOffset)) {
             return false;
         }
         if constexpr (std::is_same_v<T, bool>) {
@@ -121,43 +122,18 @@ public:
     }
 
     /**
-     * @brief 读取 LEB128 变长 32 位无符号整数（严格校验第 5 字节高位溢出，失败时回滚读取游标）
+     * @brief 读取 LEB128 变长 32 位无符号整数（严格校验第 5 字节高位溢出；失败时既回滚游标也不污染 OutValue）
      * @param OutValue 传出 32 位无符号整数
-     * @return 成功解码返回 true，溢出或越界返回 false
+     * @return 成功解码返回 true，溢出、截断或已有错误返回 false
      */
     bool ReadVarUInt32(uint32& OutValue) noexcept {
-        OutValue = 0U;
-        if (bHasError) {
-            return false;
-        }
-        const int32 SavedOffset = ReadOffset;
-        int32 Shift = 0;
-        while (ReadOffset < Buffer.Num()) {
-            const uint8 Byte = Buffer[ReadOffset++];
-            if (Shift == 28) {
-                if ((Byte & 0xF0U) != 0U) {
-                    ReadOffset = SavedOffset;
-                    bHasError = true;
-                    return false;
-                }
-                OutValue |= (static_cast<uint32>(Byte & 0x0FU) << 28);
-                return true;
-            }
-            OutValue |= (static_cast<uint32>(Byte & 0x7FU) << Shift);
-            if ((Byte & 0x80U) == 0U) {
-                return true;
-            }
-            Shift += 7;
-        }
-        ReadOffset = SavedOffset;
-        bHasError = true;
-        return false;
+        return ReadVarUIntImpl<uint32, 28, 0x0FU, 0xF0U>(OutValue);
     }
 
     /**
      * @brief 读取 ZigZag 变长 32 位有符号整数
      * @param OutValue 传出 32 位有符号整数
-     * @return 成功解码返回 true，失败返回 false
+     * @return 成功解码返回 true，失败返回 false（不污染 OutValue）
      */
     bool ReadVarInt32(int32& OutValue) noexcept {
         uint32 RawValue = 0U;
@@ -169,43 +145,18 @@ public:
     }
 
     /**
-     * @brief 读取 LEB128 变长 64 位无符号整数（失败时回滚读取游标）
+     * @brief 读取 LEB128 变长 64 位无符号整数（失败时既回滚游标也不污染 OutValue）
      * @param OutValue 传出 64 位无符号整数
-     * @return 成功解码返回 true，溢出或越界返回 false
+     * @return 成功解码返回 true，溢出、截断或已有错误返回 false
      */
     bool ReadVarUInt64(uint64& OutValue) noexcept {
-        OutValue = 0ULL;
-        if (bHasError) {
-            return false;
-        }
-        const int32 SavedOffset = ReadOffset;
-        int32 Shift = 0;
-        while (ReadOffset < Buffer.Num()) {
-            const uint8 Byte = Buffer[ReadOffset++];
-            if (Shift == 63) {
-                if ((Byte & 0xFEU) != 0U) {
-                    ReadOffset = SavedOffset;
-                    bHasError = true;
-                    return false;
-                }
-                OutValue |= (static_cast<uint64>(Byte & 1U) << 63);
-                return true;
-            }
-            OutValue |= (static_cast<uint64>(Byte & 0x7FU) << Shift);
-            if ((Byte & 0x80U) == 0U) {
-                return true;
-            }
-            Shift += 7;
-        }
-        ReadOffset = SavedOffset;
-        bHasError = true;
-        return false;
+        return ReadVarUIntImpl<uint64, 63, 0x01U, 0xFEU>(OutValue);
     }
 
     /**
      * @brief 读取 ZigZag 变长 64 位有符号整数
      * @param OutValue 传出 64 位有符号整数
-     * @return 成功解码返回 true，失败返回 false
+     * @return 成功解码返回 true，失败返回 false（不污染 OutValue）
      */
     bool ReadVarInt64(int64& OutValue) noexcept {
         uint64 RawValue = 0ULL;
@@ -263,28 +214,24 @@ public:
 
     /**
      * @brief 流式读取平凡标量运算符（支持链式连续反序列化）
-     * @tparam T 平凡可复制类型
+     * @tparam T 平凡可复制非指针非数组类型
      * @param OutValue 传出变量引用
      * @return 自身引用
      */
     template <typename T>
-    requires std::is_trivially_copyable_v<T>
+    requires (std::is_trivially_copyable_v<T> && !std::is_pointer_v<T> && !std::is_const_v<T> && !std::is_array_v<T>)
     FByteSpanReader& operator>>(T& OutValue) noexcept {
-        if (!bHasError) {
-            Read(OutValue);
-        }
+        Read(OutValue);
         return *this;
     }
 
     /**
-     * @brief 流式读取 FString 运算符（已有错误状态时立即短路）
+     * @brief 流式读取 FString 运算符
      * @param OutStr 传出字符串引用
      * @return 自身引用
      */
     FByteSpanReader& operator>>(FString& OutStr) noexcept {
-        if (!bHasError) {
-            ReadString(OutStr);
-        }
+        ReadString(OutStr);
         return *this;
     }
 
@@ -363,6 +310,48 @@ public:
      */
     [[nodiscard]] constexpr TArrayView<const uint8> GetRemainingSpan() const noexcept {
         return MakeArrayView(Buffer.GetData() + ReadOffset, Buffer.Num() - ReadOffset);
+    }
+
+private:
+    /**
+     * @brief 统一 LEB128 变长无符号整数解码实现（成功时才写入 OutValue，失败回滚游标）
+     * @tparam TUInt 目标无符号整数类型
+     * @tparam MaxShift 末字节位移上限
+     * @tparam LastValidMask 末字节有效数据掩码
+     * @tparam OverflowMask 末字节溢出检测掩码
+     * @param OutValue 输出变量引用
+     * @return 解码成功返回 true
+     */
+    template <typename TUInt, int32 MaxShift, uint8 LastValidMask, uint8 OverflowMask>
+    bool ReadVarUIntImpl(TUInt& OutValue) noexcept {
+        if (bHasError) {
+            return false;
+        }
+        const int32 SavedOffset = ReadOffset;
+        TUInt DecodedValue = static_cast<TUInt>(0);
+        int32 Shift = 0;
+        while (ReadOffset < Buffer.Num()) {
+            const uint8 Byte = Buffer[ReadOffset++];
+            if (Shift == MaxShift) {
+                if ((Byte & OverflowMask) != 0U) {
+                    ReadOffset = SavedOffset;
+                    bHasError = true;
+                    return false;
+                }
+                DecodedValue |= (static_cast<TUInt>(Byte & LastValidMask) << MaxShift);
+                OutValue = DecodedValue;
+                return true;
+            }
+            DecodedValue |= (static_cast<TUInt>(Byte & 0x7FU) << Shift);
+            if ((Byte & 0x80U) == 0U) {
+                OutValue = DecodedValue;
+                return true;
+            }
+            Shift += 7;
+        }
+        ReadOffset = SavedOffset;
+        bHasError = true;
+        return false;
     }
 
 private:

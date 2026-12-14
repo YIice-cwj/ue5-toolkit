@@ -142,7 +142,7 @@ public:
      * @param Key 配置键名称
      * @param bValue 新配置值
      * @param WorldContextObject 世界上下文对象（蓝图隐式绑定）
-     * @return 写入成功返回 true，被只读拦截返回 false
+     * @return 写入成功返回 true，被只读拦截、类型不匹配或键名无效返回 false
      */
     UFUNCTION(BlueprintCallable, Category = "GameCore|Config", meta = (WorldContext = "WorldContextObject"))
     static bool SetConfigBool(FName Key, bool bValue, const UObject* WorldContextObject = nullptr);
@@ -152,7 +152,7 @@ public:
      * @param Key 配置键名称
      * @param Value 新配置值
      * @param WorldContextObject 世界上下文对象（蓝图隐式绑定）
-     * @return 写入成功返回 true，被只读拦截返回 false
+     * @return 写入成功返回 true，被只读拦截、类型不匹配或键名无效返回 false
      */
     UFUNCTION(BlueprintCallable, Category = "GameCore|Config", meta = (WorldContext = "WorldContextObject"))
     static bool SetConfigInt(FName Key, int32 Value, const UObject* WorldContextObject = nullptr);
@@ -162,7 +162,7 @@ public:
      * @param Key 配置键名称
      * @param Value 新配置值
      * @param WorldContextObject 世界上下文对象（蓝图隐式绑定）
-     * @return 写入成功返回 true，被只读拦截返回 false
+     * @return 写入成功返回 true，被只读拦截、类型不匹配或键名无效返回 false
      */
     UFUNCTION(BlueprintCallable, Category = "GameCore|Config", meta = (WorldContext = "WorldContextObject"))
     static bool SetConfigInt64(FName Key, int64 Value, const UObject* WorldContextObject = nullptr);
@@ -172,7 +172,7 @@ public:
      * @param Key 配置键名称
      * @param Value 新配置值
      * @param WorldContextObject 世界上下文对象（蓝图隐式绑定）
-     * @return 写入成功返回 true，被只读拦截返回 false
+     * @return 写入成功返回 true，被只读拦截、类型不匹配或键名无效返回 false
      */
     UFUNCTION(BlueprintCallable, Category = "GameCore|Config", meta = (WorldContext = "WorldContextObject"))
     static bool SetConfigFloat(FName Key, float Value, const UObject* WorldContextObject = nullptr);
@@ -182,7 +182,7 @@ public:
      * @param Key 配置键名称
      * @param Value 新配置值
      * @param WorldContextObject 世界上下文对象（蓝图隐式绑定）
-     * @return 写入成功返回 true，被只读拦截返回 false
+     * @return 写入成功返回 true，被只读拦截、类型不匹配或键名无效返回 false
      */
     UFUNCTION(BlueprintCallable, Category = "GameCore|Config", meta = (WorldContext = "WorldContextObject"))
     static bool SetConfigDouble(FName Key, double Value, const UObject* WorldContextObject = nullptr);
@@ -192,7 +192,7 @@ public:
      * @param Key 配置键名称
      * @param Value 新配置值
      * @param WorldContextObject 世界上下文对象（蓝图隐式绑定）
-     * @return 写入成功返回 true，被只读拦截返回 false
+     * @return 写入成功返回 true，被只读拦截、类型不匹配或键名无效返回 false
      */
     UFUNCTION(BlueprintCallable, Category = "GameCore|Config", meta = (WorldContext = "WorldContextObject"))
     static bool SetConfigString(FName Key, const FString& Value, const UObject* WorldContextObject = nullptr);
@@ -202,7 +202,7 @@ public:
      * @param Key 配置键名称
      * @param Value 新配置值
      * @param WorldContextObject 世界上下文对象（蓝图隐式绑定）
-     * @return 写入成功返回 true，被只读拦截返回 false
+     * @return 写入成功返回 true，被只读拦截、类型不匹配或键名无效返回 false
      */
     UFUNCTION(BlueprintCallable, Category = "GameCore|Config", meta = (WorldContext = "WorldContextObject"))
     static bool SetConfigName(FName Key, FName Value, const UObject* WorldContextObject = nullptr);
@@ -212,7 +212,7 @@ public:
      * @param Key 配置键名称
      * @param Value 新配置值
      * @param WorldContextObject 世界上下文对象（蓝图隐式绑定）
-     * @return 写入成功返回 true，被只读拦截返回 false
+     * @return 写入成功返回 true，被只读拦截、类型不匹配或键名无效返回 false
      */
     UFUNCTION(BlueprintCallable, Category = "GameCore|Config", meta = (WorldContext = "WorldContextObject"))
     static bool SetConfigVector(FName Key, FVector Value, const UObject* WorldContextObject = nullptr);
@@ -222,7 +222,7 @@ public:
      * @param Key 配置键名称
      * @param Value 新配置值
      * @param WorldContextObject 世界上下文对象（蓝图隐式绑定）
-     * @return 写入成功返回 true，被只读拦截返回 false
+     * @return 写入成功返回 true，被只读拦截、类型不匹配或键名无效返回 false
      */
     UFUNCTION(BlueprintCallable, Category = "GameCore|Config", meta = (WorldContext = "WorldContextObject"))
     static bool SetConfigRotator(FName Key, FRotator Value, const UObject* WorldContextObject = nullptr);
@@ -232,7 +232,7 @@ public:
      * @param Key 配置键名称
      * @param Value 新配置值
      * @param WorldContextObject 世界上下文对象（蓝图隐式绑定）
-     * @return 写入成功返回 true，被只读拦截返回 false
+     * @return 写入成功返回 true，被只读拦截、类型不匹配或键名无效返回 false
      */
     UFUNCTION(BlueprintCallable, Category = "GameCore|Config", meta = (WorldContext = "WorldContextObject"))
     static bool SetConfigGameplayTag(FName Key, FGameplayTag Value, const UObject* WorldContextObject = nullptr);

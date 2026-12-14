@@ -9,6 +9,9 @@
 
 #include "Async/Async.h"
 #include "Async/ParallelFor.h"
+#include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
 #include "HAL/PlatformProcess.h"
 #include "Misc/AutomationTest.h"
 
@@ -280,6 +283,166 @@ bool FGameListenerHubResetTest::RunTest([[maybe_unused]] const FString& Paramete
     TestFalse(TEXT("Reset 后 HasListeners 返回 false"), Hub.HasListeners(Evt1));
     TestFalse(TEXT("Reset 后广播已不存在的事件返回 false"), Hub.Emit<int32>(Evt1, 20));
     TestEqual(TEXT("Count1 不再增加"), Count1, 10);
+
+    TestFalse(TEXT("NAME_None 订阅返回空守卫"), Hub.Subscribe<int32>(NAME_None, [](const int32&) {})->IsActive());
+    TestFalse(TEXT("空回调订阅返回空守卫"), Hub.Subscribe<int32>(Evt1, nullptr)->IsActive());
+    TestFalse(TEXT("NAME_None 广播返回 false"), Hub.Emit<int32>(NAME_None, 1));
+    TestFalse(TEXT("NAME_None Contains 返回 false"), Hub.Contains(NAME_None));
+    TestFalse(TEXT("NAME_None HasListeners 返回 false"), Hub.HasListeners(NAME_None));
+    TestEqual(TEXT("NAME_None NumListeners 返回 0"), Hub.NumListeners(NAME_None), 0);
+
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FGameListenerHubPieIsolationTest,
+    "Game.Core.Listener.PieWorldIsolation",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+/**
+ * @brief 验证 FListenerHub 的 PIE 多世界隔离、世界销毁自动回收、Shutdown 与异常上下文回退语义
+ * @param Parameters 自动化测试参数
+ * @return 全部断言通过返回 true
+ */
+bool FGameListenerHubPieIsolationTest::RunTest([[maybe_unused]] const FString& Parameters) {
+    FListenerHub::InitializeWorldCleanup();
+    FListenerHub::ClearWorldHubsForTesting();
+
+    const TSharedRef<FListenerHub> GlobalShared = FListenerHub::GetShared(nullptr);
+    TestEqual(TEXT("Get(nullptr) 与 GetShared(nullptr) 指向同一全局根总线"), &FListenerHub::Get(), &GlobalShared.Get());
+    TestEqual(
+        TEXT("无有效世界的 UObject 回退到全局根总线"),
+        &FListenerHub::GetShared(GetTransientPackage()).Get(),
+        &GlobalShared.Get()
+    );
+
+    if (GEngine != nullptr) {
+        UGameInstance* GiA = NewObject<UGameInstance>(GEngine);
+        GiA->InitializeStandalone(FName(TEXT("ListenerHubWorldA")));
+        UGameInstance* GiB = NewObject<UGameInstance>(GEngine);
+        GiB->InitializeStandalone(FName(TEXT("ListenerHubWorldB")));
+
+        UWorld* WorldA = GiA->GetWorld();
+        UWorld* WorldB = GiB->GetWorld();
+        if (WorldA != nullptr && WorldB != nullptr) {
+            const TSharedRef<FListenerHub> HubA = FListenerHub::GetShared(WorldA);
+            const TSharedRef<FListenerHub> HubB = FListenerHub::GetShared(WorldB);
+            TestTrue(TEXT("WorldA 与 WorldB 获得相互独立的 PIE 监听总线"), &HubA.Get() != &HubB.Get());
+            TestTrue(TEXT("WorldA 与全局根总线隔离"), &HubA.Get() != &GlobalShared.Get());
+            TestEqual(TEXT("重复 GetShared(WorldA) 命中缓存返回同一总线"), &FListenerHub::GetShared(WorldA).Get(), &HubA.Get());
+            TestEqual(TEXT("Get(WorldB) 与 GetShared(WorldB) 一致"), &FListenerHub::Get(WorldB), &HubB.Get());
+
+            const FName WorldEvent(TEXT("UnitTest.Listener.PieIsolation"));
+            int32 HitsA = 0;
+            int32 HitsB = 0;
+            const TSharedRef<FObserverSubscription> SubA = HubA->Subscribe<int32>(WorldEvent, [&HitsA](const int32& Val) { HitsA += Val; });
+            const TSharedRef<FObserverSubscription> SubB = HubB->Subscribe<int32>(WorldEvent, [&HitsB](const int32& Val) { HitsB += Val; });
+
+            TestTrue(TEXT("向 WorldA 总线 Emit 成功"), HubA->Emit<int32>(WorldEvent, 11));
+            TestEqual(TEXT("WorldA 收到 11"), HitsA, 11);
+            TestEqual(TEXT("WorldB 未受 WorldA 广播污染"), HitsB, 0);
+            TestFalse(TEXT("全局根总线无此隔离通道"), GlobalShared->Contains(WorldEvent));
+
+            WorldA->bIsTearingDown = true;
+            TestEqual(
+                TEXT("World 处于 teardown 期时 GetShared 安全回退到全局根总线"),
+                &FListenerHub::GetShared(WorldA).Get(),
+                &GlobalShared.Get()
+            );
+            WorldA->bIsTearingDown = false;
+            FWorldDelegates::OnPreWorldFinishDestroy.Broadcast(WorldA);
+        }
+
+        GiA->Shutdown();
+        GiB->Shutdown();
+        FListenerHub::Shutdown();
+        FListenerHub::InitializeWorldCleanup();
+        TestEqual(TEXT("Shutdown 后再次 GetShared(nullptr) 仍指向全局根总线"), &FListenerHub::GetShared(nullptr).Get(), &FListenerHub::Get());
+        FListenerHub::ClearWorldHubsForTesting();
+    }
+
+    {
+        TSharedPtr<FListenerHub> TempHub = MakeShared<FListenerHub>();
+        FListenerHub* RawHub = TempHub.Get();
+        const FName UafEvent(TEXT("UnitTest.Listener.DestroyHubInEmit"));
+        bool bFirstCalled = false;
+        bool bSecondCalled = false;
+
+        TSharedRef<FObserverSubscription> Sub1 = RawHub->Subscribe<int32>(
+            UafEvent,
+            [TempHub, &bFirstCalled](const int32& Val) mutable {
+                bFirstCalled = (Val == 42);
+                TempHub.Reset();
+            }
+        );
+        TSharedRef<FObserverSubscription> Sub2 = RawHub->Subscribe<int32>(
+            UafEvent,
+            [&bSecondCalled](const int32& Val) {
+                bSecondCalled = (Val == 42);
+            }
+        );
+        TempHub.Reset();
+
+        RawHub->Emit<int32>(UafEvent, 42);
+        TestTrue(TEXT("首个监听者释放最后一个 Hub 强引用后回调正常执行"), bFirstCalled);
+        TestFalse(TEXT("Hub 在回调中析构 Reset 后同轮未执行的第二个监听者被安全失活跳过"), bSecondCalled);
+        Sub1->Reset();
+        Sub2->Reset();
+        TestFalse(TEXT("Hub 销毁后残余订阅守卫 Sub1 安全退订无 UAF"), Sub1->IsActive());
+        TestFalse(TEXT("Hub 销毁后残余订阅守卫 Sub2 安全退订无 UAF"), Sub2->IsActive());
+    }
+
+    {
+        FListenerHub LocalHub;
+        const FName CvEvent(TEXT("UnitTest.Listener.CvNormalization"));
+        int32 CvCount = 0;
+        TSharedRef<FObserverSubscription> CvSub = LocalHub.Subscribe<const FUnitTestEventPayload>(
+            CvEvent,
+            [&CvCount](const FUnitTestEventPayload& Payload) {
+                CvCount += Payload.Value;
+            }
+        );
+        LocalHub.Emit<FUnitTestEventPayload>(CvEvent, FUnitTestEventPayload{7});
+        TestEqual(TEXT("Subscribe<const T> 与 Emit<T> 归一化匹配同一指纹"), CvCount, 7);
+
+        CvSub->Reset();
+        const FName ReuseEvent(TEXT("UnitTest.Listener.EmptyChannelPrune"));
+        TSharedRef<FObserverSubscription> IntSub = LocalHub.Subscribe<int32>(
+            ReuseEvent,
+            [](const int32&) {}
+        );
+        IntSub->Reset();
+        bool bStringReceived = false;
+        TSharedRef<FObserverSubscription> StrSub = LocalHub.Subscribe<FString>(
+            ReuseEvent,
+            [&bStringReceived](const FString& Msg) {
+                bStringReceived = (Msg == TEXT("Rebound"));
+            }
+        );
+        LocalHub.Emit<FString>(ReuseEvent, FString(TEXT("Rebound")));
+        TestTrue(TEXT("空频道自动修剪后允许使用不同载荷类型重新订阅"), bStringReceived);
+
+        const FName SiblingEvent(TEXT("UnitTest.Listener.SiblingUnsubscribe"));
+        int32 SiblingCalls = 0;
+        TSharedPtr<FObserverSubscription> SecondSub;
+        TSharedRef<FObserverSubscription> FirstSub = LocalHub.Subscribe<int32>(
+            SiblingEvent,
+            [&SecondSub](const int32&) {
+                if (SecondSub.IsValid()) {
+                    SecondSub->Reset();
+                }
+            }
+        );
+        SecondSub = LocalHub.Subscribe<int32>(
+            SiblingEvent,
+            [&SiblingCalls](const int32&) {
+                ++SiblingCalls;
+            }
+        );
+        LocalHub.Emit<int32>(SiblingEvent, 1);
+        TestEqual(TEXT("同轮回调中已退订的兄弟监听者不再生效"), SiblingCalls, 0);
+    }
 
     return true;
 }

@@ -22,15 +22,15 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
  * @return 全部断言通过返回 true
  */
 bool FGameErrorContractAndSeverityTest::RunTest([[maybe_unused]] const FString& Parameters) {
-    const FGameError SuccessErr = FGameError::Ok();
+    const FGameError SuccessErr;
     const FGameError DefaultErr;
-    TestEqual(TEXT("默认构造与 Ok() 等价"), DefaultErr, SuccessErr);
+    TestEqual(TEXT("默认构造互相相等"), DefaultErr, SuccessErr);
     TestEqual(TEXT("默认构造 ModuleId 为 Core"), DefaultErr.ModuleId, Game::ModuleId::Core);
-    TestTrue(TEXT("Ok() 属于成功态"), SuccessErr.IsOk());
-    TestFalse(TEXT("Ok() 不属于错误态"), SuccessErr.IsError());
-    TestFalse(TEXT("Ok() 不属于致命态"), SuccessErr.IsCritical());
-    TestEqual(TEXT("Ok() 错误码为 0"), SuccessErr.ErrorCode, 0);
-    TestEqual(TEXT("Ok() 严重级别为 Success"), SuccessErr.Severity, EGameErrorSeverity::Success);
+    TestTrue(TEXT("默认构造属于成功态"), SuccessErr.IsOk());
+    TestFalse(TEXT("默认构造不属于错误态"), SuccessErr.IsError());
+    TestFalse(TEXT("默认构造不属于致命态"), SuccessErr.IsCritical());
+    TestEqual(TEXT("默认构造错误码为 0"), SuccessErr.ErrorCode, 0);
+    TestEqual(TEXT("默认构造严重级别为 Success"), SuccessErr.Severity, EGameErrorSeverity::Success);
     TestEqual(TEXT("Debug 模块 ID 正确"), Game::ModuleId::Debug, 12);
 
     const FGameError StringCtorErr(TEXT("LiteralMsg"));
@@ -50,14 +50,14 @@ bool FGameErrorContractAndSeverityTest::RunTest([[maybe_unused]] const FString& 
     TestEqual(TEXT("错误码正确"), WarningErr.ErrorCode, 1001);
     TestEqual(TEXT("错误消息一致"), WarningErr.Message, TEXT("MemoryThresholdExceeded"));
 
-    const FGameError SeverityFirstErr(
+    const FGameError UnifiedOrderErr(
         Game::ModuleId::Core,
         1002,
-        EGameErrorSeverity::Warning,
-        TEXT("SeverityFirst")
+        TEXT("UnifiedParamOrder"),
+        EGameErrorSeverity::Warning
     );
-    TestEqual(TEXT("全参构造严重级别正确"), SeverityFirstErr.Severity, EGameErrorSeverity::Warning);
-    TestEqual(TEXT("全参构造消息一致"), SeverityFirstErr.Message, FString(TEXT("SeverityFirst")));
+    TestEqual(TEXT("全参构造严重级别正确"), UnifiedOrderErr.Severity, EGameErrorSeverity::Warning);
+    TestEqual(TEXT("全参构造消息一致"), UnifiedOrderErr.Message, FString(TEXT("UnifiedParamOrder")));
 
     const FGameError EnrichedLValue = WarningErr.WithContext(TEXT("InnerStage"));
     TestEqual(TEXT("左值 WithContext 正确追加上下文"), EnrichedLValue.Message, FString(TEXT("MemoryThresholdExceeded [InnerStage]")));
@@ -85,6 +85,35 @@ bool FGameErrorContractAndSeverityTest::RunTest([[maybe_unused]] const FString& 
     TestTrue(TEXT("诊断文本包含错误码"), Formatted.Contains(TEXT("错误码:5000")));
     TestTrue(TEXT("诊断文本包含严重级别"), Formatted.Contains(TEXT("级别:严重")));
     TestTrue(TEXT("诊断文本包含 Message"), Formatted.Contains(TEXT("SocketDisconnectedFatal")));
+
+    const int32 AllModuleIds[] = {
+        Game::ModuleId::Core,
+        Game::ModuleId::Net,
+        Game::ModuleId::Asset,
+        Game::ModuleId::Feedback,
+        Game::ModuleId::Pool,
+        Game::ModuleId::Spatial,
+        Game::ModuleId::Message,
+        Game::ModuleId::Flow,
+        Game::ModuleId::Logging,
+        Game::ModuleId::Data,
+        Game::ModuleId::Gameplay,
+        Game::ModuleId::Debug,
+        Game::ModuleId::Input,
+        9999
+    };
+    for (int32 ModId : AllModuleIds) {
+        const FString ModStr = FGameError::Make(ModId, 1, TEXT("M"), EGameErrorSeverity::Info).ToString();
+        TestTrue(TEXT("每个模块 ID 均能格式化出有效中文诊断字符串"), ModStr.Contains(TEXT("模块:")));
+    }
+    TestTrue(TEXT("Warning 严重级别格式化正确"), FGameError::Make(Game::ModuleId::Core, 2, TEXT("W"), EGameErrorSeverity::Warning).ToString().Contains(TEXT("级别:警告")));
+    TestTrue(TEXT("Success 严重级别格式化正确"), FGameError().ToString().Contains(TEXT("级别:成功")));
+    TestTrue(
+        TEXT("未知严重级别回退中文名称"),
+        FGameError::Make(Game::ModuleId::Core, 3, TEXT("U"), static_cast<EGameErrorSeverity>(255)).ToString().Contains(TEXT("级别:未知"))
+    );
+    const FGameError RvalueCtx = FGameError::Make(Game::ModuleId::Core, 4, TEXT("Root")).WithContext(TEXT("Layer"));
+    TestEqual(TEXT("右值 WithContext 追加上下文准确"), RvalueCtx.Message, FString(TEXT("Root [Layer]")));
 
     return true;
 }

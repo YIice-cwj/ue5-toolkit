@@ -7,64 +7,6 @@
 #include "Logging/GameCoreLog.h"
 
 /**
- * @brief 推进单条心跳任务并在到期时触发回调
- * @param Entry 目标心跳条目
- * @param DeltaTime 当前帧流逝时间
- */
-void FThrottledTickScheduler::TickSingleEntry(FThrottledEntry& Entry, float DeltaTime) {
-    if (Entry.bPendingRemoval) {
-        return;
-    }
-
-    if (Entry.OwnerValidator && !Entry.OwnerValidator()) {
-        Entry.bPendingRemoval = true;
-        return;
-    }
-
-    if (Entry.Interval <= 0.0f) {
-        if (Entry.Callback) {
-            Entry.Callback(DeltaTime);
-        }
-        if (!Entry.bPendingRemoval && Entry.OwnerValidator && !Entry.OwnerValidator()) {
-            Entry.bPendingRemoval = true;
-        }
-        return;
-    }
-
-    Entry.StaggerAccumulator += DeltaTime;
-    Entry.CallbackElapsed += DeltaTime;
-    if (Entry.StaggerAccumulator >= Entry.Interval) {
-        const float ActualElapsed = Entry.CallbackElapsed;
-        Entry.CallbackElapsed = 0.0f;
-        Entry.StaggerAccumulator = FMath::Fmod(Entry.StaggerAccumulator, Entry.Interval);
-        if (Entry.Callback) {
-            Entry.Callback(ActualElapsed);
-        }
-        if (!Entry.bPendingRemoval && Entry.OwnerValidator && !Entry.OwnerValidator()) {
-            Entry.bPendingRemoval = true;
-        }
-    }
-}
-
-/**
- * @brief 更新单个条目的触发间隔并钳制当前累计时长
- * @param Entry 目标心跳条目
- * @param NormalizedInterval 归一化后的非负间隔秒数
- */
-void FThrottledTickScheduler::ApplyIntervalToEntry(FThrottledEntry& Entry, float NormalizedInterval) noexcept {
-    if (FMath::Abs(Entry.Interval - NormalizedInterval) <= KINDA_SMALL_NUMBER) {
-        return;
-    }
-    Entry.Interval = NormalizedInterval;
-    if (NormalizedInterval <= 0.0f) {
-        Entry.StaggerAccumulator = 0.0f;
-        Entry.CallbackElapsed = 0.0f;
-    } else if (Entry.StaggerAccumulator >= NormalizedInterval) {
-        Entry.StaggerAccumulator = NormalizedInterval;
-    }
-}
-
-/**
  * @brief 推进调度器中心跳时间
  * @param DeltaTime 帧流逝时间
  */
@@ -82,9 +24,17 @@ void FThrottledTickScheduler::Tick(float DeltaTime) {
     }
     bIsIterating = false;
 
-    Entries.RemoveAll([](const FThrottledEntry& E) {
-        return E.bPendingRemoval;
-    });
+    TArray<FThrottledEntry> RetiredEntries;
+    for (FThrottledEntry& Entry : Entries) {
+        if (Entry.bPendingRemoval) {
+            RetiredEntries.Add(MoveTemp(Entry));
+        }
+    }
+    if (!RetiredEntries.IsEmpty()) {
+        Entries.RemoveAllSwap([](const FThrottledEntry& E) {
+            return E.bPendingRemoval;
+        }, EAllowShrinking::No);
+    }
 
     if (!PendingAdditions.IsEmpty()) {
         Entries.Append(MoveTemp(PendingAdditions));
@@ -167,11 +117,8 @@ uint64 FThrottledTickScheduler::RegisterIntervalTick(
         GAMECORE_LOG(LogGameCoreAsync, Warning, TEXT("【Async】注册节流心跳失败：回调闭包为空。"));
         return 0ULL;
     }
-    if (Owner.IsExplicitlyNull()) {
-        return RegisterIntervalTick(IntervalSeconds, MoveTemp(Callback));
-    }
     if (!Owner.IsValid()) {
-        GAMECORE_LOG(LogGameCoreAsync, Verbose, TEXT("【Async】跳过注册节流心跳：宿主 UObject 已失效。"));
+        GAMECORE_LOG(LogGameCoreAsync, Verbose, TEXT("【Async】跳过注册节流心跳：宿主 UObject 为空或已失效。"));
         return 0ULL;
     }
     return RegisterIntervalTick(
@@ -195,11 +142,13 @@ bool FThrottledTickScheduler::UnregisterTick(uint64 HandleId) {
         return false;
     }
 
+    FThrottledEntry RetiredEntry;
     for (int32 Index = 0; Index < Entries.Num(); ++Index) {
         if (Entries[Index].HandleId == HandleId && !Entries[Index].bPendingRemoval) {
             if (bIsIterating) {
                 Entries[Index].bPendingRemoval = true;
             } else {
+                RetiredEntry = MoveTemp(Entries[Index]);
                 Entries.RemoveAtSwap(Index, EAllowShrinking::No);
             }
             return true;
@@ -208,7 +157,8 @@ bool FThrottledTickScheduler::UnregisterTick(uint64 HandleId) {
 
     for (int32 Index = 0; Index < PendingAdditions.Num(); ++Index) {
         if (PendingAdditions[Index].HandleId == HandleId) {
-            PendingAdditions.RemoveAt(Index);
+            RetiredEntry = MoveTemp(PendingAdditions[Index]);
+            PendingAdditions.RemoveAtSwap(Index, EAllowShrinking::No);
             return true;
         }
     }
@@ -299,14 +249,16 @@ int32 FThrottledTickScheduler::GetRegisteredCount() const {
 void FThrottledTickScheduler::ClearAll() {
     checkf(IsInGameThread(), TEXT("【Async】FThrottledTickScheduler::ClearAll 必须在 GameThread 调用"));
 
-    PendingAdditions.Empty();
+    TArray<FThrottledEntry> RetiredPending = MoveTemp(PendingAdditions);
+    PendingAdditions.Reset();
     if (bIsIterating) {
         for (FThrottledEntry& Entry : Entries) {
             Entry.bPendingRemoval = true;
         }
         return;
     }
-    Entries.Empty();
+    TArray<FThrottledEntry> RetiredEntries = MoveTemp(Entries);
+    Entries.Reset();
 }
 
 /**
@@ -347,5 +299,59 @@ float FThrottledTickScheduler::RateToIntervalSeconds(EThrottledRate Rate) {
         default:
             GAMECORE_LOG(LogGameCoreAsync, Warning, TEXT("【Async】未知 EThrottledRate 枚举值 %u，回退为 EveryFrame。"), static_cast<uint32>(Rate));
             return 0.0f;
+    }
+}
+
+/**
+ * @brief 推进单条心跳任务并在到期时触发回调
+ * @param Entry 目标心跳条目
+ * @param DeltaTime 当前帧流逝时间
+ */
+void FThrottledTickScheduler::TickSingleEntry(FThrottledEntry& Entry, float DeltaTime) {
+    if (Entry.bPendingRemoval) {
+        return;
+    }
+
+    if (Entry.OwnerValidator && !Entry.OwnerValidator()) {
+        Entry.bPendingRemoval = true;
+        return;
+    }
+
+    if (Entry.Interval <= 0.0f) {
+        Entry.Callback(DeltaTime);
+        if (!Entry.bPendingRemoval && Entry.OwnerValidator && !Entry.OwnerValidator()) {
+            Entry.bPendingRemoval = true;
+        }
+        return;
+    }
+
+    Entry.StaggerAccumulator += DeltaTime;
+    Entry.CallbackElapsed += DeltaTime;
+    if (Entry.StaggerAccumulator >= Entry.Interval) {
+        const float ActualElapsed = Entry.CallbackElapsed;
+        Entry.CallbackElapsed = 0.0f;
+        Entry.StaggerAccumulator = FMath::Fmod(Entry.StaggerAccumulator, Entry.Interval);
+        Entry.Callback(ActualElapsed);
+        if (!Entry.bPendingRemoval && Entry.OwnerValidator && !Entry.OwnerValidator()) {
+            Entry.bPendingRemoval = true;
+        }
+    }
+}
+
+/**
+ * @brief 更新单个条目的触发间隔并钳制当前累计时长
+ * @param Entry 目标心跳条目
+ * @param NormalizedInterval 归一化后的非负间隔秒数
+ */
+void FThrottledTickScheduler::ApplyIntervalToEntry(FThrottledEntry& Entry, float NormalizedInterval) noexcept {
+    if (FMath::Abs(Entry.Interval - NormalizedInterval) <= KINDA_SMALL_NUMBER) {
+        return;
+    }
+    Entry.Interval = NormalizedInterval;
+    if (NormalizedInterval <= 0.0f) {
+        Entry.StaggerAccumulator = 0.0f;
+        Entry.CallbackElapsed = 0.0f;
+    } else if (Entry.StaggerAccumulator >= NormalizedInterval) {
+        Entry.StaggerAccumulator = NormalizedInterval;
     }
 }

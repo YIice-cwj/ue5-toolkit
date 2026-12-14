@@ -187,6 +187,34 @@ bool FStateChecksumBuilderDeterminismTest::RunTest([[maybe_unused]] const FStrin
     };
     TestEqual(TEXT("NaN / +Inf / -Inf / 溢出四类浮点哨兵值产出 4 个互异校验码"), DistinctSentinels.Num(), 4);
 
+    FStateChecksumBuilder EmptyNameCheckA;
+    EmptyNameCheckA.AddName(NAME_None);
+    FStateChecksumBuilder EmptyNameCheckB;
+    EmptyNameCheckB.AddName(NAME_None);
+    TestEqual(TEXT("NAME_None 重复 AddName 确定性一致且非零"), EmptyNameCheckA.Finalize(), EmptyNameCheckB.Finalize());
+
+    FStateChecksumBuilder EmptyStringCheckA;
+    EmptyStringCheckA.AddString(TEXT(""));
+    FStateChecksumBuilder EmptyStringCheckB;
+    EmptyStringCheckB.AddString(TEXT(""));
+    TestEqual(TEXT("空字符串重复 AddString 确定性一致且非零"), EmptyStringCheckA.Finalize(), EmptyStringCheckB.Finalize());
+
+    FString LongSurrogateStr;
+    for (int32 Index = 0; Index < 63; ++Index) {
+        LongSurrogateStr.AppendChar(TEXT('A'));
+    }
+    const TCHAR HighSurrogate = static_cast<TCHAR>(0xD83D);
+    const TCHAR LowSurrogate = static_cast<TCHAR>(0xDE80);
+    LongSurrogateStr.AppendChar(HighSurrogate);
+    LongSurrogateStr.AppendChar(LowSurrogate);
+    LongSurrogateStr.Append(TEXT("_TailSegmentExceeding64Chars"));
+
+    FStateChecksumBuilder LongStrA;
+    LongStrA.AddString(LongSurrogateStr);
+    FStateChecksumBuilder LongStrB;
+    LongStrB.AddString(LongSurrogateStr);
+    TestEqual(TEXT("跨 64 TCHAR 分块且边界落于 UTF-16 代理对之间的长字符串校验完全确定一致"), LongStrA.Finalize(), LongStrB.Finalize());
+
     return true;
 }
 
@@ -256,6 +284,38 @@ bool FDesyncDetectorDetectionTest::RunTest([[maybe_unused]] const FString& Param
     TestTrue(TEXT("InvalidateAfterFrame(10) 保留边界帧 10"), Detector.HasFrame(10ULL));
     TestFalse(TEXT("InvalidateAfterFrame(10) 失效未来预测帧 11"), Detector.HasFrame(11ULL));
     TestFalse(TEXT("InvalidateAfterFrame(10) 失效未来预测帧 12"), Detector.HasFrame(12ULL));
+    Detector.InvalidateAfterFrame(100ULL);
+
+    {
+        FStateChecksumBuilder PosInfF, NegInfF, NanF;
+        PosInfF.AddFloatQuantized(std::numeric_limits<float>::infinity());
+        NegInfF.AddFloatQuantized(-std::numeric_limits<float>::infinity());
+        NanF.AddFloatQuantized(std::numeric_limits<float>::quiet_NaN());
+        TestNotEqual(TEXT("AddFloatQuantized 严格区分 +Inf 与 -Inf 哨兵哈希"), PosInfF.Finalize(), NegInfF.Finalize());
+        TestNotEqual(TEXT("AddFloatQuantized 严格区分 +Inf 与 NaN 哨兵哈希"), PosInfF.Finalize(), NanF.Finalize());
+        TestNotEqual(TEXT("AddFloatQuantized 严格区分 -Inf 与 NaN 哨兵哈希"), NegInfF.Finalize(), NanF.Finalize());
+
+        FStateChecksumBuilder PosInfD, NegInfD, NanD;
+        PosInfD.AddDoubleQuantized(std::numeric_limits<double>::infinity());
+        NegInfD.AddDoubleQuantized(-std::numeric_limits<double>::infinity());
+        NanD.AddDoubleQuantized(std::numeric_limits<double>::quiet_NaN());
+        TestNotEqual(TEXT("AddDoubleQuantized 严格区分 +Inf 与 -Inf 哨兵哈希"), PosInfD.Finalize(), NegInfD.Finalize());
+        TestNotEqual(TEXT("AddDoubleQuantized 严格区分 +Inf 与 NaN 哨兵哈希"), PosInfD.Finalize(), NanD.Finalize());
+
+        const uint8 SampleBytes[17] = {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17};
+        FStateChecksumBuilder Tail1A, Tail1B, Tail7A, Tail8A, Tail17A, EmptyBytesB;
+        Tail1A.AddBytes(SampleBytes, 1);
+        Tail1B.AddBytes(SampleBytes, 1);
+        Tail7A.AddBytes(SampleBytes, 7);
+        Tail8A.AddBytes(SampleBytes, 8);
+        Tail17A.AddBytes(SampleBytes, 17);
+        EmptyBytesB.AddBytes(nullptr, 5);
+        EmptyBytesB.AddBytes(SampleBytes, 0);
+        TestEqual(TEXT("AddBytes 1 字节确定性一致"), Tail1A.Finalize(), Tail1B.Finalize());
+        TestNotEqual(TEXT("AddBytes 7/8/17 字节均产出不同哈希"), Tail7A.Finalize(), Tail8A.Finalize());
+        TestNotEqual(TEXT("AddBytes 8/17 字节均产出不同哈希"), Tail8A.Finalize(), Tail17A.Finalize());
+        TestEqual(TEXT("AddBytes 空指针与 0 长度无副作用"), EmptyBytesB.Finalize(), FStateChecksumBuilder().Finalize());
+    }
 
     return true;
 }

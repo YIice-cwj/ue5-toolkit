@@ -26,10 +26,15 @@ public:
 
     /**
      * @brief 构造通用值观察者实例
-     * @param ObserverName 观察者唯一名称（用于生成对应的开关配置键 Listener.{Name}.Enabled）
+     * @param ObserverName 观察者唯一名称（启用配置绑定时生成开关配置键 Listener.{Name}.Enabled）
      * @param InitialValue 可选初始值（默认值初始化）
+     * @param bInBindConfigSwitch 是否向全局 FConfigRegistry 绑定启停开关键（短期动态实例可传 false）
      */
-    explicit FValueObserver(const FName& ObserverName, ConstReference InitialValue = ValueType{});
+    explicit FValueObserver(
+        const FName& ObserverName,
+        ConstReference InitialValue = ValueType{},
+        bool bInBindConfigSwitch = true
+    );
 
     /**
      * @brief 线程安全提交新值，监听器快照随通知入队并在出锁后按实例 FIFO 派发
@@ -38,11 +43,24 @@ public:
     void Set(ConstReference InValue);
 
     /**
-     * @brief 仅在值确实发生变化时提交新值并广播（需要 T 支持相等比较）
+     * @brief 线程安全提交新值（右值移动重载）
+     * @param InValue 待赋予的新值右值
+     */
+    void Set(ValueType&& InValue);
+
+    /**
+     * @brief 仅在值确实发生变化时原子判定并提交新值与广播（需要 T 支持相等比较）
      * @param InValue 待赋予的新值常量引用
      * @return 值发生变更并完成提交返回 true，未变化返回 false
      */
     bool SetIfChanged(ConstReference InValue);
+
+    /**
+     * @brief 仅在值确实发生变化时原子判定并提交新值与广播（右值移动重载）
+     * @param InValue 待赋予的新值右值
+     * @return 值发生变更并完成提交返回 true，未变化返回 false
+     */
+    bool SetIfChanged(ValueType&& InValue);
 
     /**
      * @brief 获取当前值副本并通过修改闭包变换后提交新值（非原子读-改-写：遵循锁外执行用户闭包原则）
@@ -101,41 +119,51 @@ public:
     }
 
 private:
+    /**
+     * @brief 转发实现值提交并按需钉住状态后排空通知队列（防止回调销毁观察者本身导致 State 悬垂）
+     * @tparam bOnlyIfChanged 是否开启值不变短路优化
+     * @tparam U 值转发类型
+     * @param InValue 待提交的新值
+     * @return 发生实际写入提交返回 true
+     */
+    template <bool bOnlyIfChanged, typename U>
+    bool SubmitValue(U&& InValue);
+
+private:
     TSharedRef<FObserverState<ValueType>> State;
 };
 
 template<typename T>
-FValueObserver<T>::FValueObserver(const FName& ObserverName, ConstReference InitialValue)
-    : FObserverBase(ObserverName)
+FValueObserver<T>::FValueObserver(const FName& ObserverName, ConstReference InitialValue, bool bInBindConfigSwitch)
+    : FObserverBase(ObserverName, bInBindConfigSwitch)
     , State(MakeShared<FObserverState<ValueType>>(InitialValue)) {
 }
 
 template<typename T>
 void FValueObserver<T>::Set(ConstReference InValue) {
-    const bool bBroadcast = IsBroadcastEnabled();
-    const bool bShouldDrain = State->SetValueAndPurge(InValue, bBroadcast);
-    if (bBroadcast) {
-        IncrementVersion();
-    }
-    if (bShouldDrain) {
-        State->DrainNotifications();
-    }
+    (void)SubmitValue<false>(InValue);
+}
+
+template<typename T>
+void FValueObserver<T>::Set(ValueType&& InValue) {
+    (void)SubmitValue<false>(MoveTemp(InValue));
 }
 
 template<typename T>
 bool FValueObserver<T>::SetIfChanged(ConstReference InValue) {
-    if (Get() == InValue) {
-        return false;
-    }
-    Set(InValue);
-    return true;
+    return SubmitValue<true>(InValue);
+}
+
+template<typename T>
+bool FValueObserver<T>::SetIfChanged(ValueType&& InValue) {
+    return SubmitValue<true>(MoveTemp(InValue));
 }
 
 template<typename T>
 void FValueObserver<T>::Update(TFunctionRef<void(ValueType&)> Mutator) {
     ValueType UpdatedValue = Get();
     Mutator(UpdatedValue);
-    Set(UpdatedValue);
+    Set(MoveTemp(UpdatedValue));
 }
 
 template<typename T>
@@ -154,13 +182,13 @@ TSharedRef<FObserverSubscription> FValueObserver<T>::Subscribe(UObject* Owner, F
         Owner == nullptr || IsInGameThread(),
         TEXT("FValueObserver::Subscribe 绑定非空 UObject 宿主时必须在游戏主线程调用。")
     );
-    const TSharedRef<FObserverSubscription> Subscription = MakeShared<FObserverSubscription>();
     if (!InListener) {
         GAMECORE_LOG(LogGameCoreListener, Verbose, TEXT("【值观察者】观察者 [%s] 忽略空回调订阅请求。"), *GetObserverName().ToString());
-        return Subscription;
+        return MakeShared<FObserverSubscription>();
     }
-    Subscription->Initialize(State, State->AddListener(MoveTemp(InListener), TWeakObjectPtr<UObject>(Owner)));
-    return Subscription;
+    const TSharedRef<FObserverState<ValueType>> PinnedState = State;
+    const uint64 SubscriptionId = PinnedState->AddListener(MoveTemp(InListener), TWeakObjectPtr<UObject>(Owner));
+    return FObserverStateBase::CreateSubscription(PinnedState, SubscriptionId);
 }
 
 template<typename T>
@@ -174,16 +202,16 @@ TSharedRef<FObserverSubscription> FValueObserver<T>::SubscribeWithReplay(UObject
         Owner == nullptr || IsInGameThread(),
         TEXT("FValueObserver::SubscribeWithReplay 绑定非空 UObject 宿主时必须在游戏主线程调用。")
     );
-    const TSharedRef<FObserverSubscription> Subscription = MakeShared<FObserverSubscription>();
     if (!InListener) {
         GAMECORE_LOG(LogGameCoreListener, Verbose, TEXT("【值观察者】观察者 [%s] 忽略空回调回放订阅请求。"), *GetObserverName().ToString());
-        return Subscription;
+        return MakeShared<FObserverSubscription>();
     }
+    const TSharedRef<FObserverState<ValueType>> PinnedState = State;
     const typename FObserverState<ValueType>::FSubscribeSnapshot Snapshot =
-        State->AddListenerWithReplay(MoveTemp(InListener), TWeakObjectPtr<UObject>(Owner));
-    Subscription->Initialize(State, Snapshot.SubscriptionId);
+        PinnedState->AddListenerWithReplay(MoveTemp(InListener), TWeakObjectPtr<UObject>(Owner), GetObserverName());
+    TSharedRef<FObserverSubscription> Subscription = FObserverStateBase::CreateSubscription(PinnedState, Snapshot.SubscriptionId);
     if (Snapshot.bShouldDrain) {
-        State->DrainNotifications();
+        PinnedState->DrainNotifications();
     }
     return Subscription;
 }
@@ -191,4 +219,21 @@ TSharedRef<FObserverSubscription> FValueObserver<T>::SubscribeWithReplay(UObject
 template<typename T>
 int32 FValueObserver<T>::NumListeners() const {
     return State->NumListeners();
+}
+
+template<typename T>
+template <bool bOnlyIfChanged, typename U>
+bool FValueObserver<T>::SubmitValue(U&& InValue) {
+    const TSharedRef<FObserverState<ValueType>> PinnedState = State;
+    const bool bBroadcast = IsEnabled();
+    const typename FObserverState<ValueType>::FSetValueResult SubmitResult = PinnedState->template SetValueInternal<bOnlyIfChanged>(
+        Forward<U>(InValue),
+        bBroadcast,
+        GetVersionCounter(),
+        GetObserverName()
+    );
+    if (SubmitResult.bShouldDrain) {
+        PinnedState->DrainNotifications();
+    }
+    return SubmitResult.bChanged;
 }

@@ -107,7 +107,7 @@ public:
      * @param Ar 读取归档器
      * @return 校验并恢复成功返回 true
      */
-    bool ImportStreams(FArchive& Ar);
+    [[nodiscard]] bool ImportStreams(FArchive& Ar);
 
     /**
      * @brief 规范化通道名称

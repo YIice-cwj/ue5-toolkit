@@ -6,6 +6,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/StringView.h"
 
 #include "FGameError.generated.h"
 
@@ -106,30 +107,6 @@ USTRUCT(BlueprintType)
 struct GAMECORE_API FGameError {
     GENERATED_BODY()
 
-    /**
-     * @brief 产生错误的系统模块 ID
-     */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Game|Error")
-    int32 ModuleId = Game::ModuleId::Core;
-
-    /**
-     * @brief 模块内部自定义错误码（0 表示成功，非 0 表示特定错误）
-     */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Game|Error")
-    int32 ErrorCode = 0;
-
-    /**
-     * @brief 错误严重级别
-     */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Game|Error")
-    EGameErrorSeverity Severity = EGameErrorSeverity::Success;
-
-    /**
-     * @brief 人类可读错误详细说明
-     */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Game|Error")
-    FString Message;
-
     FGameError() = default;
 
     /**
@@ -144,53 +121,22 @@ struct GAMECORE_API FGameError {
     }
 
     /**
-     * @brief 包含字符串字面量的便捷构造函数
-     * @param InMessage 描述字符串字面量
-     */
-    explicit FGameError(const TCHAR* InMessage)
-        : ModuleId(Game::ModuleId::Core)
-        , ErrorCode(Game::CommonErrorCodes::OperationFailed)
-        , Severity(EGameErrorSeverity::Error)
-        , Message(InMessage) {
-    }
-
-    /**
-     * @brief 完整参数构造函数
+     * @brief 完整参数构造函数（模块 ID、错误码、描述文案在前，严重级别默认 Error）
      * @param InModuleId 系统模块 ID
      * @param InErrorCode 模块错误码
-     * @param InSeverity 严重级别
-     * @param InMessage 详细描述文案
-     */
-    FGameError(int32 InModuleId, int32 InErrorCode, EGameErrorSeverity InSeverity, FString InMessage)
-        : ModuleId(InModuleId)
-        , ErrorCode(InErrorCode)
-        , Severity(InSeverity)
-        , Message(MoveTemp(InMessage)) {
-    }
-
-    /**
-     * @brief 快速构造成功实例
-     * @return 成功态 FGameError
-     */
-    [[nodiscard]] static FGameError Ok() noexcept {
-        return FGameError(Game::ModuleId::Core, 0, EGameErrorSeverity::Success, FString());
-    }
-
-    /**
-     * @brief 快速构造标准错误实例（文案在前，严重级别默认 Error）
-     * @param InModuleId 产生错误的模块 ID
-     * @param InErrorCode 错误码
      * @param InMessage 详细描述文案
      * @param InSeverity 严重级别（默认 Error）
-     * @return 错误实例
      */
-    [[nodiscard]] static FGameError Make(
+    FGameError(
         int32 InModuleId,
         int32 InErrorCode,
         FString InMessage,
         EGameErrorSeverity InSeverity = EGameErrorSeverity::Error
-    ) {
-        return FGameError(InModuleId, InErrorCode, InSeverity, MoveTemp(InMessage));
+    )
+        : ModuleId(InModuleId)
+        , ErrorCode(InErrorCode)
+        , Severity(InSeverity)
+        , Message(MoveTemp(InMessage)) {
     }
 
     /**
@@ -257,7 +203,29 @@ struct GAMECORE_API FGameError {
         );
     }
 
-    bool operator==(const FGameError& Other) const = default;
+    /**
+     * @brief 相等性比较操作符
+     * @param Other 待比较错误实例
+     * @return 模块、错误码、严重级别与消息完全一致返回 true
+     */
+    [[nodiscard]] bool operator==(const FGameError& Other) const = default;
+
+    /**
+     * @brief 快速构造标准错误实例（文案在前，严重级别默认 Error）
+     * @param InModuleId 产生错误的模块 ID
+     * @param InErrorCode 错误码
+     * @param InMessage 详细描述文案
+     * @param InSeverity 严重级别（默认 Error）
+     * @return 错误实例
+     */
+    [[nodiscard]] static FGameError Make(
+        int32 InModuleId,
+        int32 InErrorCode,
+        FString InMessage,
+        EGameErrorSeverity InSeverity = EGameErrorSeverity::Error
+    ) {
+        return FGameError(InModuleId, InErrorCode, MoveTemp(InMessage), InSeverity);
+    }
 
 private:
     /**
@@ -275,4 +243,29 @@ private:
         InOutMessage.Append(InContext);
         InOutMessage.AppendChar(TEXT(']'));
     }
+
+public:
+    /**
+     * @brief 产生错误的系统模块 ID
+     */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Game|Error")
+    int32 ModuleId = Game::ModuleId::Core;
+
+    /**
+     * @brief 模块内部自定义错误码（0 表示成功，非 0 表示特定错误）
+     */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Game|Error")
+    int32 ErrorCode = 0;
+
+    /**
+     * @brief 错误严重级别
+     */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Game|Error")
+    EGameErrorSeverity Severity = EGameErrorSeverity::Success;
+
+    /**
+     * @brief 人类可读错误详细说明
+     */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Game|Error")
+    FString Message;
 };

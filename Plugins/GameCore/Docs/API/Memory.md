@@ -21,7 +21,7 @@
 | `FLinearArena::Reset` | 执行全部析构并回收游标 | 此前所有指针失效；未销毁标记安全失效 |
 | `TFixedBlockAllocator::Allocate` | 取定长块，O(1) | 仅限单线程；系统内存耗尽返回 `nullptr` |
 | `TFixedSizePool<T>::New` | 池上构造对象 | 仅限单线程，无内部锁 |
-| `FByteSpanWriter::Write` | 写入平凡可复制类型 | 非线程安全；仅接受 `std::is_trivially_copyable_v<T>` |
+| `FByteSpanWriter::Write` | 写入平凡可复制非指针类型 | 非线程安全；拒绝指针类型，`bool` 归一化为 `0`/`1` 写入 |
 | `FByteSpanReader::Read` | 读取平凡可复制类型 | 非线程安全；容量不足返回 `false` 并置错误态 |
 | `FByteSpanWriter::IsOk` | 查询黏性错误状态 | 一旦置错，需 `ClearError()` 或 `Reset()` 恢复 |
 | `TScratchArray<T>::Emplace` | 作用域临时数组追加元素 | 容量不足翻倍扩容；不得脱离 `FScopedFrameScratchpad` 作用域或跨线程 |
@@ -51,6 +51,8 @@ public:
     [[nodiscard]] T* NewArray(size_t InCount, Args&&... InArgs);
 
     void Reset();
+    void Shrink();
+    void ReleaseAllChunks();
     [[nodiscard]] FScopeMarker CreateScopeMarker();
     [[nodiscard]] int32 GetActiveScopeCount() const noexcept;
     [[nodiscard]] size_t GetTotalAllocatedBytes() const noexcept;
@@ -66,11 +68,13 @@ public:
 | `NewArray<T>` | `InCount` + 元素构造实参 | 分配并逐个构造；非平凡析构类型整组逆序析构 |
 | `CreateScopeMarker` | 无 | 捕获当前游标，返回 RAII 标记 |
 | `Reset` | 无 | 执行全部析构、重置游标，并令此前未销毁的标记安全失效 |
+| `Shrink` | 无 | 释放当前活跃块之后保留的冗余扩展块 |
+| `ReleaseAllChunks` | 无 | 执行析构链并彻底归还所有底层堆块至操作系统 |
 
 - **线程**：非线程安全，跨线程请使用各自独立的 `FLinearArena` 实例。
 - **生命周期**：扩容采用分段块链表，已有块不迁移，先前分配的指针与引用保持有效，直到 `Reset()` 或作用域标记回退越过它们。
 - **回退契约**：`FScopeMarker` 必须按 LIFO 顺序析构；父标记或 `Reset` 先行回退后，子标记析构退化为空操作。
-- **失败语义**：分配失败返回 `nullptr`；`Allocate` / `AllocateArray` 不调用构造与析构函数，生命周期由调用方管理。
+- **失败语义**：无效入参（零尺寸、非法对齐或溢出）返回 `nullptr`；底层块分配委托引擎 `FMemory::Malloc`；`Allocate` / `AllocateArray` 不调用构造与析构函数，生命周期由调用方管理。
 - **性能**：典型分配耗时 1~3 ns（历史 Development 构建参考值），块大小下限钳制为 `MinChunkSizeBytes`（1024 字节）。
 
 ```cpp
@@ -129,7 +133,7 @@ public:
 
 - **线程**：仅限单线程使用，无内部锁。
 - **复用机制**：空闲块直接复用前 `sizeof(void*)` 字节存放 `Next` 指针，元数据零额外开销；申请取头指针、归还头插，均为 O(1)。
-- **失败语义**：`Allocate` 在系统内存耗尽时返回 `nullptr`；`Deallocate(nullptr)` 与 `Free(nullptr)` 被忽略；`Deallocate` 在 `AllocatedCount == 0` 时触发 `checkf`（重复归还保护）。
+- **失败语义**：底层块分配委托引擎 `FMemory::Malloc`；`Deallocate(nullptr)` 与 `Free(nullptr)` 被忽略；`Deallocate` 在 `AllocatedCount == 0` 时触发 `checkf`（重复归还保护）。
 - **容量**：`ReserveChunks` 预热大块，消除热路径首次扩容抖动；`GetAlignedBlockSize()` 返回对齐后的真实单块字节数。
 - **性能**：单次申请/归还约 2~3 条机器指令（历史 Development 构建参考值）。
 
@@ -158,7 +162,7 @@ class GAMECORE_API FByteSpanWriter {
 public:
     constexpr explicit FByteSpanWriter(TArrayView<uint8> InBuffer) noexcept;
 
-    template <typename T> requires std::is_trivially_copyable_v<T>
+    template <typename T> requires (std::is_trivially_copyable_v<T> && !std::is_pointer_v<T> && !std::is_array_v<T>)
     bool Write(const T& Value) noexcept;
     bool WriteBytes(const void* Data, int32 ByteCount) noexcept;
     bool WriteVarUInt32(uint32 Value) noexcept;
@@ -167,7 +171,7 @@ public:
     bool WriteVarInt64(int64 Value) noexcept;
     bool WriteString(FStringView Str) noexcept;
 
-    template <typename T> requires std::is_trivially_copyable_v<T>
+    template <typename T> requires (std::is_trivially_copyable_v<T> && !std::is_pointer_v<T> && !std::is_array_v<T>)
     FByteSpanWriter& operator<<(const T& Value) noexcept;
     FByteSpanWriter& operator<<(FStringView Str) noexcept;
     FByteSpanWriter& operator<<(const FString& Str) noexcept;
@@ -186,9 +190,9 @@ class GAMECORE_API FByteSpanReader {
 public:
     constexpr explicit FByteSpanReader(TArrayView<const uint8> InBuffer) noexcept;
 
-    template <typename T> requires std::is_trivially_copyable_v<T>
+    template <typename T> requires (std::is_trivially_copyable_v<T> && !std::is_pointer_v<T> && !std::is_array_v<T>)
     bool Read(T& OutValue) noexcept;
-    template <typename T> requires std::is_trivially_copyable_v<T>
+    template <typename T> requires (std::is_trivially_copyable_v<T> && !std::is_pointer_v<T> && !std::is_array_v<T>)
     [[nodiscard]] bool Peek(T& OutValue) const noexcept;
 
     bool ReadBytes(void* OutData, int32 ByteCount) noexcept;
@@ -200,7 +204,7 @@ public:
     bool ReadUtf8Span(TArrayView<const UTF8CHAR>& OutUtf8View) noexcept;
     bool ReadString(FString& OutStr) noexcept;
 
-    template <typename T> requires std::is_trivially_copyable_v<T>
+    template <typename T> requires (std::is_trivially_copyable_v<T> && !std::is_pointer_v<T> && !std::is_array_v<T>)
     FByteSpanReader& operator>>(T& OutValue) noexcept;
     FByteSpanReader& operator>>(FString& OutStr) noexcept;
 
@@ -218,11 +222,11 @@ public:
 
 | 接口 | 说明 |
 | :--- | :--- |
-| `Write` / `Read` | 仅接受 `std::is_trivially_copyable_v<T>`；`FVector3f`（12 字节）、`FVector`（24 字节）、`FRotator`、`FQuat4f` 可直接读写 |
+| `Write` / `Read` | 仅接受非指针、非 C 风格数组的 `std::is_trivially_copyable_v<T>`；`FVector3f`（12 字节）、`FVector`（24 字节）、`FRotator`、`FQuat4f` 可直接读写 |
 | `WriteBytes` / `ReadBytes` | 批量原始字节；负长度、非零长度下空指针或容量不足返回 `false` 并置错误态，零长度直接成功 |
-| `WriteVarUInt32` / `ReadVarUInt32` | LEB128 变长 32 位；读取端校验第 5 字节高位溢出 |
+| `WriteVarUInt32` / `ReadVarUInt32` | LEB128 变长 32 位；读取端校验第 5 字节高位溢出，失败不污染 `OutValue` |
 | `WriteVarInt32` / `ReadVarInt32` | ZigZag + LEB128 有符号 32 位 |
-| `WriteVarUInt64` / `ReadVarUInt64` | LEB128 变长 64 位；读取端校验第 10 字节 |
+| `WriteVarUInt64` / `ReadVarUInt64` | LEB128 变长 64 位；读取端校验第 10 字节，失败不污染 `OutValue` |
 | `WriteVarInt64` / `ReadVarInt64` | ZigZag + LEB128 有符号 64 位 |
 | `WriteString` / `ReadString` | UTF-8 编码，带变长 32 位字节长度前缀；失败自动回滚游标 |
 | `ReadBytesView` / `ReadUtf8Span` | 直接返回指向源缓冲区的视图，不发生 `memcpy` |
@@ -262,6 +266,7 @@ class GAMECORE_API FScopedFrameScratchpad {
 public:
     static FLinearArena& GetThreadLocalArena();
     static void ResetThreadLocalArena();
+    static void ReleaseThreadLocalArena();
 
     explicit FScopedFrameScratchpad();
     explicit FScopedFrameScratchpad(FLinearArena& InArena);
@@ -273,7 +278,7 @@ public:
     [[nodiscard]] T* New(TArgs&&... Args);
 
     template <typename T>
-    [[nodiscard]] TArrayView<T> AllocArray(int32 Count);
+    [[nodiscard]] TArrayView<T> AllocateArray(int32 Count);
 
     template <typename T, typename... Args>
     [[nodiscard]] TArrayView<T> NewArray(int32 Count, Args&&... InArgs);
@@ -311,8 +316,9 @@ public:
 | 接口 | 参数 | 返回 / 行为 |
 | :--- | :--- | :--- |
 | `GetThreadLocalArena` | 无 | 当前线程专属 `FLinearArena` 引用 |
-| `ResetThreadLocalArena` | 无 | 重置当前线程分配器，建议每帧末调用 |
-| `Allocate` / `New` / `AllocArray` / `NewArray` | 同 `FLinearArena` | 失败返回 `nullptr` 或空 `TArrayView` |
+| `ResetThreadLocalArena` | 无 | 重置当前线程分配器，保留核心工作块 |
+| `ReleaseThreadLocalArena` | 无 | 销毁并释放当前线程局部 Arena 的全部底层堆块（模块卸载时自动调用） |
+| `Allocate` / `New` / `AllocateArray` / `NewArray` | 同 `FLinearArena` | 失败返回 `nullptr` 或空 `TArrayView` |
 | `TScratchArray` 构造 | `FScopedFrameScratchpad&`、初始容量 | 初始分配失败触发 `checkf` |
 | `Emplace` / `Add` | 元素或构造实参 | 容量不足时在当前 Arena 内翻倍扩容 |
 | `Pop` | 无 | 空数组触发 `check` |
@@ -321,7 +327,7 @@ public:
 - **线程**：`FScopedFrameScratchpad` 绑定线程局部 Arena（或显式传入的 Arena），仅限创建它的线程栈上使用，严禁跨线程传递或异步析构。
 - **生命周期**：构造函数记录游标，析构自动回退并执行当前作用域内创建的非平凡对象析构；`TScratchArray` 的元素随外层作用域一起回收。
 - **扩容**：平凡可复制类型直接 `memcpy`；非平凡类型逐元素 placement new 移动构造并析构旧元素。
-- **失败语义**：`AllocArray` / `NewArray` 在 `Count <= 0` 时返回空视图；`TScratchArray` 初始分配与扩容失败均触发 `checkf`。
+- **失败语义**：`AllocateArray` / `NewArray` 在 `Count <= 0` 时返回空视图；`TScratchArray` 初始分配与扩容失败均触发 `checkf`。
 
 ```cpp
 void ProcessFrameBatch() {
@@ -337,7 +343,7 @@ void ProcessFrameBatch() {
 ```
 
 > [!TIP]
-> 引擎主循环应在每帧结束时调用 `FScopedFrameScratchpad::ResetThreadLocalArena()`，确保各线程保留块清零游标并备战下一帧。
+> `GameCore`（`PreDefault` 阶段）已在 `StartupModule()` 自动向 `FCoreDelegates::OnEndFrame` 挂载 `ResetThreadLocalArena()`，并在 `ShutdownModule()` 自动执行 `ReleaseThreadLocalArena()`；仅在脱离引擎主循环的独立工具链测试中才需手动复位。
 
 ## 常见错误与边界
 

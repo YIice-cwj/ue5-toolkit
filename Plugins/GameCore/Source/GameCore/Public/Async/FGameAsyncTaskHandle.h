@@ -6,23 +6,28 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Async/FCancellationToken.h"
 #include "Misc/Timespan.h"
 #include "Tasks/Task.h"
+#include "Templates/SharedPointer.h"
+
+#include <atomic>
 
 /**
- * @brief 后台异步任务控制句柄（封装 UE::Tasks::FTask 与任务级协同取消状态，支持主动 Cancel / Wait / Stop）
+ * @brief 后台异步任务控制句柄（封装 UE::Tasks::FTask 与轻量原子取消标志，支持主动 Cancel / Wait / Stop）
  */
 class GAMECORE_API FGameAsyncTaskHandle {
 public:
     FGameAsyncTaskHandle() = default;
 
     /**
-     * @brief 构造绑定底层任务与取消状态的异步任务句柄
+     * @brief 构造绑定底层任务与轻量原子取消标志的异步任务句柄
      * @param InTask 底层 UE Tasks 句柄
-     * @param InCancelState 任务级协同取消共享状态
+     * @param InCancelFlag 任务级原子取消标志
      */
-    FGameAsyncTaskHandle(UE::Tasks::FTask InTask, TSharedPtr<FCancellationState> InCancelState) noexcept;
+    FGameAsyncTaskHandle(
+        UE::Tasks::FTask InTask,
+        TSharedPtr<std::atomic<bool>, ESPMode::ThreadSafe> InCancelFlag
+    ) noexcept;
 
     /**
      * @brief 查询句柄是否绑定了有效后台任务
@@ -66,7 +71,7 @@ public:
      * @param Timeout 最大等待时长
      * @return 超时前任务完成返回 true
      */
-    bool WaitWithTimeout(FTimespan Timeout) const;
+    [[nodiscard]] bool WaitWithTimeout(FTimespan Timeout) const;
 
     /**
      * @brief 请求取消并等待当前后台任务退出（Stop 语义）
@@ -77,5 +82,5 @@ public:
 
 private:
     UE::Tasks::FTask Task;
-    TSharedPtr<FCancellationState> CancelState;
+    TSharedPtr<std::atomic<bool>, ESPMode::ThreadSafe> CancelFlag;
 };

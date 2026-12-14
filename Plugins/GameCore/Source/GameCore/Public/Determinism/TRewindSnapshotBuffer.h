@@ -7,6 +7,7 @@
 
 #include "CoreMinimal.h"
 #include "Templates/Function.h"
+
 #include <new>
 #include <type_traits>
 
@@ -23,7 +24,7 @@
  */
 template <typename TSnapshot, uint32 Capacity = 128>
 class TRewindSnapshotBuffer {
-    static_assert((Capacity >= 2) && ((Capacity & (Capacity - 1)) == 0), "Capacity must be a power of two and >= 2");
+    static_assert((Capacity >= 2) && ((Capacity & (Capacity - 1)) == 0), "【Determinism】TRewindSnapshotBuffer Capacity 必须为大于等于 2 的 2 的幂次");
 
 public:
     using FInterpolator = TFunctionRef<TSnapshot(const TSnapshot& A, const TSnapshot& B, float Alpha)>;
@@ -234,7 +235,7 @@ public:
         const FSnapshotEntry& EntryB = Entries[IndexB];
 
         const double TimeDelta = EntryB.Timestamp - EntryA.Timestamp;
-        const float Alpha = TimeDelta > 1e-7
+        const float Alpha = (FMath::IsFinite(TimeDelta) && TimeDelta > 1e-7)
             ? FMath::Clamp(static_cast<float>((TargetTimestamp - EntryA.Timestamp) / TimeDelta), 0.0f, 1.0f)
             : 0.0f;
 
@@ -306,7 +307,9 @@ private:
      * @return 新分配的环形槽位索引
      */
     uint32 PrepareNextSlot(double Timestamp, uint64 FrameSequence) noexcept {
-        double SafeTimestamp = FMath::IsFinite(Timestamp) ? Timestamp : 0.0;
+        double SafeTimestamp = FMath::IsFinite(Timestamp)
+            ? Timestamp
+            : ((ValidCount > 0) ? Entries[HeadIndex].Timestamp : 0.0);
         if (ValidCount > 0 && SafeTimestamp < Entries[HeadIndex].Timestamp) {
             SafeTimestamp = Entries[HeadIndex].Timestamp;
         }

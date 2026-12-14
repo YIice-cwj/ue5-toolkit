@@ -203,8 +203,46 @@ bool FGameDistIdGeneratorMonotonicAndConcurrencyTest::RunTest([[maybe_unused]] c
         CustomEpochGen.SetClockSource([FutureEpoch]() {
             return FutureEpoch - 500LL;
         });
+        AddExpectedErrorPlain(TEXT("-500 ms 超出 41 位有效区间"), EAutomationExpectedErrorFlags::Contains, 1);
+        TestFalse(TEXT("系统时钟早于 CustomEpoch 时 NextId 返回无效 ID 并精准打印 -500 ms"), CustomEpochGen.NextId().IsValid());
+
+        FGameDistIdGenerator SpikeRecoverGen(2, 0LL);
+        int64 SpikeClockMs = static_cast<int64>(FGameDistId::MaxTimestampDelta) + 1000LL;
+        SpikeRecoverGen.SetClockSource([&SpikeClockMs]() {
+            return SpikeClockMs;
+        });
         AddExpectedErrorPlain(TEXT("超出 41 位有效区间"), EAutomationExpectedErrorFlags::Contains, 1);
-        TestFalse(TEXT("系统时钟早于 CustomEpoch 时 NextId 返回无效 ID"), CustomEpochGen.NextId().IsValid());
+        TestFalse(TEXT("单次超上限时钟抖动拒绝生成有效 ID"), SpikeRecoverGen.NextId().IsValid());
+        SpikeClockMs = 5000LL;
+        const FGameDistId RecoveredId = SpikeRecoverGen.NextId();
+        TestTrue(TEXT("时钟恢复合法值后正常发号且未被超限样本污染回拨基线"), RecoveredId.IsValid());
+        TestEqual(TEXT("恢复发号时间戳精确匹配 5000"), RecoveredId.GetTimestampDelta(), 5000LL);
+
+        FGameDistIdGenerator WaitTickGen(3, 0LL);
+        int64 WaitTickMs = 1000LL;
+        int32 WaitReads = 0;
+        WaitTickGen.SetClockSource([&WaitTickMs, &WaitReads]() {
+            ++WaitReads;
+            if (WaitReads == 4099) {
+                WaitTickMs = 1001LL;
+            }
+            return WaitTickMs;
+        });
+        for (int32 Index = 0; Index <= static_cast<int32>(FGameDistId::MaxSequence); ++Index) {
+            TestTrue(TEXT("1000ms 内连续发满 4096 个序号有效"), WaitTickGen.NextId().IsValid());
+        }
+        const FGameDistId NextTickId = WaitTickGen.NextId();
+        TestTrue(TEXT("WaitUntilNextMillis 物理推进至 1001ms 发号有效"), NextTickId.IsValid());
+        TestEqual(TEXT("物理推进后时间戳为 1001ms"), NextTickId.GetTimestampDelta(), 1001LL);
+        WaitTickMs = 1000LL;
+        const FGameDistId AfterRollbackId = WaitTickGen.NextId();
+        TestTrue(TEXT("1001ms 物理推进后立即回退至 1000ms 仍可单调兜底"), AfterRollbackId.IsValid());
+        TestTrue(TEXT("回拨后新 ID 严格大于上一个 ID"), NextTickId < AfterRollbackId);
+
+        FGameDistIdGenerator OverRangeGen(static_cast<uint16>(2049), FGameDistIdGenerator::DefaultCustomEpoch);
+        TestEqual(TEXT("超 10 位节点号构造函数掩码截断为 1"), OverRangeGen.GetNodeId(), static_cast<uint16>(1));
+        OverRangeGen.Initialize(static_cast<uint16>(3075), FGameDistIdGenerator::DefaultCustomEpoch);
+        TestEqual(TEXT("超 10 位节点号 Initialize 掩码截断为 3"), OverRangeGen.GetNodeId(), static_cast<uint16>(3));
     }
 
     return true;

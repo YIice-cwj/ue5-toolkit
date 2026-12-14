@@ -45,11 +45,11 @@ public:
     }
 
     /**
-     * @brief 获取与标称概率对应的基础概率递增常数 C
+     * @brief 获取与标称概率对应的基础概率递增常数 C（若外部编辑或序列化改动了标称概率会自动刷新）
      * @return 步长常数 C
      */
     [[nodiscard]] float GetIncrementConstant() const noexcept {
-        return IncrementConstant;
+        return static_cast<float>(EnsureConstantUpToDate());
     }
 
     /**
@@ -82,13 +82,6 @@ public:
 
 public:
     /**
-     * @brief 通过双精度二分逼近求解给定标称概率对应的 PRD 步长常数 C（单精度接口）
-     * @param Probability 标称概率 [0.0f, 1.0f]
-     * @return 精确匹配的步长常数 C
-     */
-    [[nodiscard]] static float CalculateConstantForProbability(float Probability) noexcept;
-
-    /**
      * @brief 通过双精度二分逼近求解给定标称概率对应的全精度 PRD 步长常数 C（消除极小概率下的单精度截断误差）
      * @param Probability 标称概率 [0.0, 1.0]
      * @return 双精度步长常数 C
@@ -101,6 +94,13 @@ private:
      * @return 最新的有效双精度步长常数 C
      */
     double EnsureConstantUpToDate() const noexcept;
+
+    /**
+     * @brief 基于连续未命中次数与步长常数计算当前单次触发概率
+     * @param EffectiveConstant 已更新的双精度步长常数 C
+     * @return [0.0, 1.0] 范围内的单次触发概率
+     */
+    [[nodiscard]] double ComputeStepChance(double EffectiveConstant) const noexcept;
 
     /**
      * @brief 精确计算给定 PRD 递增步长常数 C 对应的长期宏观期望概率

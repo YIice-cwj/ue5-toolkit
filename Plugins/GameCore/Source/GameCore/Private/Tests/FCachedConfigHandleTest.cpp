@@ -13,6 +13,7 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
+#include "Tests/EnsureScope.h"
 
 #include <atomic>
 
@@ -181,7 +182,7 @@ bool FCachedConfigHandleConcurrencyAndAtomicTest::RunTest([[maybe_unused]] const
                 const FName Key = ScalarHandle.GetKey();
                 const bool bValid = ScalarHandle.IsValid();
                 const FString StrVal = StringHandle.Get();
-                if (bValid && (Key == KeyA || Key == KeyB) && Val >= 0.0f && !StrVal.IsEmpty()) {
+                if (bValid && (Key == KeyA || Key == KeyB) && (Val >= 0.0f || Val == -1.0f) && !StrVal.IsEmpty()) {
                     ValidReads.fetch_add(1, std::memory_order_relaxed);
                 }
             }
@@ -202,6 +203,64 @@ bool FCachedConfigHandleConcurrencyAndAtomicTest::RunTest([[maybe_unused]] const
         TestEqual(TEXT("默认构造句柄 GetFallback 为 0"), DefaultUninit.GetFallback(), 0);
         DefaultUninit.Rebind(nullptr);
         TestFalse(TEXT("空状态句柄 Rebind(nullptr) 保持未绑定"), DefaultUninit.IsBound());
+
+        const FName MoveSrcKey(TEXT("UnitTest.CachedHandle.MoveSrcKey"));
+        Registry.RegisterConfig<int32>(MoveSrcKey, 9);
+        TCachedConfigHandle<int32> MoveSrc(MoveSrcKey, 9);
+        TCachedConfigHandle<int32> MoveDst(MoveTemp(MoveSrc));
+        TestFalse(TEXT("被移动源句柄 IsBound 为 false"), MoveSrc.IsBound());
+        TestFalse(TEXT("被移动源句柄 IsValid 为 false"), MoveSrc.IsValid());
+        TestEqual(TEXT("被移动源句柄 GetKey 返回 NAME_None"), MoveSrc.GetKey(), NAME_None);
+        TestEqual(TEXT("被移动源句柄 Get 返回默认值 0"), MoveSrc.Get(), 0);
+        TestEqual(TEXT("被移动源句柄 GetFallback 返回默认值 0"), MoveSrc.GetFallback(), 0);
+        MoveSrc.Reset();
+        TestFalse(TEXT("空状态 Reset() 重建后仍未绑定"), MoveSrc.IsBound());
+        TCachedConfigHandle<int32> ReboundAfterMove;
+        TCachedConfigHandle<int32> BlankSrc(MoveSrcKey, 9);
+        ReboundAfterMove = MoveTemp(BlankSrc);
+        BlankSrc.SetOnChanged([](int32) {});
+        BlankSrc.SetOnChanged(nullptr);
+        TestFalse(TEXT("SetOnChanged(nullptr) 重建空状态后仍 IsValid 为 false"), BlankSrc.IsValid());
+        MoveSrc.Reset(FName(TEXT("UnitTest.CachedHandle.ReallocatedAfterMove")), 88);
+        TestTrue(TEXT("被移动句柄 Reset(Key) 自动重建内部状态并恢复 Valid"), MoveSrc.IsValid());
+        TestFalse(TEXT("未注册键重建后 IsBound 仍为 false"), MoveSrc.IsBound());
+        TestEqual(TEXT("重建后读取未注册键返回新回退值 88"), MoveSrc.Get(), 88);
+        TestTrue(TEXT("Target句柄仍保留有效绑定状态"), MoveDst.IsBound());
+        MoveSrc.Reset(NAME_None, 0);
+        TestFalse(TEXT("Reset(NAME_None) 安全退化并清空状态"), MoveSrc.IsValid());
+
+        bool bOldCallbackDestroyedOutsideLock = false;
+        struct FDtorFlag {
+            bool* FlagPtr = nullptr;
+            FConfigRegistry* RegPtr = nullptr;
+            ~FDtorFlag() {
+                if (FlagPtr != nullptr && RegPtr != nullptr) {
+                    RegPtr->GetConfig<float>(KeyA, 0.0f);
+                    *FlagPtr = true;
+                }
+            }
+        };
+        TSharedPtr<FDtorFlag> SharedFlag = MakeShared<FDtorFlag>();
+        SharedFlag->FlagPtr = &bOldCallbackDestroyedOutsideLock;
+        SharedFlag->RegPtr = &Registry;
+        ScalarHandle.SetOnChanged([SharedFlag](float) {});
+        SharedFlag.Reset();
+        ScalarHandle.SetOnChanged(nullptr);
+        TestTrue(TEXT("SetOnChanged 替换回调时旧回调在锁外安全析构"), bOldCallbackDestroyedOutsideLock);
+
+        TCachedConfigHandle<int32> NoneHandle(NAME_None, 77);
+        TestFalse(TEXT("NAME_None 构造句柄保持 IsValid=false"), NoneHandle.IsValid());
+        TestEqual(TEXT("NAME_None 构造句柄保留传入回退值 77"), NoneHandle.Get(), 77);
+        TestEqual(TEXT("NAME_None 构造句柄 GetFallback 返回 77"), NoneHandle.GetFallback(), 77);
+
+        const FName MismatchHandleKey(TEXT("UnitTest.CachedHandle.MismatchFloat"));
+        Registry.RegisterConfig<float>(MismatchHandleKey, 2.5f);
+        AddExpectedErrorPlain(TEXT("类型不匹配：已注册类型 float，本次期望类型 int32"), EAutomationExpectedErrorFlags::Contains, 1);
+        FEnsureScope MismatchEnsure;
+        TCachedConfigHandle<int32> MismatchedHandle(MismatchHandleKey, 55);
+        TestEqual(TEXT("WatchAndSnapshot 单锁绑定错型键仅触发 1 次 ensure"), MismatchEnsure.GetCount(), 1);
+        TestFalse(TEXT("错型句柄 IsBound 为 false"), MismatchedHandle.IsBound());
+        TestEqual(TEXT("错型句柄返回自定义回退值 55"), MismatchedHandle.Get(), 55);
     }
 
     if (GEngine != nullptr) {

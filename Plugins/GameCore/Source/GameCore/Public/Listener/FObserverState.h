@@ -9,6 +9,8 @@
 #include "Misc/ScopeRWLock.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
+#include <atomic>
+
 #include "Async/FGameThreadTaskRunner.h"
 #include "Listener/FNotificationDispatcher.h"
 #include "Listener/FObserverStateBase.h"
@@ -32,10 +34,33 @@ public:
      * @brief 监听条目结构（含订阅 ID、原子活跃守卫、回调及弱引用宿主）
      */
     struct FListenerEntry {
+        /**
+         * @brief 主线程在途派发计数 RAII 令牌（无论任务正常执行还是取消销毁均保证计数准确归零）
+         */
+        struct FPendingDispatchToken {
+            TSharedRef<FListenerEntry, ESPMode::ThreadSafe> Entry;
+
+            /**
+             * @brief 构造并绑定目标监听条目引用
+             * @param InEntry 监听条目共享引用
+             */
+            explicit FPendingDispatchToken(TSharedRef<FListenerEntry, ESPMode::ThreadSafe> InEntry) noexcept
+                : Entry(MoveTemp(InEntry)) {
+            }
+
+            /**
+             * @brief 析构时原子递减主线程在途派发计数
+             */
+            ~FPendingDispatchToken() noexcept {
+                Entry->PendingGameThreadDispatches.fetch_sub(1, std::memory_order_acq_rel);
+            }
+        };
+
         uint64 SubscriptionId = 0;
         std::atomic<bool> bActive{true};
         FListener Callback;
         TWeakObjectPtr<UObject> Owner;
+        mutable std::atomic<int32> PendingGameThreadDispatches{0};
 
         /**
          * @brief 构造监听条目
@@ -55,7 +80,8 @@ public:
             : SubscriptionId(Other.SubscriptionId)
             , bActive(Other.bActive.load(std::memory_order_relaxed))
             , Callback(MoveTemp(Other.Callback))
-            , Owner(MoveTemp(Other.Owner)) {
+            , Owner(MoveTemp(Other.Owner))
+            , PendingGameThreadDispatches(Other.PendingGameThreadDispatches.load(std::memory_order_relaxed)) {
         }
 
         /**
@@ -67,13 +93,15 @@ public:
         }
 
         /**
-         * @brief 按宿主绑定策略与条目活跃态安全派发回调（非主线程触发 UObject 宿主回调时自动切回主线程并在执行前二次校验 bActive）
+         * @brief 按宿主绑定策略与条目活跃态安全派发回调（含跨线程与在途排队场景的 FIFO 保序切回主线程）
          * @param Entry 监听条目强引用
          * @param ValueSnapshot 待派发的值快照
+         * @param ObserverName 观察者诊断名称
          */
         static void InvokeEntryWithGuard(
             const TSharedRef<FListenerEntry, ESPMode::ThreadSafe>& Entry,
-            ConstReference ValueSnapshot
+            ConstReference ValueSnapshot,
+            const FName& ObserverName
         ) {
             if (!Entry->bActive.load(std::memory_order_acquire)) {
                 return;
@@ -82,7 +110,7 @@ public:
                 Entry->Callback(ValueSnapshot);
                 return;
             }
-            if (IsInGameThread()) {
+            if (IsInGameThread() && Entry->PendingGameThreadDispatches.load(std::memory_order_acquire) == 0) {
                 if (Entry->Owner.IsValid()) {
                     Entry->Callback(ValueSnapshot);
                 }
@@ -91,11 +119,16 @@ public:
             GAMECORE_LOG(
                 LogGameCoreListener,
                 Verbose,
-                TEXT("【值观察者】检测到跨线程触发带 UObject 宿主回调，已切回游戏主线程安全派发。")
+                TEXT("【值观察者】观察者 [%s] 存在跨线程或在途主线程派发，通过主线程队列 FIFO 安全派发。"),
+                *ObserverName.ToString()
             );
+            Entry->PendingGameThreadDispatches.fetch_add(1, std::memory_order_acq_rel);
+            const TSharedRef<FPendingDispatchToken, ESPMode::ThreadSafe> PendingToken =
+                MakeShared<FPendingDispatchToken, ESPMode::ThreadSafe>(Entry);
             FGameThreadTaskRunner::RunOnGameThread(
                 Entry->Owner,
-                [Entry, ValueCopy = ValueSnapshot]() {
+                [Entry, ValueCopy = ValueSnapshot, PendingToken]() {
+                    (void)PendingToken;
                     if (Entry->bActive.load(std::memory_order_acquire)) {
                         Entry->Callback(ValueCopy);
                     }
@@ -109,6 +142,14 @@ public:
      */
     struct FSubscribeSnapshot {
         uint64 SubscriptionId = 0;
+        bool bShouldDrain = false;
+    };
+
+    /**
+     * @brief 值提交结果结构
+     */
+    struct FSetValueResult {
+        bool bChanged = false;
         bool bShouldDrain = false;
     };
 
@@ -131,7 +172,7 @@ private:
      * @param InOwner 可选绑定宿主弱引用
      * @return 分配的订阅 ID
      */
-    uint64 AddListener(FListener InListener, const TWeakObjectPtr<UObject>& InOwner) {
+    [[nodiscard]] uint64 AddListener(FListener InListener, const TWeakObjectPtr<UObject>& InOwner) {
         return Listeners.Add(FListenerEntry(MoveTemp(InListener), InOwner));
     }
 
@@ -139,60 +180,90 @@ private:
      * @brief 在值读锁内原子完成注册并抓取当前值入队回放通知
      * @param InListener 有效非空回调闭包
      * @param InOwner 可选绑定宿主弱引用
+     * @param ObserverName 所属观察者诊断名称
      * @return 包含订阅 ID 与是否当选 Drainer 的结果
      */
-    [[nodiscard]] FSubscribeSnapshot AddListenerWithReplay(FListener InListener, const TWeakObjectPtr<UObject>& InOwner) {
+    [[nodiscard]] FSubscribeSnapshot AddListenerWithReplay(
+        FListener InListener,
+        const TWeakObjectPtr<UObject>& InOwner,
+        const FName& ObserverName
+    ) {
         FSubscribeSnapshot Result;
         FReadScopeLock ValueReadLock(ValueLock);
         TSharedPtr<FListenerEntry, ESPMode::ThreadSafe> EntryPtr;
         Result.SubscriptionId = Listeners.Add(FListenerEntry(MoveTemp(InListener), InOwner), &EntryPtr);
-        if (EntryPtr.IsValid()) {
-            const TSharedRef<FListenerEntry, ESPMode::ThreadSafe> EntryRef = EntryPtr.ToSharedRef();
-            Result.bShouldDrain = Dispatcher.Enqueue(
-                [EntryRef, CurrentValue = Value]() {
-                    FListenerEntry::InvokeEntryWithGuard(EntryRef, CurrentValue);
-                }
-            );
-        }
+        const TSharedRef<FListenerEntry, ESPMode::ThreadSafe> EntryRef = EntryPtr.ToSharedRef();
+        Result.bShouldDrain = Dispatcher.Enqueue(
+            [EntryRef, CurrentValue = Value, ObserverName]() {
+                FListenerEntry::InvokeEntryWithGuard(EntryRef, CurrentValue, ObserverName);
+            }
+        );
         return Result;
     }
 
     /**
-     * @brief 写值、清理已过期宿主条目并按需将快照广播压入实例 FIFO 队列
-     * @param InValue 待写入的新值
-     * @param bBroadcast 是否向监听者广播本次变更
-     * @return 若当前调用当选 Drainer 则返回 true
+     * @brief 清理已销毁的 UObject 宿主监听条目（须在 GameThread 调用）
      */
-    [[nodiscard]] bool SetValueAndPurge(ConstReference InValue, bool bBroadcast) {
+    void PurgeExpiredOwners() {
+        if (!IsInGameThread()) {
+            return;
+        }
+        const int32 PurgedCount = Listeners.RemoveIf([](const FListenerEntry& Entry) {
+            return Entry.IsOwnerExpired();
+        });
+        if (PurgedCount > 0) {
+            GAMECORE_LOG(
+                LogGameCoreListener,
+                Verbose,
+                TEXT("【值观察者】主线程惰性清理了 %d 条宿主已销毁的订阅。"),
+                PurgedCount
+            );
+        }
+    }
+
+    /**
+     * @brief 在写锁内统一完成可选相等性判定、宿主清理、新值提交、版本号递增与广播入队
+     * @tparam bOnlyIfChanged 是否在值未变化时短路跳过写入与广播
+     * @tparam U 值转发类型
+     * @param InValue 待提交的新值
+     * @param bBroadcast 是否向监听者广播本次变更
+     * @param InVersion 所属观察者的版本号原子计数器引用
+     * @param ObserverName 所属观察者诊断名称
+     * @return 包含实际变更标记与是否当选 Drainer 的结果结构
+     */
+    template <bool bOnlyIfChanged, typename U>
+    [[nodiscard]] FSetValueResult SetValueInternal(
+        U&& InValue,
+        bool bBroadcast,
+        std::atomic<uint32>& InVersion,
+        const FName& ObserverName
+    ) {
+        FSetValueResult Result;
         FWriteScopeLock ValueWriteLock(ValueLock);
-        if (IsInGameThread()) {
-            const int32 PurgedCount = Listeners.RemoveIf([](const FListenerEntry& Entry) {
-                return Entry.IsOwnerExpired();
-            });
-            if (PurgedCount > 0) {
-                GAMECORE_LOG(
-                    LogGameCoreListener,
-                    Verbose,
-                    TEXT("【值观察者】主线程惰性清理了 %d 条宿主已销毁的订阅。"),
-                    PurgedCount
-                );
+        if constexpr (bOnlyIfChanged) {
+            if (Value == InValue) {
+                return Result;
             }
         }
-        Value = InValue;
+        Result.bChanged = true;
+        PurgeExpiredOwners();
+        Value = Forward<U>(InValue);
         if (!bBroadcast) {
-            return false;
+            return Result;
         }
+        InVersion.fetch_add(1, std::memory_order_release);
         const typename TCowListenerList<FListenerEntry>::FSnapshotPtr Snapshot = Listeners.GetSnapshot();
-        if (!Snapshot.IsValid() || Snapshot->IsEmpty()) {
-            return false;
+        if (!Snapshot.IsValid()) {
+            return Result;
         }
-        return Dispatcher.Enqueue(
-            [Snapshot, ValueSnapshot = Value]() {
+        Result.bShouldDrain = Dispatcher.Enqueue(
+            [Snapshot, ValueSnapshot = Value, ObserverName]() {
                 for (const TSharedRef<FListenerEntry, ESPMode::ThreadSafe>& Entry : *Snapshot) {
-                    FListenerEntry::InvokeEntryWithGuard(Entry, ValueSnapshot);
+                    FListenerEntry::InvokeEntryWithGuard(Entry, ValueSnapshot, ObserverName);
                 }
             }
         );
+        return Result;
     }
 
     /**

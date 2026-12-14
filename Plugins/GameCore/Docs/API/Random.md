@@ -56,7 +56,7 @@ public:
     [[nodiscard]] uint64 GetState() const noexcept;
     void SetState(uint64 InState) noexcept;
     bool operator==(const FGameRandomStream& Other) const noexcept;
-    void SerializeState(FArchive& Ar);
+    friend FArchive& operator<<(FArchive& Ar, FGameRandomStream& Stream);
 };
 ```
 
@@ -76,7 +76,7 @@ public:
 | `RandomUnitVector` | 无 | 单位球面立体角均匀采样的单位向量 |
 | `RandomVectorInConeRad` | `ConeDir`, 半张角弧度 | 圆锥内单位向量；零向量返回零向量，半张角钳制到 `[0, PI]` |
 | `GetState` / `SetState` | 64 位状态 | 快照与精确恢复，`SetState` 不做二次种子混合 |
-| `SerializeState` / `operator<<` | `FArchive&` | 写入或读取 64 位状态 |
+| `operator<<` | `FArchive&` | 写入或读取 64 位状态 |
 
 </details>
 
@@ -128,7 +128,7 @@ public:
     int32 GetChannelNames(TArray<FName>& OutChannelNames) const;
 
     void ExportStreams(FArchive& Ar) const;
-    bool ImportStreams(FArchive& Ar);
+    [[nodiscard]] bool ImportStreams(FArchive& Ar);
 
     [[nodiscard]] static FName NormalizeChannelName(const FName& ChannelName) noexcept;
     [[nodiscard]] static uint64 DeriveChannelDefaultSeed(const FName& NormalizedName);
@@ -188,7 +188,6 @@ public:
     [[nodiscard]] bool Roll(FGameRandomStream& Stream) noexcept;
     void Reset() noexcept;
 
-    [[nodiscard]] static float CalculateConstantForProbability(float Probability) noexcept;
     [[nodiscard]] static double CalculatePreciseConstantForProbability(double Probability) noexcept;
 };
 ```
@@ -199,8 +198,7 @@ public:
 | `GetNextRollProbability` | 预览下一次判定概率 `(N + 1) × C`，上限 1.0 |
 | `Roll(Stream)` | 命中返回 `true` 并清零 `FailureStreak`；未命中返回 `false` 并递增 |
 | `GetFailureStreak` / `Reset` | 查询连续未命中次数 / 仅清零计数，保留概率与常数 C |
-| `CalculateConstantForProbability` | 双精度二分 60 轮逼近，返回单精度 C |
-| `CalculatePreciseConstantForProbability` | 同算法返回双精度 C，降低极小概率截断误差 |
+| `CalculatePreciseConstantForProbability` | 双精度二分 60 轮逼近，返回高精度双精度 C，降低极小概率截断误差 |
 
 - **线程**：状态机非线程安全，`FailureStreak` 为实例内可变状态。
 - **生命周期**：状态可随 `USTRUCT` 存档；`Reset()` 不改变标称概率。
@@ -333,7 +331,7 @@ public:
     [[nodiscard]] const FGameRandomManager& GetManager() const noexcept;
 
     void ExportStreams(FArchive& Ar) const;
-    bool ImportStreams(FArchive& Ar);
+    [[nodiscard]] bool ImportStreams(FArchive& Ar);
 
     static URandomSubsystem& Get(const UObject* WorldContextObject);
     static URandomSubsystem* GetPtr(const UObject* WorldContextObject);

@@ -98,7 +98,7 @@ if (FVector* Pos = EntityPositions.Find(Handle)) {
 
 UTimeSlicedTaskSubsystem& TaskSub = UTimeSlicedTaskSubsystem::Get(GetWorld());
 
-TaskSub.EnqueueBatch(
+const FTimeSlicedTaskHandle BatchHandle = TaskSub.EnqueueBatch(
     this,
     10000,
     [this](int32 Index) {
@@ -140,8 +140,8 @@ TaskSub.EnqueueBatch(
 
 ### 解耦通信与响应式观察
 
-- `FListenerHub`：64 位类型指纹寻址、Copy-on-Write 回调快照，`Emit` 仅在拷贝快照时瞬态持读锁。
-- `FValueObserver<T>`：值语义响应式观察，支持初始值回放；`FNotificationDispatcher`：全局 FIFO 队列延后排空，防递归重入。
+- `FListenerHub`：64 位类型指纹寻址、Copy-on-Write 回调快照，支持 PIE 多世界上下文隔离；`Emit` 仅在拷贝快照时瞬态持读锁。
+- `FValueObserver<T>`：值语义响应式观察，支持初始值回放；`FNotificationDispatcher`：宿主独立 FIFO 队列延后排空，防递归重入。
 - 回调内可安全再次 `Subscribe` / `Emit`；未注册事件由 `Subscribe` 自动创建、`Emit` 静默忽略。
 
 ### 缓存与异步调度
@@ -153,9 +153,9 @@ TaskSub.EnqueueBatch(
 
 ### 性能评测与服务定位
 
-- `FScopedCpuTimer` / `GAME_SCOPED_CPU_TIMER` / `TMovingAverageSampler`：RAII 微秒计时与固定窗口滑动平均，Shipping 下宏擦除。
-- `FGameServiceLocator`：零 RTTI 的 64 位编译期类型指纹、类型 / 具名双寻址、`FRWLock` 读写分离。
-- `FGameCoreModule`：模块关停时排空后台任务并对称注销。
+- `FCpuStopwatch` / `FScopedCpuTimer` / `GAME_SCOPED_CPU_TIMER` / `TMovingAverageSampler`：8 字节纯硬件秒表、RAII 微秒计时与固定窗口滑动平均，Shipping 下自动降级为零开销 `FNullScopedCpuTimer` 桩保持无缝编译。
+- `FGameServiceLocator`：零 RTTI 的 64 位编译期类型指纹、类型 / 具名双寻址、`FRWLock` 读写分离与 PIE 世界隔离，统一输出 `LogGameCoreService` 日志。
+- `FGameCoreModule`：在 `PreDefault` 阶段挂载 `OnEndFrame` 帧刮擦复位钩子，模块关停时按 LIFO 逆序排空后台任务、释放刮擦池并对称注销设施。
 
 ## 架构与依赖
 
@@ -179,7 +179,7 @@ TaskSub.EnqueueBatch(
 | **09** | **Listener** | `FListenerHub`, `FValueObserver<T>`, `FNotificationDispatcher`<br>64 位类型指纹 COW 快照事件总线、响应式属性观察、单 Drainer 防重入派发器 | [ListenerHub.md](Docs/API/ListenerHub.md) |
 | **10** | **Cache** | `TVersionedCache`, `FCachePolicy`, `FLruIndexPool`<br>Eager 全量预热 / Lazy / LRU（Clock 二次机会热度位）三策略自适应与代次守卫 | [Cache.md](Docs/API/Cache.md) |
 | **11** | **Async** | `FGameThreadTaskRunner`, `UTimeSlicedTaskSubsystem`, `UThrottledTickerSubsystem`, `TGameCoroTask`<br>后台任务与主线程安全续体、帧预算切片、分相交错节流、C++20 协程双重自毁防 UAF | [Async.md](Docs/API/Async.md) |
-| **12** | **Profiling & Service** | `FScopedCpuTimer`, `FGameServiceLocator`, `FGameCoreModule`<br>零开销微秒 RAII 计时（Shipping 完全擦除）、滑动平均、纯 C++ 服务定位容器、关停排空 | [ProfilingAndService.md](Docs/API/ProfilingAndService.md) |
+| **12** | **Profiling & Service** | `FCpuStopwatch`, `FScopedCpuTimer`, `FNullScopedCpuTimer`, `FGameServiceLocator`, `FGameCoreModule`<br>零分配秒表、微秒 RAII 计时（Shipping 空桩兼容）、滑动平均、纯 C++ 服务定位容器、LIFO 关停排空 | [ProfilingAndService.md](Docs/API/ProfilingAndService.md) |
 
 </details>
 
@@ -225,9 +225,9 @@ graph TD
     end
 
     subgraph Diagnostics["性能评测与服务定位 (12)"]
-        Timer["零开销计时器 FScopedCpuTimer / TMovingAverageSampler<br>(Shipping 宏擦除 / 滑动平均)"]
+        Timer["零开销计时器 FCpuStopwatch / FScopedCpuTimer / TMovingAverageSampler<br>(Shipping 降级空桩 / 滑动平均)"]
         Locator["依赖注入定位器 FGameServiceLocator<br>(零 RTTI 编译期指纹 / 读写分离锁)"]
-        ModuleLife["主模块生命周期 FGameCoreModule<br>(关停排空后台任务 / 对称注销)"]
+        ModuleLife["主模块生命周期 FGameCoreModule<br>(PreDefault / LIFO 关停排空与对称注销)"]
     end
 ```
 
@@ -266,7 +266,7 @@ Plugins/GameCore/
 │       │   ├── Listener/      # FListenerHub 纯 C++ 事件总线、FValueObserver 与 FNotificationDispatcher
 │       │   ├── Math/          # FGameMath 帧率无关数学与 FGameQuantization 量化压缩
 │       │   ├── Memory/        # FLinearArena、TFixedBlockAllocator、TFixedSizePool、FScopedFrameScratchpad 与 FByteSpanReader/Writer
-│       │   ├── Profiling/     # FScopedCpuTimer 性能计时器与 TMovingAverageSampler 滑动平均统计器
+│       │   ├── Profiling/     # FCpuStopwatch 秒表、FScopedCpuTimer / FNullScopedCpuTimer 与 TMovingAverageSampler 滑动平均统计器
 │       │   ├── Random/        # PCG32 确定性随机流、PRD、洗牌袋、权重抽取与 URandomSubsystem
 │       │   ├── Service/       # FGameServiceLocator 纯 C++ 线程安全服务定位与依赖注入容器
 │       │   ├── State/         # TGameStateMachine 有限状态机与 TPriorityArbitrator 多源优先级仲裁器

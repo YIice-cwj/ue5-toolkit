@@ -150,8 +150,12 @@ void TWeightedPicker<TValue>::Build() const {
     LargeIndices.Reserve(Count);
 
     const double Scale = static_cast<double>(Count) / TotalWeight;
+    const bool bUseRatioFirst = !FMath::IsFinite(Scale);
     for (int32 Index = 0; Index < Count; ++Index) {
-        const double Scaled = Entries[Index].Weight * Scale;
+        const double Weight = Entries[Index].Weight;
+        const double Scaled = bUseRatioFirst
+            ? ((Weight / TotalWeight) * static_cast<double>(Count))
+            : (Weight * Scale);
         ScaledProbabilities[Index] = Scaled;
         if (Scaled < 1.0) {
             SmallIndices.Add(Index);

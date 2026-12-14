@@ -58,6 +58,8 @@ using FConfigVariant = TVariant<
 enum class ESetConfigResult : uint8 {
     Applied,
     RejectedReadOnly,
+    RejectedTypeMismatch,
+    RejectedInvalidKey,
 };
 ```
 
@@ -65,6 +67,8 @@ enum class ESetConfigResult : uint8 {
 | :--- | :--- |
 | `Applied` | 写入成功，包含首次注册与运行时覆盖 |
 | `RejectedReadOnly` | 目标键为只读，写入被拒绝 |
+| `RejectedTypeMismatch` | 已存在同名键且类型不同，禁止隐式改写类型 |
+| `RejectedInvalidKey` | 键名为 `NAME_None`，直接拒绝写入 |
 
 ## 配置注册表 `FConfigRegistry`
 
@@ -75,7 +79,7 @@ class GAMECORE_API FConfigRegistry {
 public:
     using FConfigVariant = Game::Config::FConfigVariant;
 
-    static TSharedPtr<FConfigRegistry> GetShared(const UObject* WorldContextObject = nullptr);
+    [[nodiscard]] static TSharedRef<FConfigRegistry> GetShared(const UObject* WorldContextObject = nullptr);
     static FConfigRegistry& Get(const UObject* WorldContextObject = nullptr);
 
     template<typename T>
@@ -91,7 +95,7 @@ public:
 
     [[nodiscard]] int32 Num() const;
     [[nodiscard]] bool IsEmpty() const;
-    int32 GetRegisteredKeys(TArray<FName>& OutKeys) const;
+    [[nodiscard]] TArray<FName> GetRegisteredKeys() const;
     [[nodiscard]] bool IsRegistered(FName Name) const;
     [[nodiscard]] bool IsReadOnly(FName Name) const;
     [[nodiscard]] TOptional<FConfigVariant> GetRawConfigOptional(FName Name) const;
@@ -104,7 +108,7 @@ public:
 
 | 接口 | 说明 |
 | :--- | :--- |
-| `GetShared(WorldContextObject)` | 返回强引用共享指针；传空或无效 World 时返回进程级全局根注册表 |
+| `GetShared(WorldContextObject)` | 返回非空强引用 `TSharedRef`；传空、无效或正在销毁中的 World 时回退到进程级全局根注册表 |
 | `Get(WorldContextObject)` | 返回裸引用；有效 World 上下文返回按 `UWorld` 隔离并继承全局默认项的实例 |
 
 - **生命周期**：`Get()` 返回的引用随对应 `UWorld` 销毁失效，仅限当前调用栈或单帧内使用；跨帧持久持有必须用 `GetShared()`。
@@ -156,11 +160,14 @@ TOptional<T> GetConfigOptional(FName Name) const;
 
 ```cpp
 template<typename T>
-TSharedRef<FObserverSubscription> WatchConfig(FName Name, TFunction<void(const T&)> OnChanged);
+[[nodiscard]] TSharedRef<FObserverSubscription> WatchConfig(FName Name, TFunction<void(const T&)> OnChanged);
+
+template<typename T>
+[[nodiscard]] FWatchSnapshotResult<T> WatchAndSnapshot(FName Name, TFunction<void(const T&)> OnChanged);
 ```
 
 - 业务方必须持有返回的 `FObserverSubscription`；守卫析构即自动退订。
-- 仅在后续 `RegisterConfig` / `SetConfig` 写入时回调，**不会主动回放当前值**。
+- `WatchConfig` 仅在后续 `RegisterConfig` / `SetConfig` 写入时回调，**不会主动回放当前值**；若需单锁原子同时完成监听注册并获取初始值快照以消除 TOCTOU 竞态，使用 `WatchAndSnapshot`。
 - 空回调返回空守卫；订阅时若已注册值类型不匹配，触发 `ensureAlwaysMsgf` 并返回空守卫。
 - 回调在写入线程、出锁后执行。
 
@@ -169,7 +176,7 @@ TSharedRef<FObserverSubscription> WatchConfig(FName Name, TFunction<void(const T
 | 接口 | 说明 |
 | :--- | :--- |
 | `Num()` / `IsEmpty()` | 已注册条目数 / 是否为空 |
-| `GetRegisteredKeys(OutKeys)` | 收集全部键名，返回条目数 |
+| `GetRegisteredKeys()` | 收集并返回全部已注册键名数组 `TArray<FName>` |
 | `IsRegistered(Name)` | 键是否已注册 |
 | `IsReadOnly(Name)` | 当前构建下是否为只读键；未注册时按内置规则判断 |
 | `GetVersion()` | 全局版本号，每次注册或覆盖写入自增 |

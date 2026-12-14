@@ -74,11 +74,17 @@ bool FNotificationDispatcherOrderingTest::RunTest([[maybe_unused]] const FString
         TestEqual(TEXT("后提交项 20 后执行"), ThreadLog[1], 20);
     }
 
-    int32 GlobalPing = 0;
-    if (FNotificationDispatcher::Get().Enqueue([&GlobalPing]() { ++GlobalPing; })) {
-        FNotificationDispatcher::Get().Drain();
+    FNotificationDispatcher IsolatedDispatcher;
+    int32 PingFirst = 0;
+    int32 PingSecond = 0;
+    if (MultiThreadDispatcher.Enqueue([&PingFirst]() { ++PingFirst; })) {
+        MultiThreadDispatcher.Drain();
     }
-    TestEqual(TEXT("进程级默认 Get() 调度器可用"), GlobalPing, 1);
+    if (IsolatedDispatcher.Enqueue([&PingSecond]() { ++PingSecond; })) {
+        IsolatedDispatcher.Drain();
+    }
+    TestEqual(TEXT("多个独立调度器实例互不干扰且各自排空完成"), PingFirst, 1);
+    TestEqual(TEXT("第二独立调度器实例各自排空完成"), PingSecond, 1);
 
     return true;
 }

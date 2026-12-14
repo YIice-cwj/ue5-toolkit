@@ -5,11 +5,11 @@
 
 #pragma once
 
-#include <type_traits>
-
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
 #include "Misc/TVariant.h"
+
+#include <type_traits>
 
 namespace Game::Config {
 
@@ -36,6 +36,38 @@ inline constexpr bool bIsSupportedConfigValue =
     || std::is_same_v<T, FGameplayTag>;
 
 /**
+ * @brief 编译期获取受限配置类型的可读名称静态字面量
+ * @tparam T 支持的配置值类型
+ * @return 类型名字面量
+ */
+template <typename T>
+[[nodiscard]] constexpr const TCHAR* GetConfigTypeName() noexcept {
+    if constexpr (std::is_same_v<T, bool>) {
+        return TEXT("bool");
+    } else if constexpr (std::is_same_v<T, int32>) {
+        return TEXT("int32");
+    } else if constexpr (std::is_same_v<T, int64>) {
+        return TEXT("int64");
+    } else if constexpr (std::is_same_v<T, float>) {
+        return TEXT("float");
+    } else if constexpr (std::is_same_v<T, double>) {
+        return TEXT("double");
+    } else if constexpr (std::is_same_v<T, FString>) {
+        return TEXT("FString");
+    } else if constexpr (std::is_same_v<T, FName>) {
+        return TEXT("FName");
+    } else if constexpr (std::is_same_v<T, FVector>) {
+        return TEXT("FVector");
+    } else if constexpr (std::is_same_v<T, FRotator>) {
+        return TEXT("FRotator");
+    } else if constexpr (std::is_same_v<T, FGameplayTag>) {
+        return TEXT("FGameplayTag");
+    } else {
+        return TEXT("未知类型");
+    }
+}
+
+/**
  * @brief 获取变体当前承载的具体类型名静态字面量（零堆分配）
  * @param InVariant 源配置变体
  * @return 类型名字面量（如 TEXT("bool")、TEXT("int32")、TEXT("FString") 等）
@@ -44,27 +76,7 @@ inline constexpr bool bIsSupportedConfigValue =
     const TCHAR* TypeName = TEXT("未知类型");
     Visit([&TypeName](const auto& Stored) {
         using FStoredType = std::decay_t<decltype(Stored)>;
-        if constexpr (std::is_same_v<FStoredType, bool>) {
-            TypeName = TEXT("bool");
-        } else if constexpr (std::is_same_v<FStoredType, int32>) {
-            TypeName = TEXT("int32");
-        } else if constexpr (std::is_same_v<FStoredType, int64>) {
-            TypeName = TEXT("int64");
-        } else if constexpr (std::is_same_v<FStoredType, float>) {
-            TypeName = TEXT("float");
-        } else if constexpr (std::is_same_v<FStoredType, double>) {
-            TypeName = TEXT("double");
-        } else if constexpr (std::is_same_v<FStoredType, FString>) {
-            TypeName = TEXT("FString");
-        } else if constexpr (std::is_same_v<FStoredType, FName>) {
-            TypeName = TEXT("FName");
-        } else if constexpr (std::is_same_v<FStoredType, FVector>) {
-            TypeName = TEXT("FVector");
-        } else if constexpr (std::is_same_v<FStoredType, FRotator>) {
-            TypeName = TEXT("FRotator");
-        } else if constexpr (std::is_same_v<FStoredType, FGameplayTag>) {
-            TypeName = TEXT("FGameplayTag");
-        }
+        TypeName = GetConfigTypeName<FStoredType>();
     }, InVariant);
     return TypeName;
 }
@@ -84,4 +96,14 @@ enum class ESetConfigResult : uint8 {
      * @brief 写入被拒绝（目标键被标记为只读，如 Env.* 或发布版下的 Dev.* 键）
      */
     RejectedReadOnly,
+
+    /**
+     * @brief 写入被拒绝（目标键已以其他值类型注册，禁止运行时变更既有键的值类型）
+     */
+    RejectedTypeMismatch,
+
+    /**
+     * @brief 写入被拒绝（配置键名无效，如 NAME_None）
+     */
+    RejectedInvalidKey,
 };

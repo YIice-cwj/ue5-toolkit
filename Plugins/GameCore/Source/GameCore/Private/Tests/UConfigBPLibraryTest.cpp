@@ -103,6 +103,9 @@ bool FGameConfigBPLibrarySetAndGetTest::RunTest([[maybe_unused]] const FString& 
 
     TestTrue(TEXT("蓝图查询注册表版本号大于 0"), UConfigBPLibrary::GetConfigVersion() > 0);
     TestTrue(TEXT("蓝图查询已注册配置项总数大于 0"), UConfigBPLibrary::GetRegisteredConfigCount() > 0);
+    TestFalse(TEXT("IsConfigReadOnly 对普通键返回 false"), UConfigBPLibrary::IsConfigReadOnly(BoolKey));
+    TestFalse(TEXT("SetConfigInt 传入 NAME_None 返回 false"), UConfigBPLibrary::SetConfigInt(NAME_None, 1));
+    TestFalse(TEXT("SetConfigInt 对 BoolKey 错型写入返回 false"), UConfigBPLibrary::SetConfigInt(BoolKey, 1));
 
     return true;
 }
@@ -151,8 +154,8 @@ bool FGameConfigBPLibraryWorldContextIsolationTest::RunTest([[maybe_unused]] con
     TestNearlyEqual(TEXT("World B 读取其专属值 30.0"), UConfigBPLibrary::GetConfigFloat(TestKey, 0.0f, WorldB), 30.0f, 0.0001f);
     TestNearlyEqual(TEXT("全局根注册表未受污染仍为 10.0"), UConfigBPLibrary::GetConfigFloat(TestKey, 0.0f, nullptr), 10.0f, 0.0001f);
 
-    TSharedPtr<FConfigRegistry> SharedRegistryA = FConfigRegistry::GetShared(WorldA);
-    TestTrue(TEXT("GetShared 返回有效强引用"), SharedRegistryA.IsValid());
+    const TSharedRef<FConfigRegistry> SharedRegistryA = FConfigRegistry::GetShared(WorldA);
+    TestNearlyEqual(TEXT("World A 共享引用初始读取为 20.0"), SharedRegistryA->GetConfig<float>(TestKey, 0.0f), 20.0f, 0.0001f);
 
     GI_A->Shutdown();
     GI_B->Shutdown();

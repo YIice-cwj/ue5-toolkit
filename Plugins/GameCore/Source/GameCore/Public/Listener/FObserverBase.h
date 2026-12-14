@@ -1,6 +1,6 @@
 /**
  * @file FObserverBase.h
- * @brief 统一监听基类（非模板）：名称 + 启停开关键 + 版本号 + 广播基础设施
+ * @brief 统一监听基类（非模板）：名称 + 可选 Config 启停开关绑定 + 本地原子镜像 + 版本号
  */
 
 #pragma once
@@ -18,10 +18,11 @@ class FObserverSubscription;
 class GAMECORE_API FObserverBase {
 public:
     /**
-     * @brief 构造监听基类并注册启停开关配置键，Config 为启用状态唯一真源
+     * @brief 构造监听基类（可选向 FConfigRegistry 注册启停开关配置键；动态短期观察者可传 false 避免全局配置键膨胀）
      * @param InObserverName 监听器唯一名称
+     * @param bInBindConfigSwitch 是否绑定全局 FConfigRegistry 开关（默认 true）
      */
-    explicit FObserverBase(const FName& InObserverName);
+    explicit FObserverBase(const FName& InObserverName, bool bInBindConfigSwitch = true);
 
     /**
      * @brief 虚析构
@@ -64,18 +65,11 @@ public:
 
 protected:
     /**
-     * @brief 广播前检查启用开关状态
-     * @return 当前处于启用状态返回 true
+     * @brief 获取内部版本号原子计数器引用（供子类在写锁内部同步推进版本号，保序与值提交原子绑定）
+     * @return 版本号原子计数器引用
      */
-    [[nodiscard]] bool IsBroadcastEnabled() const noexcept {
-        return IsEnabled();
-    }
-
-    /**
-     * @brief 在值提交并入队完成后递增版本号（使用 release 语义与 Value 写入形成同步）
-     */
-    void IncrementVersion() noexcept {
-        Version.fetch_add(1, std::memory_order_release);
+    [[nodiscard]] std::atomic<uint32>& GetVersionCounter() noexcept {
+        return Version;
     }
 
 private:
@@ -89,6 +83,7 @@ private:
 private:
     FName ObserverName;
     FName EnableConfigKey;
+    bool bBindConfigSwitch = true;
     TSharedPtr<FObserverSubscription> EnableWatchSubscription;
     TSharedRef<std::atomic<bool>, ESPMode::ThreadSafe> CachedEnabledState;
     std::atomic<uint32> Version{0};

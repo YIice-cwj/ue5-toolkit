@@ -9,12 +9,15 @@
 #include "HAL/PreprocessorHelpers.h"
 #include "Misc/Optional.h"
 #include "Misc/TVariant.h"
-#include "Types/FGameError.h"
 
 #include <type_traits>
 
+#include "Types/FGameError.h"
+
+namespace Game::Private {
+
 /**
- * @brief 跨成功类型链式错误传播转发器（供 GAME_TRY / GAME_TRY_CTX / GAME_TRY_ASSIGN 隐式转换为外层函数的 TGameResult）
+ * @brief 跨成功类型链式错误传播转发器（供 GAME_TRY / GAME_TRY_CTX 隐式转换为外层函数的 TGameResult）
  * @tparam TError 错误载荷类型
  */
 template <typename TError>
@@ -30,6 +33,8 @@ struct TGameErrorForwarder {
     }
 };
 
+}  // namespace Game::Private
+
 /**
  * @brief 无异常强类型结果模型（支持相同成功/错误类型实例化）
  * @tparam TSuccess 成功载荷类型
@@ -37,78 +42,42 @@ struct TGameErrorForwarder {
  */
 template <typename TSuccess, typename TError = FGameError>
 class [[nodiscard]] TGameResult {
+    static_assert(!std::is_reference_v<TSuccess>, "TGameResult 的 TSuccess 不允许为引用类型");
+    static_assert(!std::is_reference_v<TError>, "TGameResult 的 TError 不允许为引用类型");
+
 public:
     using SuccessType = TSuccess;
     using ErrorType = TError;
 
+private:
+    enum class ESuccessTag : uint8 { Tag };
+    enum class EErrorTag : uint8 { Tag };
+
+    struct FSuccessStorage {
+        SuccessType Value;
+
+        template <typename TArg>
+        explicit FSuccessStorage(TArg&& InValue)
+            : Value(Forward<TArg>(InValue)) {
+        }
+    };
+
+    struct FErrorStorage {
+        ErrorType Error;
+
+        template <typename TArg>
+        explicit FErrorStorage(TArg&& InError)
+            : Error(Forward<TArg>(InError)) {
+        }
+    };
+
+public:
     /**
      * @brief 从链式错误转发器隐式构造失败结果（支持 GAME_TRY 跨不同成功载荷类型传播错误）
      * @param ForwardedError 错误转发器右值
      */
-    TGameResult(TGameErrorForwarder<ErrorType>&& ForwardedError)
+    TGameResult(Game::Private::TGameErrorForwarder<ErrorType>&& ForwardedError)
         : TGameResult(EErrorTag::Tag, MoveTemp(ForwardedError.Error)) {
-    }
-
-    /**
-     * @brief 构造携带成功值的结果对象
-     * @param InValue 成功载荷
-     * @return 成功态结果实例
-     */
-    [[nodiscard]] static TGameResult Success(SuccessType InValue) {
-        return TGameResult(ESuccessTag::Tag, MoveTemp(InValue));
-    }
-
-    /**
-     * @brief 构造携带错误信息的结果对象
-     * @param InError 错误载荷
-     * @return 失败态结果实例
-     */
-    [[nodiscard]] static TGameResult Failure(ErrorType InError) {
-        return TGameResult(EErrorTag::Tag, MoveTemp(InError));
-    }
-
-    /**
-     * @brief 快速构造结构化 FGameError 失败结果（错误码 + 语义描述）
-     * @param InErrorCode 模块内错误码
-     * @param InMessage 语义错误说明
-     * @return 失败态结果实例
-     */
-    [[nodiscard]] static TGameResult Failure(int32 InErrorCode, FString InMessage)
-        requires std::is_same_v<TError, FGameError>
-    {
-        return Failure(FGameError(Game::ModuleId::Core, InErrorCode, EGameErrorSeverity::Error, MoveTemp(InMessage)));
-    }
-
-    /**
-     * @brief 快速构造结构化 FGameError 失败结果（模块 ID + 错误码 + 语义描述）
-     * @param InModuleId 系统模块 ID
-     * @param InErrorCode 模块内错误码
-     * @param InMessage 语义错误说明
-     * @return 失败态结果实例
-     */
-    [[nodiscard]] static TGameResult Failure(int32 InModuleId, int32 InErrorCode, FString InMessage)
-        requires std::is_same_v<TError, FGameError>
-    {
-        return Failure(FGameError(InModuleId, InErrorCode, EGameErrorSeverity::Error, MoveTemp(InMessage)));
-    }
-
-    /**
-     * @brief 快速构造结构化 FGameError 失败结果（模块 ID + 错误码 + 严重级别 + 语义描述）
-     * @param InModuleId 系统模块 ID
-     * @param InErrorCode 模块内错误码
-     * @param InSeverity 错误严重级别
-     * @param InMessage 语义错误说明
-     * @return 失败态结果实例
-     */
-    [[nodiscard]] static TGameResult Failure(
-        int32 InModuleId,
-        int32 InErrorCode,
-        EGameErrorSeverity InSeverity,
-        FString InMessage
-    )
-        requires std::is_same_v<TError, FGameError>
-    {
-        return Failure(FGameError(InModuleId, InErrorCode, InSeverity, MoveTemp(InMessage)));
     }
 
     /**
@@ -186,39 +155,29 @@ public:
     }
 
     /**
-     * @brief 获取成功载荷副本，若处于失败态则返回常量引用回退值副本
-     * @param FallbackValue 失败时的回退值常量引用
+     * @brief 获取成功载荷副本，若处于失败态则按传入表达式转换为回退值
+     * @tparam U 回退表达式类型
+     * @param FallbackValue 失败时的回退表达式（按值/引用在调用点求值后传入）
      * @return 成功载荷或回退值
      */
-    [[nodiscard]] SuccessType GetValueOr(const SuccessType& FallbackValue) const & {
-        return IsSuccess() ? Storage.template Get<FSuccessStorage>().Value : FallbackValue;
+    template <typename U = SuccessType>
+    [[nodiscard]] SuccessType GetValueOr(U&& FallbackValue) const & {
+        return IsSuccess()
+            ? Storage.template Get<FSuccessStorage>().Value
+            : static_cast<SuccessType>(Forward<U>(FallbackValue));
     }
 
     /**
-     * @brief 获取成功载荷副本，若处于失败态则移动返回右值回退值
-     * @param FallbackValue 失败时的回退值右值引用
-     * @return 成功载荷或回退值
-     */
-    [[nodiscard]] SuccessType GetValueOr(SuccessType&& FallbackValue) const & {
-        return IsSuccess() ? Storage.template Get<FSuccessStorage>().Value : MoveTemp(FallbackValue);
-    }
-
-    /**
-     * @brief 移动获取成功载荷，若处于失败态则移动返回回退值（支持仅移动载荷类型）
-     * @param FallbackValue 失败时的回退值右值引用
+     * @brief 移动获取成功载荷，若处于失败态则按传入表达式转换为回退值（支持仅移动类型）
+     * @tparam U 回退表达式类型
+     * @param FallbackValue 失败时的回退表达式（按值/引用在调用点求值后传入）
      * @return 移动出的成功载荷或回退值
      */
-    [[nodiscard]] SuccessType GetValueOr(SuccessType&& FallbackValue) && {
-        return IsSuccess() ? ExtractValue() : MoveTemp(FallbackValue);
-    }
-
-    /**
-     * @brief 移动获取成功载荷，若处于失败态则返回回退值副本
-     * @param FallbackValue 失败时的回退值常量引用
-     * @return 移动出的成功载荷或回退值
-     */
-    [[nodiscard]] SuccessType GetValueOr(const SuccessType& FallbackValue) && {
-        return IsSuccess() ? ExtractValue() : FallbackValue;
+    template <typename U = SuccessType>
+    [[nodiscard]] SuccessType GetValueOr(U&& FallbackValue) && {
+        return IsSuccess()
+            ? ExtractValue()
+            : static_cast<SuccessType>(Forward<U>(FallbackValue));
     }
 
     /**
@@ -387,23 +346,62 @@ public:
     }
 
 private:
-    enum class ESuccessTag : uint8 { Tag };
-    enum class EErrorTag : uint8 { Tag };
-
-    struct FSuccessStorage {
-        SuccessType Value;
-    };
-
-    struct FErrorStorage {
-        ErrorType Error;
-    };
-
-    TGameResult(ESuccessTag, SuccessType InValue)
-        : Storage(TInPlaceType<FSuccessStorage>(), FSuccessStorage{MoveTemp(InValue)}) {
+    TGameResult(ESuccessTag, SuccessType&& InValue)
+        : Storage(TInPlaceType<FSuccessStorage>(), MoveTemp(InValue)) {
     }
 
-    TGameResult(EErrorTag, ErrorType InError)
-        : Storage(TInPlaceType<FErrorStorage>(), FErrorStorage{MoveTemp(InError)}) {
+    TGameResult(EErrorTag, ErrorType&& InError)
+        : Storage(TInPlaceType<FErrorStorage>(), MoveTemp(InError)) {
+    }
+
+public:
+    /**
+     * @brief 构造携带成功值的结果对象
+     * @param InValue 成功载荷
+     * @return 成功态结果实例
+     */
+    [[nodiscard]] static TGameResult Success(SuccessType InValue) {
+        return TGameResult(ESuccessTag::Tag, MoveTemp(InValue));
+    }
+
+    /**
+     * @brief 构造携带错误信息的结果对象
+     * @param InError 错误载荷
+     * @return 失败态结果实例
+     */
+    [[nodiscard]] static TGameResult Failure(ErrorType InError) {
+        return TGameResult(EErrorTag::Tag, MoveTemp(InError));
+    }
+
+    /**
+     * @brief 快速构造结构化 FGameError 失败结果（错误码 + 语义描述）
+     * @param InErrorCode 模块内错误码
+     * @param InMessage 语义错误说明
+     * @return 失败态结果实例
+     */
+    [[nodiscard]] static TGameResult Failure(int32 InErrorCode, FString InMessage)
+        requires std::is_same_v<TError, FGameError>
+    {
+        return Failure(FGameError(Game::ModuleId::Core, InErrorCode, MoveTemp(InMessage), EGameErrorSeverity::Error));
+    }
+
+    /**
+     * @brief 快速构造结构化 FGameError 失败结果（模块 ID + 错误码 + 语义描述，可选严重级别默认 Error）
+     * @param InModuleId 系统模块 ID
+     * @param InErrorCode 模块内错误码
+     * @param InMessage 语义错误说明
+     * @param InSeverity 错误严重级别（默认 Error）
+     * @return 失败态结果实例
+     */
+    [[nodiscard]] static TGameResult Failure(
+        int32 InModuleId,
+        int32 InErrorCode,
+        FString InMessage,
+        EGameErrorSeverity InSeverity = EGameErrorSeverity::Error
+    )
+        requires std::is_same_v<TError, FGameError>
+    {
+        return Failure(FGameError(InModuleId, InErrorCode, MoveTemp(InMessage), InSeverity));
     }
 
 private:
@@ -416,77 +414,19 @@ private:
  */
 template <typename TError>
 class [[nodiscard]] TGameResult<void, TError> {
+    static_assert(!std::is_reference_v<TError>, "TGameResult<void> 的 TError 不允许为引用类型");
+
 public:
     using SuccessType = void;
     using ErrorType = TError;
 
+public:
     /**
      * @brief 从链式错误转发器隐式构造无返回值失败结果（支持 GAME_TRY 跨不同成功载荷类型传播错误）
      * @param ForwardedError 错误转发器右值
      */
-    TGameResult(TGameErrorForwarder<ErrorType>&& ForwardedError)
+    TGameResult(Game::Private::TGameErrorForwarder<ErrorType>&& ForwardedError)
         : Error(MoveTemp(ForwardedError.Error)) {
-    }
-
-    /**
-     * @brief 构造无返回值的成功结果实例（零错误对象构造开销）
-     * @return 成功态结果实例
-     */
-    [[nodiscard]] static TGameResult Success() noexcept {
-        return TGameResult();
-    }
-
-    /**
-     * @brief 构造携带错误信息的失败结果实例
-     * @param InError 错误载荷
-     * @return 失败态结果实例
-     */
-    [[nodiscard]] static TGameResult Failure(ErrorType InError) {
-        return TGameResult(MoveTemp(InError));
-    }
-
-    /**
-     * @brief 快速构造结构化 FGameError 失败结果（错误码 + 语义描述）
-     * @param InErrorCode 模块内错误码
-     * @param InMessage 语义错误说明
-     * @return 失败态结果实例
-     */
-    [[nodiscard]] static TGameResult Failure(int32 InErrorCode, FString InMessage)
-        requires std::is_same_v<TError, FGameError>
-    {
-        return Failure(FGameError(Game::ModuleId::Core, InErrorCode, EGameErrorSeverity::Error, MoveTemp(InMessage)));
-    }
-
-    /**
-     * @brief 快速构造结构化 FGameError 失败结果（模块 ID + 错误码 + 语义描述）
-     * @param InModuleId 系统模块 ID
-     * @param InErrorCode 模块内错误码
-     * @param InMessage 语义错误说明
-     * @return 失败态结果实例
-     */
-    [[nodiscard]] static TGameResult Failure(int32 InModuleId, int32 InErrorCode, FString InMessage)
-        requires std::is_same_v<TError, FGameError>
-    {
-        return Failure(FGameError(InModuleId, InErrorCode, EGameErrorSeverity::Error, MoveTemp(InMessage)));
-    }
-
-    /**
-     * @brief 快速构造结构化 FGameError 失败结果（模块 ID + 错误码 + 严重级别 + 语义描述）
-     * @param InModuleId 系统模块 ID
-     * @param InErrorCode 模块内错误码
-     * @param InSeverity 错误严重级别
-     * @param InMessage 语义错误说明
-     * @return 失败态结果实例
-     */
-    [[nodiscard]] static TGameResult Failure(
-        int32 InModuleId,
-        int32 InErrorCode,
-        EGameErrorSeverity InSeverity,
-        FString InMessage
-    )
-        requires std::is_same_v<TError, FGameError>
-    {
-        return Failure(FGameError(InModuleId, InErrorCode, InSeverity, MoveTemp(InMessage)));
     }
 
     /**
@@ -676,6 +616,55 @@ private:
         : Error(MoveTemp(InError)) {
     }
 
+public:
+    /**
+     * @brief 构造无返回值的成功结果实例（零错误对象构造开销）
+     * @return 成功态结果实例
+     */
+    [[nodiscard]] static TGameResult Success() noexcept {
+        return TGameResult();
+    }
+
+    /**
+     * @brief 构造携带错误信息的失败结果实例
+     * @param InError 错误载荷
+     * @return 失败态结果实例
+     */
+    [[nodiscard]] static TGameResult Failure(ErrorType InError) {
+        return TGameResult(MoveTemp(InError));
+    }
+
+    /**
+     * @brief 快速构造结构化 FGameError 失败结果（错误码 + 语义描述）
+     * @param InErrorCode 模块内错误码
+     * @param InMessage 语义错误说明
+     * @return 失败态结果实例
+     */
+    [[nodiscard]] static TGameResult Failure(int32 InErrorCode, FString InMessage)
+        requires std::is_same_v<TError, FGameError>
+    {
+        return Failure(FGameError(Game::ModuleId::Core, InErrorCode, MoveTemp(InMessage), EGameErrorSeverity::Error));
+    }
+
+    /**
+     * @brief 快速构造结构化 FGameError 失败结果（模块 ID + 错误码 + 语义描述，可选严重级别默认 Error）
+     * @param InModuleId 系统模块 ID
+     * @param InErrorCode 模块内错误码
+     * @param InMessage 语义错误说明
+     * @param InSeverity 错误严重级别（默认 Error）
+     * @return 失败态结果实例
+     */
+    [[nodiscard]] static TGameResult Failure(
+        int32 InModuleId,
+        int32 InErrorCode,
+        FString InMessage,
+        EGameErrorSeverity InSeverity = EGameErrorSeverity::Error
+    )
+        requires std::is_same_v<TError, FGameError>
+    {
+        return Failure(FGameError(InModuleId, InErrorCode, MoveTemp(InMessage), InSeverity));
+    }
+
 private:
     TOptional<ErrorType> Error;
 };
@@ -722,6 +711,7 @@ template <typename TResult, typename TContext>
 
 /**
  * @brief 链式错误向上传播宏（支持常量/左值/右值结果表达式以及跨不同 TSuccess 返回类型的函数间自动错误传播）
+ * @param ResultExpr 返回 TGameResult 的表达式
  */
 #define GAME_TRY(ResultExpr) \
     do { \
@@ -734,6 +724,8 @@ template <typename TResult, typename TContext>
 
 /**
  * @brief 带调用栈上下文追加的链式错误向上传播宏（针对 FGameError 自动调用 WithContext 后向上返回）
+ * @param ResultExpr 返回 TGameResult 的表达式
+ * @param ContextText 追加的调用链上下文文本
  */
 #define GAME_TRY_CTX(ResultExpr, ContextText) \
     do { \
@@ -743,14 +735,3 @@ template <typename TResult, typename TContext>
                 Forward<decltype(GameTryResult_Internal)>(GameTryResult_Internal), (ContextText)); \
         } \
     } while (false)
-
-/**
- * @brief 链式错误向上传播并解包赋值的便捷宏（成功时移动提取成功值至 VarDecl，失败时向上返回错误）
- */
-#define GAME_TRY_ASSIGN(VarDecl, ResultExpr) \
-    auto&& UE_JOIN(GameTryAssignResult_, __LINE__) = (ResultExpr); \
-    if (UE_JOIN(GameTryAssignResult_, __LINE__).IsFailure()) { \
-        return ::Game::Private::ForwardGameResultError( \
-            Forward<decltype(UE_JOIN(GameTryAssignResult_, __LINE__))>(UE_JOIN(GameTryAssignResult_, __LINE__))); \
-    } \
-    VarDecl = UE_JOIN(GameTryAssignResult_, __LINE__).ExtractValue()

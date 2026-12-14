@@ -125,9 +125,10 @@ void TShuffleBag<TValue>::Add(const ValueType& Item, SizeType Count) {
     if (Count <= 0) {
         return;
     }
+    const ValueType ItemCopy(Item);
     Items.Reserve(Items.Num() + Count);
     for (SizeType Index = 0; Index < Count; ++Index) {
-        const SizeType AddedIndex = Items.Add(Item);
+        const SizeType AddedIndex = Items.Add(ItemCopy);
         if (RemainingCount < AddedIndex) {
             Items.Swap(RemainingCount, AddedIndex);
         }
@@ -157,7 +158,7 @@ void TShuffleBag<TValue>::Emplace(ArgsType&&... Args) {
 template <typename TValue>
 typename TShuffleBag<TValue>::ValueType TShuffleBag<TValue>::Draw(FGameRandomStream& Stream) {
     const ValueType* Picked = TryDraw(Stream);
-    checkf(Picked != nullptr, TEXT("Attempted Draw() on an empty TShuffleBag"));
+    checkf(Picked != nullptr, TEXT("【Random】禁止对空的 TShuffleBag 调用 Draw()"));
     return *Picked;
 }
 

@@ -196,7 +196,15 @@ bool FTimeSlicedSubsystemWeakOwnerAndCancelTest::RunTest([[maybe_unused]] const 
         TestFalse(TEXT("非 STATS 模式下 GetStatId 返回轻量空 StatId"), StatId.IsValidStat());
 #endif
 
+        TestFalse(
+            TEXT("显式空宿主 EnqueueTask 即使回调有效也直接拒绝"),
+            Subsystem.EnqueueTask(TWeakObjectPtr<UObject>(), []() { return false; }).IsActive()
+        );
         TestFalse(TEXT("空回调 EnqueueBatch 返回非活跃句柄"), Subsystem.EnqueueBatch(nullptr, 3, nullptr, nullptr).IsActive());
+        TestFalse(
+            TEXT("显式空宿主 EnqueueBatch 即使计数与回调均有效也直接拒绝"),
+            Subsystem.EnqueueBatch(TWeakObjectPtr<UObject>(), 3, [](int32) {}, nullptr).IsActive()
+        );
         UGameInstance* DeadBatchOwner = NewObject<UGameInstance>(GetTransientPackage());
         DeadBatchOwner->MarkAsGarbage();
         TestFalse(
@@ -205,8 +213,39 @@ bool FTimeSlicedSubsystemWeakOwnerAndCancelTest::RunTest([[maybe_unused]] const 
         );
         TestFalse(
             TEXT("负数计数 EnqueueBatch 返回非活跃句柄"),
-            Subsystem.EnqueueBatch(nullptr, -5, [](int32) {}, nullptr).IsActive()
+            Subsystem.EnqueueBatch(DeadBatchOwner, -5, [](int32) {}, nullptr).IsActive()
         );
+
+        int32 OwnerlessBatchSum = 0;
+        bool bOwnerlessBatchDone = false;
+        const FTimeSlicedTaskHandle OwnerlessBatchHandle = Subsystem.EnqueueBatch(
+            3,
+            [&OwnerlessBatchSum](int32 Index) {
+                OwnerlessBatchSum += Index;
+            },
+            [&bOwnerlessBatchDone]() {
+                bOwnerlessBatchDone = true;
+            }
+        );
+        TestTrue(TEXT("无宿主 EnqueueBatch 重载入队后处于活跃态"), OwnerlessBatchHandle.IsActive());
+        for (int32 TickCount = 0; TickCount < 5 && OwnerlessBatchHandle.IsActive(); ++TickCount) {
+            Subsystem.Tick(0.016f);
+        }
+        TestTrue(TEXT("无宿主 EnqueueBatch 完成后精确触发 OnComplete"), bOwnerlessBatchDone);
+        TestEqual(TEXT("无宿主 EnqueueBatch 处理累加结果正确 (0+1+2=3)"), OwnerlessBatchSum, 3);
+        bool bOwnerlessZeroCompleted = false;
+        TestFalse(
+            TEXT("无宿主零长度 EnqueueBatch 同步收敛不保留活跃句柄"),
+            Subsystem.EnqueueBatch(0, [](int32) {}, [&bOwnerlessZeroCompleted]() {
+                bOwnerlessZeroCompleted = true;
+            }).IsActive()
+        );
+        TestTrue(TEXT("无宿主零长度 EnqueueBatch 立即触发 OnComplete"), bOwnerlessZeroCompleted);
+        TestFalse(TEXT("无宿主空回调 EnqueueBatch 返回非活跃句柄"), Subsystem.EnqueueBatch(3, nullptr, nullptr).IsActive());
+
+        (void)Subsystem.EnqueueTask([]() { return true; });
+        Subsystem.Deinitialize();
+        TestEqual(TEXT("Deinitialize 清空待执行与活跃任务数"), Subsystem.GetPendingTaskCount(), 0);
     }
 
     return true;

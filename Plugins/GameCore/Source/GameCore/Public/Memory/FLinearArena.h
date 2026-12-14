@@ -6,6 +6,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Templates/UniquePtr.h"
 
 #include <new>
 #include <type_traits>
@@ -17,13 +18,10 @@
  * 1. 连续块内递增游标分配，零内存碎片与纳秒级分配速度；
  * 2. 块链表机制确保已分配内存指针 100% 稳定，扩容不发生数据搬移；
  * 3. 支持 FScopeMarker RAII 作用域标记，离开作用域自动回退游标并按逆序析构非平凡对象；
- * 4. Reset 仅重置游标并保留已申请的大块内存，供下一帧零 Malloc 复用。
+ * 4. Reset 仅重置游标并保留已申请的大块内存，供下一帧零 Malloc 复用；ReleaseAllChunks 彻底归还全部堆块。
  */
 class GAMECORE_API FLinearArena {
 public:
-    static constexpr size_t DefaultChunkSizeBytes = 64 * 1024;
-    static constexpr size_t MinChunkSizeBytes = 1024;
-
     /**
      * @brief 作用域回退标记（RAII 守卫，严格遵循 LIFO 嵌套回退）
      */
@@ -46,23 +44,20 @@ private:
         uint8* Buffer = nullptr;
         size_t Capacity = 0;
         size_t Cursor = 0;
-        FMemoryChunk* NextChunk = nullptr;
+        TUniquePtr<FMemoryChunk> NextChunk;
 
-        FMemoryChunk(size_t InCapacity, FMemoryChunk* InNext, size_t InAlignment = alignof(std::max_align_t))
+        explicit FMemoryChunk(size_t InCapacity, size_t InAlignment = alignof(std::max_align_t))
             : Buffer(static_cast<uint8*>(FMemory::Malloc(
                   InCapacity,
                   static_cast<uint32>(FMath::Clamp<size_t>(InAlignment, alignof(std::max_align_t), static_cast<size_t>(1) << 30))
               )))
-            , Capacity(Buffer != nullptr ? InCapacity : 0)
-            , Cursor(0)
-            , NextChunk(InNext) {
+            , Capacity(InCapacity)
+            , Cursor(0) {
         }
 
         ~FMemoryChunk() {
-            if (Buffer != nullptr) {
-                FMemory::Free(Buffer);
-                Buffer = nullptr;
-            }
+            FMemory::Free(Buffer);
+            Buffer = nullptr;
         }
 
         FMemoryChunk(const FMemoryChunk&) = delete;
@@ -70,6 +65,10 @@ private:
         FMemoryChunk(FMemoryChunk&&) = delete;
         FMemoryChunk& operator=(FMemoryChunk&&) = delete;
     };
+
+public:
+    static constexpr size_t DefaultChunkSizeBytes = 64 * 1024;
+    static constexpr size_t MinChunkSizeBytes = 1024;
 
 public:
     /**
@@ -85,19 +84,30 @@ public:
 
     FLinearArena(const FLinearArena&) = delete;
     FLinearArena& operator=(const FLinearArena&) = delete;
-    FLinearArena(FLinearArena&&) noexcept;
-    FLinearArena& operator=(FLinearArena&&) noexcept;
+
+    /**
+     * @brief 移动构造函数
+     * @param Other 被移动实例
+     */
+    FLinearArena(FLinearArena&& Other) noexcept;
+
+    /**
+     * @brief 移动赋值操作符
+     * @param Other 被移动实例
+     * @return 自身引用
+     */
+    FLinearArena& operator=(FLinearArena&& Other) noexcept;
 
     /**
      * @brief 分配指定大小与对齐的连续原生内存
      * @param InSize 期望申请的字节数
-     * @param InAlignment 对齐字节数（必须为 2 的幂）
-     * @return 内存块起始地址，入参非法或容量为 0 时返回 nullptr
+     * @param InAlignment 对齐字节数（必须为 2 的幂且不超过 2^30）
+     * @return 内存块起始地址，入参非法或溢出时返回 nullptr
      */
     [[nodiscard]] void* Allocate(size_t InSize, size_t InAlignment = alignof(std::max_align_t));
 
     /**
-     * @brief 在分配器内构造对象实例
+     * @brief 在分配器内构造对象实例（先于对象构造完成析构节点内存预留，防止对象构造期再分配引发节点顺序颠倒）
      * @tparam T 目标对象类型
      * @tparam TArgs 构造参数类型包
      * @param Args 传递给构造函数的参数
@@ -110,22 +120,23 @@ public:
             return nullptr;
         }
 
-        T* ObjectInstance = new (RawMemory) T(Forward<TArgs>(Args)...);
-
         if constexpr (!std::is_trivially_destructible_v<T>) {
-            RegisterDestructor(
+            FDestructorNode* Node = AllocateDestructorNode();
+            T* ObjectInstance = ::new (RawMemory) T(Forward<TArgs>(Args)...);
+            LinkDestructorNode(
+                Node,
                 [](void* InTarget) {
                     static_cast<T*>(InTarget)->~T();
                 },
                 ObjectInstance
             );
+            return ObjectInstance;
         }
-
-        return ObjectInstance;
+        return ::new (RawMemory) T(Forward<TArgs>(Args)...);
     }
 
     /**
-     * @brief 分配指定数量的未初始化连续元素内存（不调用构造与析构函数，适用于平凡类型或手动管理生命周期缓冲区）
+     * @brief 分配指定数量的未初始化连续元素内存（不调用构造与析构函数）
      * @tparam T 元素类型
      * @param InCount 数组元素总数
      * @return 连续数组首地址指针
@@ -139,7 +150,7 @@ public:
     }
 
     /**
-     * @brief 分配并构造指定数量的连续元素数组（非平凡析构类型自动注册逆序析构回调）
+     * @brief 分配并构造指定数量的连续元素数组（非平凡析构类型预先分配析构节点并自动注册逆序析构）
      * @tparam T 元素类型
      * @tparam Args 元素构造参数类型包
      * @param InCount 数组元素总数
@@ -152,9 +163,6 @@ public:
         if (ArrayPtr == nullptr) {
             return nullptr;
         }
-        for (size_t Index = 0; Index < InCount; ++Index) {
-            new (&ArrayPtr[Index]) T(InArgs...);
-        }
         if constexpr (!std::is_trivially_destructible_v<T>) {
             struct FArrayDestructorPayload {
                 T* Data;
@@ -163,25 +171,32 @@ public:
             FArrayDestructorPayload* Payload = static_cast<FArrayDestructorPayload*>(
                 Allocate(sizeof(FArrayDestructorPayload), alignof(FArrayDestructorPayload))
             );
-            if (Payload != nullptr) {
-                Payload->Data = ArrayPtr;
-                Payload->Count = InCount;
-                RegisterDestructor(
-                    [](void* InTarget) {
-                        FArrayDestructorPayload* P = static_cast<FArrayDestructorPayload*>(InTarget);
-                        for (size_t Index = P->Count; Index > 0; --Index) {
-                            P->Data[Index - 1].~T();
-                        }
-                    },
-                    Payload
-                );
+            FDestructorNode* Node = AllocateDestructorNode();
+            for (size_t Index = 0; Index < InCount; ++Index) {
+                ::new (&ArrayPtr[Index]) T(InArgs...);
             }
+            Payload->Data = ArrayPtr;
+            Payload->Count = InCount;
+            LinkDestructorNode(
+                Node,
+                [](void* InTarget) {
+                    FArrayDestructorPayload* P = static_cast<FArrayDestructorPayload*>(InTarget);
+                    for (size_t Index = P->Count; Index > 0; --Index) {
+                        P->Data[Index - 1].~T();
+                    }
+                },
+                Payload
+            );
+            return ArrayPtr;
+        }
+        for (size_t Index = 0; Index < InCount; ++Index) {
+            ::new (&ArrayPtr[Index]) T(InArgs...);
         }
         return ArrayPtr;
     }
 
     /**
-     * @brief 重置整个分配器状态（执行所有非平凡析构并重置游标，同时使此前未销毁的 FScopeMarker 安全失效）
+     * @brief 重置整个分配器状态（执行所有非平凡析构并重置游标，保留块池复用，同时使此前未销毁的 FScopeMarker 安全失效）
      */
     void Reset();
 
@@ -189,6 +204,11 @@ public:
      * @brief 释放当前活跃块之后保留的冗余扩展块（用于在峰值帧后回收多余堆内存）
      */
     void Shrink();
+
+    /**
+     * @brief 执行析构链并彻底归还所有底层堆块至操作系统（用于模块关停期消除 TLS Arena 残留堆块）
+     */
+    void ReleaseAllChunks();
 
     /**
      * @brief 创建当前游标位置的 RAII 作用域标记（须遵循 LIFO 顺序析构；若父级标记或 Reset 先行回退，子标记析构将安全退化为空操作）
@@ -218,11 +238,18 @@ public:
 
 private:
     /**
-     * @brief 注册非平凡析构回调节点
+     * @brief 在分配器内预分配一个析构链表节点
+     * @return 析构节点指针
+     */
+    [[nodiscard]] FDestructorNode* AllocateDestructorNode();
+
+    /**
+     * @brief 填充并挂载析构节点至链表头部
+     * @param InNode 待挂载节点指针
      * @param InDestructorFunc 析构函数指针
      * @param InObjectPtr 目标对象指针
      */
-    void RegisterDestructor(void (*InDestructorFunc)(void*), void* InObjectPtr);
+    void LinkDestructorNode(FDestructorNode* InNode, void (*InDestructorFunc)(void*), void* InObjectPtr) noexcept;
 
     /**
      * @brief 回退游标并析构指定节点之后的对象
@@ -246,9 +273,15 @@ private:
         FDestructorNode* TargetDestructorNode
     );
 
+    /**
+     * @brief 以迭代方式释放指定唯一指针链表头承载的全部块，避免深链析构栈溢出
+     * @param InChainHead 待释放的链表头（引用置空）
+     */
+    static void ReleaseChunkChain(TUniquePtr<FMemoryChunk>& InChainHead) noexcept;
+
 private:
     size_t DefaultChunkSize;
-    FMemoryChunk* FirstChunk = nullptr;
+    TUniquePtr<FMemoryChunk> FirstChunk;
     FMemoryChunk* CurrentChunk = nullptr;
     FDestructorNode* DestructorHead = nullptr;
     uint64 NextMarkerId = 0;
@@ -273,7 +306,18 @@ public:
 
     FScopeMarker(const FScopeMarker&) = delete;
     FScopeMarker& operator=(const FScopeMarker&) = delete;
+
+    /**
+     * @brief 移动构造函数
+     * @param Other 被移动标记
+     */
     FScopeMarker(FScopeMarker&& Other) noexcept;
+
+    /**
+     * @brief 移动赋值操作符
+     * @param Other 被移动标记
+     * @return 自身引用
+     */
     FScopeMarker& operator=(FScopeMarker&& Other) noexcept;
 
 private:

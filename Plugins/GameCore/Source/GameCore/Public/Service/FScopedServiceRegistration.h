@@ -29,6 +29,7 @@ public:
         FName InServiceName = NAME_None
     )
         : WeakLocator(InLocator)
+        , RegisteredInstance(StaticCastSharedPtr<void>(TSharedPtr<TInterface, ESPMode::ThreadSafe>(ServiceInstance)))
         , ServiceName(InServiceName)
         , bActive(true) {
         InLocator->template RegisterService<TInterface>(MoveTemp(ServiceInstance), InServiceName);
@@ -45,15 +46,16 @@ public:
         FName InServiceName = NAME_None,
         const UObject* WorldContextObject = nullptr
     )
-        : ServiceName(InServiceName)
+        : RegisteredInstance(StaticCastSharedPtr<void>(TSharedPtr<TInterface, ESPMode::ThreadSafe>(ServiceInstance)))
+        , ServiceName(InServiceName)
         , bActive(true) {
-        const TSharedPtr<FGameServiceLocator> Locator = FGameServiceLocator::GetShared(WorldContextObject);
+        const TSharedRef<FGameServiceLocator> Locator = FGameServiceLocator::GetShared(WorldContextObject);
         WeakLocator = Locator;
         Locator->template RegisterService<TInterface>(MoveTemp(ServiceInstance), InServiceName);
     }
 
     /**
-     * @brief 析构函数：自动注销已注册的服务（若定位器已随世界销毁则安全跳过）
+     * @brief 析构函数：自动注销已注册的服务（若定位器已随世界销毁或已被其他新实例覆盖则安全跳过）
      */
     ~FScopedServiceRegistration() {
         Reset();
@@ -68,6 +70,7 @@ public:
      */
     FScopedServiceRegistration(FScopedServiceRegistration&& Other) noexcept
         : WeakLocator(MoveTemp(Other.WeakLocator))
+        , RegisteredInstance(MoveTemp(Other.RegisteredInstance))
         , ServiceName(Other.ServiceName)
         , bActive(Other.bActive) {
         Other.bActive = false;
@@ -83,6 +86,7 @@ public:
         if (this != &Other) {
             Reset();
             WeakLocator = MoveTemp(Other.WeakLocator);
+            RegisteredInstance = MoveTemp(Other.RegisteredInstance);
             ServiceName = Other.ServiceName;
             bActive = Other.bActive;
             Other.bActive = false;
@@ -92,7 +96,7 @@ public:
     }
 
     /**
-     * @brief 主动注销服务并置守卫失效（幂等安全）
+     * @brief 主动注销服务并置守卫失效（仅当定位器中当前槽位仍为本守卫所注册实例时执行移除，幂等安全）
      */
     void Reset() {
         if (!bActive) {
@@ -100,27 +104,41 @@ public:
         }
         bActive = false;
         const FName TargetName = ServiceName;
+        const TWeakPtr<void, ESPMode::ThreadSafe> TargetInstance = MoveTemp(RegisteredInstance);
         ServiceName = NAME_None;
         if (const TSharedPtr<FGameServiceLocator> Pinned = WeakLocator.Pin()) {
             if (TargetName.IsNone()) {
-                Pinned->template UnregisterService<TInterface>();
+                Pinned->template UnregisterServiceIfMatches<TInterface>(TargetInstance);
             } else {
-                Pinned->UnregisterService(TargetName);
+                Pinned->UnregisterServiceIfMatches(
+                    TargetName,
+                    Game::Core::GetTypeFingerprint<TInterface>(),
+                    TargetInstance
+                );
             }
         }
         WeakLocator.Reset();
     }
 
     /**
-     * @brief 查询注册守卫当前是否处于活跃状态
-     * @return 仍处于活跃状态且关联定位器存活返回 true
+     * @brief 查询注册守卫当前是否处于活跃状态（包含对应注册实例仍未被覆写/注销的校验）
+     * @return 仍处于活跃状态且关联定位器与注册实例均有效返回 true
      */
     [[nodiscard]] bool IsActive() const noexcept {
-        return bActive && WeakLocator.IsValid();
+        return bActive && WeakLocator.IsValid() && RegisteredInstance.IsValid();
+    }
+
+    /**
+     * @brief 布尔显式类型转换运算符
+     * @return 守卫处于活跃状态且关联定位器存活返回 true
+     */
+    [[nodiscard]] explicit operator bool() const noexcept {
+        return IsActive();
     }
 
 private:
     TWeakPtr<FGameServiceLocator> WeakLocator;
+    TWeakPtr<void, ESPMode::ThreadSafe> RegisteredInstance;
     FName ServiceName;
     bool bActive = false;
 };

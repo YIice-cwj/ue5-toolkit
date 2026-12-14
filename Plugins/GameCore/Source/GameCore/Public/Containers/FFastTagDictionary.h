@@ -16,12 +16,7 @@ class GAMECORE_API FFastTagDictionary {
 public:
     static constexpr int32 MaxTagCount = 64;
 
-    /**
-     * @brief 获取全局单例字典实例
-     * @return 字典单例引用
-     */
-    static FFastTagDictionary& Get();
-
+public:
     /**
      * @brief 注册或查询指定标签名称的位索引
      * @param TagName 标签名称
@@ -69,6 +64,12 @@ public:
      * @brief 重置清空所有注册信息（仅限单测或环境重置使用）
      */
     void Reset();
+
+    /**
+     * @brief 获取全局单例字典实例
+     * @return 字典单例引用
+     */
+    [[nodiscard]] static FFastTagDictionary& Get();
 
 private:
     /**

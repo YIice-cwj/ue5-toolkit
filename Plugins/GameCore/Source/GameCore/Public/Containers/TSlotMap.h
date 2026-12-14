@@ -29,8 +29,33 @@ private:
         uint32 DenseIndex = HandleType::InvalidIndex;
         uint32 Generation = 1u;
         uint32 NextFreeSlot = HandleType::InvalidIndex;
-        bool bOccupied = false;
+
+        [[nodiscard]] constexpr bool IsOccupied() const noexcept {
+            return DenseIndex != HandleType::InvalidIndex;
+        }
     };
+    static_assert(sizeof(FSlotEntry) == 12, "FSlotEntry 必须保持 12 字节紧凑布局");
+
+#if DO_CHECK
+    /**
+     * @brief ForEach 迭代重入保护 RAII 守卫
+     */
+    struct FScopedIterationGuard {
+        explicit FScopedIterationGuard(std::atomic<int32>& InDepth) noexcept
+            : Depth(InDepth) {
+            Depth.fetch_add(1, std::memory_order_relaxed);
+        }
+
+        ~FScopedIterationGuard() noexcept {
+            Depth.fetch_sub(1, std::memory_order_relaxed);
+        }
+
+        FScopedIterationGuard(const FScopedIterationGuard&) = delete;
+        FScopedIterationGuard& operator=(const FScopedIterationGuard&) = delete;
+
+        std::atomic<int32>& Depth;
+    };
+#endif
 
 public:
     TSlotMap() = default;
@@ -40,11 +65,10 @@ public:
      * @param Other 源容器
      */
     TSlotMap(const TSlotMap& Other)
-        : Slots(Other.Slots)
+        : Slots((Other.AssertNotIterating(TEXT("禁止在 ForEach 遍历期间拷贝构造 TSlotMap")), Other.Slots))
         , DenseValues(Other.DenseValues)
         , DenseToSlot(Other.DenseToSlot)
-        , FreeHead(Other.FreeHead)
-    {
+        , FreeHead(Other.FreeHead) {
     }
 
     /**
@@ -52,11 +76,10 @@ public:
      * @param Other 源容器
      */
     TSlotMap(TSlotMap&& Other) noexcept
-        : Slots(MoveTemp(Other.Slots))
+        : Slots((Other.AssertNotIterating(TEXT("禁止在 ForEach 遍历期间移动构造 TSlotMap")), MoveTemp(Other.Slots)))
         , DenseValues(MoveTemp(Other.DenseValues))
         , DenseToSlot(MoveTemp(Other.DenseToSlot))
-        , FreeHead(Other.FreeHead)
-    {
+        , FreeHead(Other.FreeHead) {
         Other.FreeHead = HandleType::InvalidIndex;
     }
 
@@ -68,6 +91,7 @@ public:
     TSlotMap& operator=(const TSlotMap& Other) {
         if (this != &Other) {
             AssertNotIterating(TEXT("禁止在 ForEach 遍历期间拷贝赋值 TSlotMap"));
+            Other.AssertNotIterating(TEXT("禁止在 ForEach 遍历期间作为源容器拷贝赋值 TSlotMap"));
             Slots = Other.Slots;
             DenseValues = Other.DenseValues;
             DenseToSlot = Other.DenseToSlot;
@@ -84,6 +108,7 @@ public:
     TSlotMap& operator=(TSlotMap&& Other) noexcept {
         if (this != &Other) {
             AssertNotIterating(TEXT("禁止在 ForEach 遍历期间移动赋值 TSlotMap"));
+            Other.AssertNotIterating(TEXT("禁止在 ForEach 遍历期间作为源容器移动赋值 TSlotMap"));
             Slots = MoveTemp(Other.Slots);
             DenseValues = MoveTemp(Other.DenseValues);
             DenseToSlot = MoveTemp(Other.DenseToSlot);
@@ -276,29 +301,6 @@ private:
 #endif
     }
 
-    /**
-     * @brief ForEach 迭代重入保护 RAII 守卫（仅在启用断言检查时计数）
-     */
-    struct FScopedIterationGuard {
-#if DO_CHECK
-        explicit FScopedIterationGuard(std::atomic<int32>& InDepth) noexcept
-            : Depth(InDepth) {
-            Depth.fetch_add(1, std::memory_order_relaxed);
-        }
-
-        ~FScopedIterationGuard() noexcept {
-            Depth.fetch_sub(1, std::memory_order_relaxed);
-        }
-
-        FScopedIterationGuard(const FScopedIterationGuard&) = delete;
-        FScopedIterationGuard& operator=(const FScopedIterationGuard&) = delete;
-
-        std::atomic<int32>& Depth;
-#else
-        explicit FScopedIterationGuard(std::atomic<int32>&) noexcept {}
-#endif
-    };
-
 private:
     TArray<FSlotEntry> Slots;
     TArray<ValueType> DenseValues;
@@ -306,8 +308,6 @@ private:
     uint32 FreeHead = HandleType::InvalidIndex;
 #if DO_CHECK
     mutable std::atomic<int32> IteratingDepth{0};
-#else
-    mutable std::atomic<int32> UnusedIteratingSentinel{0};
 #endif
 };
 
@@ -344,7 +344,6 @@ typename TSlotMap<TValue, TTag>::HandleType TSlotMap<TValue, TTag>::Emplace(TArg
     FSlotEntry& Slot = Slots[SlotIdx];
     Slot.DenseIndex = DenseIdx;
     Slot.NextFreeSlot = HandleType::InvalidIndex;
-    Slot.bOccupied = true;
 
     return HandleType(SlotIdx, Slot.Generation);
 }
@@ -372,7 +371,6 @@ bool TSlotMap<TValue, TTag>::Remove(HandleType Handle) {
     DenseToSlot.Pop(EAllowShrinking::No);
 
     TargetSlot.DenseIndex = HandleType::InvalidIndex;
-    TargetSlot.bOccupied = false;
     if (TargetSlot.Generation < MAX_uint32) {
         ++TargetSlot.Generation;
         TargetSlot.NextFreeSlot = FreeHead;
@@ -394,7 +392,7 @@ bool TSlotMap<TValue, TTag>::IsValidHandle(HandleType Handle) const noexcept {
         return false;
     }
     const FSlotEntry& Slot = Slots[SlotIdx];
-    return Slot.bOccupied && Slot.Generation == Handle.GetGeneration();
+    return Slot.IsOccupied() && Slot.Generation == Handle.GetGeneration();
 }
 
 template <typename TValue, typename TTag>
@@ -422,8 +420,7 @@ void TSlotMap<TValue, TTag>::Reset() {
 
     for (int32 Index = Slots.Num() - 1; Index >= 0; --Index) {
         FSlotEntry& Slot = Slots[Index];
-        if (Slot.bOccupied) {
-            Slot.bOccupied = false;
+        if (Slot.IsOccupied()) {
             Slot.DenseIndex = HandleType::InvalidIndex;
             if (Slot.Generation < MAX_uint32) {
                 ++Slot.Generation;
@@ -454,8 +451,6 @@ template <typename TFunc>
 void TSlotMap<TValue, TTag>::ForEach(TFunc&& Func) {
 #if DO_CHECK
     const FScopedIterationGuard Guard(IteratingDepth);
-#else
-    const FScopedIterationGuard Guard(UnusedIteratingSentinel);
 #endif
     const int32 Count = DenseValues.Num();
     for (int32 Index = 0; Index < Count; ++Index) {
@@ -476,8 +471,6 @@ template <typename TFunc>
 void TSlotMap<TValue, TTag>::ForEach(TFunc&& Func) const {
 #if DO_CHECK
     const FScopedIterationGuard Guard(IteratingDepth);
-#else
-    const FScopedIterationGuard Guard(UnusedIteratingSentinel);
 #endif
     const int32 Count = DenseValues.Num();
     for (int32 Index = 0; Index < Count; ++Index) {

@@ -67,13 +67,55 @@ void NotifyFlushWaitersIfActive() noexcept {
 }
 
 /**
+ * @brief 按调用线程安全语义校验宿主弱引用有效性（主线程走 IsValid 严格拦截待回收对象，后台线程走 IsValid(false, true)）
+ * @param Owner 宿主对象弱引用
+ * @return 宿主仍存活有效返回 true
+ */
+bool IsOwnerValidForThread(const TWeakObjectPtr<UObject>& Owner) noexcept {
+    return IsInGameThread() ? Owner.IsValid() : Owner.IsValid(false, true);
+}
+
+/**
+ * @brief 在持有 GActiveTasksLock 的前提下移除所有已完成的底层任务句柄
+ */
+void PruneCompletedActiveTasksLocked() {
+    GActiveTasks.RemoveAllSwap([](const UE::Tasks::FTask& Existing) {
+        return Existing.IsCompleted();
+    }, EAllowShrinking::No);
+}
+
+/**
  * @brief 清理任务追踪表中已完成的底层任务句柄
  */
 void PruneCompletedActiveTasks() {
     FScopeLock Lock(&GActiveTasksLock);
-    GActiveTasks.RemoveAllSwap([](const UE::Tasks::FTask& Existing) {
-        return Existing.IsCompleted();
-    }, EAllowShrinking::No);
+    PruneCompletedActiveTasksLocked();
+}
+
+/**
+ * @brief 在指定截止时间内等待单个已追踪后台任务完成收尾
+ * @param Task 目标任务句柄
+ * @param DeadlineSeconds 绝对截止时间戳
+ * @param bOnGameThread 当前是否在 GameThread 上等待
+ * @return 任务顺利完成返回 true，超时返回 false
+ */
+bool WaitSingleTrackedTask(const UE::Tasks::FTask& Task, double DeadlineSeconds, bool bOnGameThread) {
+    while (Task.IsValid() && !Task.IsCompleted()) {
+        const double RemainingSeconds = DeadlineSeconds - FPlatformTime::Seconds();
+        if (RemainingSeconds <= 0.0) {
+            return false;
+        }
+        if (bOnGameThread) {
+            FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+            if (!Task.IsCompleted()) {
+                const double StepWaitMs = FMath::Min(5.0, RemainingSeconds * 1000.0);
+                Task.Wait(FTimespan::FromMilliseconds(StepWaitMs));
+            }
+        } else if (!Task.Wait(FTimespan::FromSeconds(RemainingSeconds))) {
+            return false;
+        }
+    }
+    return true;
 }
 
 /**
@@ -85,29 +127,17 @@ bool WaitTrackedTasksUntilCompleted(double DeadlineSeconds) {
     TArray<UE::Tasks::FTask> Snapshot;
     {
         FScopeLock Lock(&GActiveTasksLock);
-        GActiveTasks.RemoveAllSwap([](const UE::Tasks::FTask& Existing) {
-            return Existing.IsCompleted();
-        }, EAllowShrinking::No);
+        PruneCompletedActiveTasksLocked();
         Snapshot = GActiveTasks;
     }
 
     const bool bOnGameThread = IsInGameThread();
     for (const UE::Tasks::FTask& Task : Snapshot) {
-        while (Task.IsValid() && !Task.IsCompleted()) {
-            const double RemainingSeconds = DeadlineSeconds - FPlatformTime::Seconds();
-            if (RemainingSeconds <= 0.0) {
-                return false;
-            }
-            if (bOnGameThread) {
-                FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
-                if (!Task.IsCompleted()) {
-                    Task.Wait(FTimespan::FromMilliseconds(FMath::Min(1.0, RemainingSeconds * 1000.0)));
-                }
-            } else {
-                if (!Task.Wait(FTimespan::FromSeconds(RemainingSeconds))) {
-                    return false;
-                }
-            }
+        if (!Task.IsValid() || Task.IsCompleted()) {
+            continue;
+        }
+        if (!WaitSingleTrackedTask(Task, DeadlineSeconds, bOnGameThread)) {
+            return false;
         }
     }
 
@@ -152,8 +182,8 @@ struct FScopedInFlightTaskTracker {
     FScopedInFlightTaskTracker() noexcept = default;
 
     ~FScopedInFlightTaskTracker() noexcept {
-        if (GInFlightBackgroundTasks.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-            NotifyFlushWaiters();
+        if (GInFlightBackgroundTasks.fetch_sub(1, std::memory_order_seq_cst) == 1) {
+            NotifyFlushWaitersIfActive();
         }
     }
 
@@ -167,9 +197,7 @@ struct FScopedInFlightTaskTracker {
  */
 void TrackActiveTask(const UE::Tasks::FTask& InTask) {
     FScopeLock Lock(&GActiveTasksLock);
-    GActiveTasks.RemoveAllSwap([](const UE::Tasks::FTask& Existing) {
-        return Existing.IsCompleted();
-    }, EAllowShrinking::No);
+    PruneCompletedActiveTasksLocked();
     GActiveTasks.Add(InTask);
 }
 
@@ -191,27 +219,27 @@ FGameAsyncTaskHandle LaunchTrackedBackgroundTask(
         GAMECORE_LOG(LogGameCoreAsync, Warning, TEXT("【Async】FGameThreadTaskRunner::Run 失败：后台工作闭包为空。"));
         return FGameAsyncTaskHandle();
     }
-    if (CancellationToken.IsCancellationRequested() || (bHasOwner && !Owner.IsValid(false, true))) {
+    if (CancellationToken.IsCancellationRequested() || (bHasOwner && !IsOwnerValidForThread(Owner))) {
         GAMECORE_LOG(LogGameCoreAsync, Verbose, TEXT("【Async】跳过 FGameThreadTaskRunner::Run：令牌已取消或宿主已失效。"));
         return FGameAsyncTaskHandle();
     }
 
     const uint64 DispatchEpoch = GTaskCancelEpoch.load(std::memory_order_acquire);
-    TSharedPtr<FCancellationState> TaskCancelState = MakeShared<FCancellationState>();
-    GInFlightBackgroundTasks.fetch_add(1, std::memory_order_acq_rel);
+    TSharedPtr<std::atomic<bool>, ESPMode::ThreadSafe> TaskCancelFlag = MakeShared<std::atomic<bool>, ESPMode::ThreadSafe>(false);
+    GInFlightBackgroundTasks.fetch_add(1, std::memory_order_seq_cst);
 
     UE::Tasks::FTask LaunchedTask = UE::Tasks::Launch(
         UE_SOURCE_LOCATION,
-        [bHasOwner, Owner, DispatchEpoch, TaskCancelState, Token = MoveTemp(CancellationToken), Work = MoveTemp(BackgroundWork)]() mutable {
+        [bHasOwner, Owner, DispatchEpoch, TaskCancelFlag, Token = MoveTemp(CancellationToken), Work = MoveTemp(BackgroundWork)]() mutable {
             const FScopedInFlightTaskTracker Tracker;
             const FScopedTaskDispatchEpoch EpochScope(DispatchEpoch);
             if (GTaskCancelEpoch.load(std::memory_order_acquire) != DispatchEpoch) {
                 return;
             }
-            if (TaskCancelState->IsCancellationRequested() || Token.IsCancellationRequested()) {
+            if (TaskCancelFlag->load(std::memory_order_acquire) || Token.IsCancellationRequested()) {
                 return;
             }
-            if (bHasOwner && !Owner.IsValid(false, true)) {
+            if (bHasOwner && !IsOwnerValidForThread(Owner)) {
                 return;
             }
             Work();
@@ -219,7 +247,51 @@ FGameAsyncTaskHandle LaunchTrackedBackgroundTask(
     );
 
     TrackActiveTask(LaunchedTask);
-    return FGameAsyncTaskHandle(MoveTemp(LaunchedTask), MoveTemp(TaskCancelState));
+    GAMECORE_LOG(LogGameCoreAsync, Verbose, TEXT("【Async】FGameThreadTaskRunner 已派发后台任务（Epoch: %llu）。"), DispatchEpoch);
+    return FGameAsyncTaskHandle(MoveTemp(LaunchedTask), MoveTemp(TaskCancelFlag));
+}
+
+/**
+ * @brief 统一投递受可选宿主守卫、协同取消令牌与取消世代保护的主线程续体
+ * @param bHasOwner 是否启用宿主存活校验
+ * @param Owner 宿主弱引用
+ * @param CancellationToken 外部协同取消令牌
+ * @param GameThreadWork 主线程工作体闭包
+ */
+void ScheduleGameThreadWork(
+    bool bHasOwner,
+    TWeakObjectPtr<UObject> Owner,
+    FCancellationToken CancellationToken,
+    TFunction<void()> GameThreadWork
+) {
+    if (!GameThreadWork) {
+        return;
+    }
+    if (CancellationToken.IsCancellationRequested() || (bHasOwner && !IsOwnerValidForThread(Owner))) {
+        return;
+    }
+    const uint64 CurrentEpoch = GTaskCancelEpoch.load(std::memory_order_acquire);
+    const uint64 EffectiveEpoch = (GCurrentTaskDispatchEpoch != 0ULL) ? GCurrentTaskDispatchEpoch : CurrentEpoch;
+    if (EffectiveEpoch != CurrentEpoch) {
+        GAMECORE_LOG(LogGameCoreAsync, Verbose, TEXT("【Async】跳过主线程续体投递：后台任务取消世代 (%llu) 已过期 (当前 %llu)。"), EffectiveEpoch, CurrentEpoch);
+        return;
+    }
+    AsyncTask(
+        ENamedThreads::GameThread,
+        [bHasOwner, Owner, EffectiveEpoch, Token = MoveTemp(CancellationToken), Work = MoveTemp(GameThreadWork)]() {
+            if (GTaskCancelEpoch.load(std::memory_order_acquire) != EffectiveEpoch) {
+                return;
+            }
+            if (Token.IsCancellationRequested()) {
+                return;
+            }
+            if (bHasOwner && !Owner.IsValid()) {
+                return;
+            }
+            Work();
+        }
+    );
+    NotifyFlushWaitersIfActive();
 }
 
 } // namespace
@@ -268,22 +340,21 @@ FGameAsyncTaskHandle FGameThreadTaskRunner::Run(
  * @param GameThreadWork 续体（GameThread 执行，可安全操作 UObject）
  */
 void FGameThreadTaskRunner::RunOnGameThread(TWeakObjectPtr<UObject> Owner, TFunction<void()> GameThreadWork) {
-    if (!Owner.IsValid(false, true) || !GameThreadWork) {
-        return;
-    }
-    const uint64 CurrentEpoch = GTaskCancelEpoch.load(std::memory_order_acquire);
-    const uint64 EffectiveEpoch = (GCurrentTaskDispatchEpoch != 0ULL) ? GCurrentTaskDispatchEpoch : CurrentEpoch;
-    if (EffectiveEpoch != CurrentEpoch) {
-        GAMECORE_LOG(LogGameCoreAsync, Verbose, TEXT("【Async】跳过主线程续体投递：后台任务取消世代 (%llu) 已过期 (当前 %llu)。"), EffectiveEpoch, CurrentEpoch);
-        return;
-    }
-    AsyncTask(ENamedThreads::GameThread, [Owner, EffectiveEpoch, GameThreadWork = MoveTemp(GameThreadWork)]() {
-        if (GTaskCancelEpoch.load(std::memory_order_acquire) != EffectiveEpoch || !Owner.IsValid()) {
-            return;
-        }
-        GameThreadWork();
-    });
-    NotifyFlushWaitersIfActive();
+    ScheduleGameThreadWork(true, MoveTemp(Owner), FCancellationToken::None(), MoveTemp(GameThreadWork));
+}
+
+/**
+ * @brief 回主线程执行支持协同取消令牌的续体（宿主或取消令牌任一失效时静默丢弃）
+ * @param Owner 宿主弱引用
+ * @param CancellationToken 协同取消令牌
+ * @param GameThreadWork 续体（GameThread 执行，可安全操作 UObject）
+ */
+void FGameThreadTaskRunner::RunOnGameThread(
+    TWeakObjectPtr<UObject> Owner,
+    FCancellationToken CancellationToken,
+    TFunction<void()> GameThreadWork
+) {
+    ScheduleGameThreadWork(true, MoveTemp(Owner), MoveTemp(CancellationToken), MoveTemp(GameThreadWork));
 }
 
 /**
@@ -291,22 +362,19 @@ void FGameThreadTaskRunner::RunOnGameThread(TWeakObjectPtr<UObject> Owner, TFunc
  * @param GameThreadWork 主线程工作体
  */
 void FGameThreadTaskRunner::RunOnGameThread(TFunction<void()> GameThreadWork) {
-    if (!GameThreadWork) {
-        return;
-    }
-    const uint64 CurrentEpoch = GTaskCancelEpoch.load(std::memory_order_acquire);
-    const uint64 EffectiveEpoch = (GCurrentTaskDispatchEpoch != 0ULL) ? GCurrentTaskDispatchEpoch : CurrentEpoch;
-    if (EffectiveEpoch != CurrentEpoch) {
-        GAMECORE_LOG(LogGameCoreAsync, Verbose, TEXT("【Async】跳过全局主线程续体投递：后台任务取消世代 (%llu) 已过期 (当前 %llu)。"), EffectiveEpoch, CurrentEpoch);
-        return;
-    }
-    AsyncTask(ENamedThreads::GameThread, [EffectiveEpoch, GameThreadWork = MoveTemp(GameThreadWork)]() {
-        if (GTaskCancelEpoch.load(std::memory_order_acquire) != EffectiveEpoch) {
-            return;
-        }
-        GameThreadWork();
-    });
-    NotifyFlushWaitersIfActive();
+    ScheduleGameThreadWork(false, TWeakObjectPtr<UObject>(), FCancellationToken::None(), MoveTemp(GameThreadWork));
+}
+
+/**
+ * @brief 投递无特定 UObject 宿主绑定的全局续体至主线程执行（受协同取消令牌与全局取消世代双重保护）
+ * @param CancellationToken 协同取消令牌
+ * @param GameThreadWork 主线程工作体
+ */
+void FGameThreadTaskRunner::RunOnGameThread(
+    FCancellationToken CancellationToken,
+    TFunction<void()> GameThreadWork
+) {
+    ScheduleGameThreadWork(false, TWeakObjectPtr<UObject>(), MoveTemp(CancellationToken), MoveTemp(GameThreadWork));
 }
 
 /**
@@ -322,7 +390,7 @@ void FGameThreadTaskRunner::CancelAllPendingTasks() noexcept {
  * @return 在飞后台任务计数
  */
 int32 FGameThreadTaskRunner::GetInFlightTaskCount() noexcept {
-    return GInFlightBackgroundTasks.load(std::memory_order_acquire);
+    return GInFlightBackgroundTasks.load(std::memory_order_seq_cst);
 }
 
 /**
@@ -333,17 +401,18 @@ int32 FGameThreadTaskRunner::GetInFlightTaskCount() noexcept {
 bool FGameThreadTaskRunner::FlushInFlightTasks(double TimeoutSeconds) {
     const double ClampedTimeout = FMath::Max(0.0, TimeoutSeconds);
     const double Deadline = FPlatformTime::Seconds() + ClampedTimeout;
+    const bool bOnGameThread = IsInGameThread();
 
-    if (GInFlightBackgroundTasks.load(std::memory_order_acquire) > 0) {
+    if (GInFlightBackgroundTasks.load(std::memory_order_seq_cst) > 0) {
         FEventRef WakeEvent(EEventMode::AutoReset);
         const FScopedFlushWaiter WaiterGuard(WakeEvent.Get());
 
-        while (GInFlightBackgroundTasks.load(std::memory_order_acquire) > 0) {
-            if (IsInGameThread()) {
+        while (GInFlightBackgroundTasks.load(std::memory_order_seq_cst) > 0) {
+            if (bOnGameThread) {
                 FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
             }
 
-            if (GInFlightBackgroundTasks.load(std::memory_order_acquire) == 0) {
+            if (GInFlightBackgroundTasks.load(std::memory_order_seq_cst) == 0) {
                 break;
             }
 
@@ -354,15 +423,16 @@ bool FGameThreadTaskRunner::FlushInFlightTasks(double TimeoutSeconds) {
                     Warning,
                     TEXT("【Async】FlushInFlightTasks 超时（%.3f s），仍有 %d 个后台任务处于在飞状态。"),
                     ClampedTimeout,
-                    GInFlightBackgroundTasks.load(std::memory_order_acquire)
+                    GInFlightBackgroundTasks.load(std::memory_order_seq_cst)
                 );
                 return false;
             }
 
+            const double MaxWaitMs = bOnGameThread ? 5.0 : static_cast<double>(MAX_uint32 - 1);
             const uint32 WaitMs = static_cast<uint32>(FMath::Clamp(
                 FMath::CeilToDouble(RemainingSeconds * 1000.0),
                 1.0,
-                static_cast<double>(MAX_uint32 - 1)
+                MaxWaitMs
             ));
             WakeEvent->Wait(WaitMs);
         }
@@ -379,9 +449,28 @@ bool FGameThreadTaskRunner::FlushInFlightTasks(double TimeoutSeconds) {
         return false;
     }
 
-    if (IsInGameThread()) {
+    if (bOnGameThread) {
         FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
     }
 
     return true;
+}
+
+/**
+ * @brief 模块关停阶段显式注销全局活跃任务追踪句柄表并递增取消世代，防止关停期残留句柄引用
+ */
+void FGameThreadTaskRunner::Shutdown() {
+    CancelAllPendingTasks();
+    TArray<UE::Tasks::FTask> RetiredTasks;
+    {
+        FScopeLock Lock(&GActiveTasksLock);
+        RetiredTasks = MoveTemp(GActiveTasks);
+        GActiveTasks.Reset();
+    }
+    GAMECORE_LOG(
+        LogGameCoreAsync,
+        Verbose,
+        TEXT("【Async】FGameThreadTaskRunner::Shutdown 已完成关停清理（清理追踪句柄数: %d）。"),
+        RetiredTasks.Num()
+    );
 }

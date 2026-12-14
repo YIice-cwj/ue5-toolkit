@@ -431,6 +431,10 @@ bool FGameCacheLruIndexPoolAndResetTest::RunTest([[maybe_unused]] const FString&
     const FName Key2(TEXT("LruKey2"));
     const FName Key3(TEXT("LruKey3"));
 
+    TestEqual(TEXT("FLruIndexPool::PushHead 拒绝 NAME_None 返回 INDEX_NONE"), Lru.PushHead(NAME_None), INDEX_NONE);
+    TestFalse(TEXT("未注册键 IsHead 返回 false"), Lru.IsHead(Key1));
+    TestFalse(TEXT("空池 Remove 返回 false"), Lru.Remove(Key1));
+
     const int32 Node1 = Lru.PushHead(Key1);
     const int32 Node2 = Lru.PushHead(Key2);
     const int32 Node3 = Lru.PushHead(Key3);
@@ -450,15 +454,22 @@ bool FGameCacheLruIndexPoolAndResetTest::RunTest([[maybe_unused]] const FString&
 
     Lru.Touch(Key1);
     TestTrue(TEXT("Touch 将 Key1 提升至头部"), Lru.IsHead(Key1));
+    Lru.Touch(Key1);
+    Lru.Touch(FName(TEXT("MissingTouchKey")));
 
     TestTrue(TEXT("并发读标记 Key3 热度位成功"), Lru.MarkReferenced(Key3));
+    TestTrue(TEXT("并发读标记 Key1 热度位成功"), Lru.MarkReferenced(Key1));
+    TestTrue(TEXT("并发读标记 Key2 热度位成功"), Lru.MarkReferenced(Key2));
     TestFalse(TEXT("未注册键标记热度返回 false"), Lru.MarkReferenced(FName(TEXT("NoSuchKey"))));
 
     const FName Evicted = Lru.EvictTail();
-    TestEqual(TEXT("尾部 Key3 持有二次机会晋升至头部，冷节点 Key2 被精准淘汰"), Evicted, Key2);
-    TestTrue(TEXT("二次机会晋升后的 Key3 现处于头部"), Lru.IsHead(Key3));
+    TestEqual(TEXT("全部节点持有热度位时绕池扫描一圈清零并淘汰最冷尾部节点 Key3"), Evicted, Key3);
     TestFalse(TEXT("被淘汰节点不再存在于池中"), Lru.Contains(Evicted));
     TestEqual(TEXT("淘汰后条目数减少为 2"), Lru.Num(), 2);
+
+    TestTrue(TEXT("Remove 头部节点成功"), Lru.Remove(Lru.GetHeadKey()));
+    TestTrue(TEXT("Remove 剩余唯一节点成功"), Lru.Remove(Lru.GetTailKey()));
+    TestTrue(TEXT("全量 Remove 后索引池为空"), Lru.IsEmpty());
 
     Lru.Reset();
     TestTrue(TEXT("Reset 后索引池清空"), Lru.IsEmpty());
@@ -517,6 +528,20 @@ bool FGameCacheLruIndexPoolAndResetTest::RunTest([[maybe_unused]] const FString&
             return FUnitTestCacheValue{Key, 2};
         });
         TestEqual(TEXT("Automatic 在行数>=LruMinRows 时解析为 Lru"), AutoCache.GetEffectiveStrategy(), ECacheStrategy::Lru);
+
+        const TArray<FName> SingleDupKeys = {Key1, Key1};
+        int32 EagerBuildCalls = 0;
+        AutoCache.Rebuild(SingleDupKeys, [&EagerBuildCalls](FName Key) {
+            ++EagerBuildCalls;
+            return FUnitTestCacheValue{Key, 3};
+        });
+        TestEqual(TEXT("Automatic 在低于两阈值时解析为 Eager 且自动去重重复键"), AutoCache.GetEffectiveStrategy(), ECacheStrategy::Eager);
+        TestEqual(TEXT("重复键仅构建一次"), EagerBuildCalls, 1);
+
+        Registry.SetConfig<int64>(FName(TEXT("Cache.UnitTestCacheAutoLazy.LazyMinRows")), 10);
+        Registry.SetConfig<int64>(FName(TEXT("Cache.UnitTestCacheAutoLazy.LruMinRows")), 2);
+        AutoCache.Rebuild(ThreeKeys, [](FName Key) { return FUnitTestCacheValue{Key, 4}; });
+        TestEqual(TEXT("Automatic 下 LruMinRows 优先级高于 LazyMinRows"), AutoCache.GetEffectiveStrategy(), ECacheStrategy::Lru);
     }
 
     {
@@ -562,6 +587,94 @@ bool FGameCacheLruIndexPoolAndResetTest::RunTest([[maybe_unused]] const FString&
         if (Converged.IsValid()) {
             TestEqual(TEXT("最终入库值为第 2 次构建的最新世代"), Converged->Generation, 2);
         }
+
+        TVersionedCache<FUnitTestCacheValue> ExhaustedCache(RetryDomain);
+        ExhaustedCache.Rebuild({Key1}, [&ExhaustedCache, Key1](FName InKey) {
+            ExhaustedCache.Invalidate(Key1);
+            return FUnitTestCacheValue{InKey, 1};
+        });
+        TestFalse(TEXT("连续失效耗尽重试次数后安全返回空指针"), ExhaustedCache.FindShared(Key1).IsValid());
+
+        static const FName EagerLifetimeDomain(TEXT("UnitTestCacheEagerRelease"));
+        Registry.SetConfig<FString>(FName(TEXT("Cache.UnitTestCacheEagerRelease.Strategy")), TEXT("eager"));
+        TVersionedCache<FUnitTestCacheValue> EagerReleaseCache(EagerLifetimeDomain);
+        TWeakPtr<int32> CapturedFnStateWeak;
+        {
+            TSharedPtr<int32> CapturedFnState = MakeShared<int32>(1);
+            CapturedFnStateWeak = CapturedFnState;
+            EagerReleaseCache.Rebuild({Key1}, [CapturedFnState](FName InKey) {
+                return FUnitTestCacheValue{InKey, *CapturedFnState};
+            });
+        }
+        TestFalse(TEXT("Eager 策略完成预热后不长期滞留 BuildFn 闭包"), CapturedFnStateWeak.IsValid());
+    }
+
+    {
+        static const FName LruReentrancyDomain(TEXT("UnitTestCacheLruOutOfLockDtor"));
+        Registry.SetConfig<FString>(FName(TEXT("Cache.UnitTestCacheLruOutOfLockDtor.Strategy")), TEXT("lru"));
+        Registry.SetConfig<int64>(FName(TEXT("Cache.UnitTestCacheLruOutOfLockDtor.LruCapacity")), 1);
+
+        struct FReentrantValue {
+            const TVersionedCache<FReentrantValue>* OwnerCache = nullptr;
+            bool* bDestroyedReentered = nullptr;
+            FReentrantValue(const TVersionedCache<FReentrantValue>* InCache, bool* InFlag)
+                : OwnerCache(InCache), bDestroyedReentered(InFlag) {}
+            ~FReentrantValue() {
+                if (OwnerCache != nullptr && bDestroyedReentered != nullptr) {
+                    (void)OwnerCache->Contains(FName(TEXT("ReentrantK1")));
+                    *bDestroyedReentered = true;
+                }
+            }
+        };
+
+        bool bOutOfLockDestroyed = false;
+        {
+            TVersionedCache<FReentrantValue> ReentrantCache(LruReentrancyDomain);
+            const FName RKey1(TEXT("ReentrantK1"));
+            const FName RKey2(TEXT("ReentrantK2"));
+            ReentrantCache.Rebuild({RKey1, RKey2}, [&ReentrantCache, &bOutOfLockDestroyed, RKey1](FName InKey) {
+                return FReentrantValue(&ReentrantCache, InKey == RKey1 ? &bOutOfLockDestroyed : nullptr);
+            });
+            {
+                const auto Held1 = ReentrantCache.FindShared(RKey1);
+                TestTrue(TEXT("加载 ReentrantK1 成功"), Held1.IsValid());
+            }
+            const auto Held2 = ReentrantCache.FindShared(RKey2);
+            TestTrue(TEXT("淘汰 ReentrantK1 并在写锁外析构重入缓存查询无死锁"), Held2.IsValid() && bOutOfLockDestroyed);
+            TestTrue(TEXT("失效未缓存键返回 false"), !ReentrantCache.Invalidate(RKey1));
+        }
+
+        static const FName LruConcurrencyDomain(TEXT("UnitTestCacheLruConcurrency"));
+        Registry.SetConfig<FString>(FName(TEXT("Cache.UnitTestCacheLruConcurrency.Strategy")), TEXT("lru"));
+        Registry.SetConfig<int64>(FName(TEXT("Cache.UnitTestCacheLruConcurrency.LruCapacity")), 8);
+        TVersionedCache<FUnitTestCacheValue> ConcurrentLruCache(LruConcurrencyDomain);
+        TArray<FName> LruKeys;
+        for (int32 K = 0; K < 32; ++K) {
+            LruKeys.Add(FName(*FString::Printf(TEXT("ConcurrentLru_%d"), K)));
+        }
+        ConcurrentLruCache.Rebuild(LruKeys, [](FName InKey) {
+            FPlatformProcess::Yield();
+            return FUnitTestCacheValue{InKey, 1};
+        });
+
+        std::atomic<bool> bStop{false};
+        TArray<TFuture<void>> Workers;
+        for (int32 W = 0; W < 16; ++W) {
+            Workers.Add(Async(EAsyncExecution::ThreadPool, [W, &ConcurrentLruCache, &LruKeys, &bStop]() {
+                for (int32 Iter = 0; Iter < 80 && !bStop.load(std::memory_order_relaxed); ++Iter) {
+                    const FName& TargetKey = LruKeys[(W * 7 + Iter) % LruKeys.Num()];
+                    const auto Ptr = ConcurrentLruCache.FindShared(TargetKey);
+                    if (Ptr.IsValid() && (Iter % 17 == 0)) {
+                        ConcurrentLruCache.Invalidate(TargetKey);
+                    }
+                }
+            }));
+        }
+        for (TFuture<void>& Worker : Workers) {
+            Worker.Wait();
+        }
+        bStop.store(true, std::memory_order_relaxed);
+        TestTrue(TEXT("16 线程并发 LRU FindShared + Invalidate 压测完成且容量维持 <= 8"), ConcurrentLruCache.Num() <= 8);
     }
 
     return true;

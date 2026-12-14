@@ -6,7 +6,9 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Listener/FObserverStateBase.h"
+#include "Templates/SharedPointer.h"
+
+class FObserverStateBase;
 
 /**
  * @brief RAII 订阅守卫：析构自动注销；禁止拷贝，允许移动
@@ -53,12 +55,10 @@ public:
     }
 
 private:
-    template<typename> friend class FValueObserver;
-    friend class FListenerHub;
-    friend class FConfigRegistry;
+    friend class FObserverStateBase;
 
     /**
-     * @brief 绑定观察者内部状态与订阅 ID（供友元观察者设施初始化守卫）
+     * @brief 绑定观察者内部状态与订阅 ID（由 FObserverStateBase::CreateSubscription 调用）
      * @param InState 观察者状态基类共享引用
      * @param InSubscriptionId 分配的唯一订阅 ID
      */

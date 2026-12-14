@@ -24,6 +24,9 @@ template <typename TEnum>
 class TBitMask {
     static_assert(std::is_enum_v<TEnum>, "TBitMask 仅支持枚举类型");
 
+private:
+    enum class ERawMaskTag : uint8 { Tag };
+
 public:
     using FUnderlying = std::underlying_type_t<TEnum>;
     using FUnsignedUnderlying = std::make_unsigned_t<FUnderlying>;
@@ -44,15 +47,6 @@ public:
      */
     constexpr explicit TBitMask(TEnum InBit) noexcept
         : RawMask(MakeSingleBitMask(InBit)) {
-    }
-
-    /**
-     * @brief 工厂方法：基于原始二进制位掩码创建（直接包装底层二进制掩码）
-     * @param InRawMask 底层位掩码整数
-     * @return 构造出的强类型位掩码实例
-     */
-    [[nodiscard]] static constexpr TBitMask FromRawMask(FUnderlying InRawMask) noexcept {
-        return TBitMask(InRawMask, ERawMaskTag::Tag);
     }
 
     /**
@@ -160,6 +154,11 @@ public:
         return RawMask;
     }
 
+    /**
+     * @brief 相等性比较操作符
+     * @param Other 另一位掩码
+     * @return 底层位掩码完全一致返回 true
+     */
     [[nodiscard]] constexpr bool operator==(const TBitMask& Other) const noexcept = default;
 
     /**
@@ -260,8 +259,6 @@ public:
     }
 
 private:
-    enum class ERawMaskTag : uint8 { Tag };
-
     constexpr TBitMask(FUnderlying InRawMask, ERawMaskTag) noexcept
         : RawMask(InRawMask) {
     }
@@ -283,6 +280,16 @@ private:
             return 0;
         }
         return static_cast<FUnderlying>(static_cast<FUnsignedUnderlying>(1) << BitIndex);
+    }
+
+public:
+    /**
+     * @brief 工厂方法：基于原始二进制位掩码创建（直接包装底层二进制掩码）
+     * @param InRawMask 底层位掩码整数
+     * @return 构造出的强类型位掩码实例
+     */
+    [[nodiscard]] static constexpr TBitMask FromRawMask(FUnderlying InRawMask) noexcept {
+        return TBitMask(InRawMask, ERawMaskTag::Tag);
     }
 
 private:

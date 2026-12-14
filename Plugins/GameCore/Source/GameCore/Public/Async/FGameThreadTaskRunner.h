@@ -64,10 +64,29 @@ public:
     static void RunOnGameThread(TWeakObjectPtr<UObject> Owner, TFunction<void()> GameThreadWork);
 
     /**
+     * @brief 回主线程执行支持协同取消令牌的续体（宿主或取消令牌任一失效时静默丢弃）
+     * @param Owner 宿主弱引用
+     * @param CancellationToken 协同取消令牌
+     * @param GameThreadWork 续体（GameThread 执行，可安全操作 UObject）
+     */
+    static void RunOnGameThread(
+        TWeakObjectPtr<UObject> Owner,
+        FCancellationToken CancellationToken,
+        TFunction<void()> GameThreadWork
+    );
+
+    /**
      * @brief 投递无特定 UObject 宿主绑定的全局续体至主线程执行（受全局取消世代保护）
      * @param GameThreadWork 主线程工作体
      */
     static void RunOnGameThread(TFunction<void()> GameThreadWork);
+
+    /**
+     * @brief 投递无特定 UObject 宿主绑定的全局续体至主线程执行（受协同取消令牌与全局取消世代双重保护）
+     * @param CancellationToken 协同取消令牌
+     * @param GameThreadWork 主线程工作体
+     */
+    static void RunOnGameThread(FCancellationToken CancellationToken, TFunction<void()> GameThreadWork);
 
     /**
      * @brief 请求全局取消所有已排队但尚未开始执行（或正在等待投递回主线程）的后台任务
@@ -86,4 +105,9 @@ public:
      * @return 超时前全部在飞任务排空返回 true
      */
     static bool FlushInFlightTasks(double TimeoutSeconds = 2.0);
+
+    /**
+     * @brief 模块关停阶段显式注销全局活跃任务追踪句柄表并递增取消世代，防止关停期残留 UE::Tasks::FTask 句柄引用
+     */
+    static void Shutdown();
 };

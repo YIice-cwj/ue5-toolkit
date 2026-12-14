@@ -460,6 +460,64 @@ bool FByteSpanStreamBoundsSafetyTest::RunTest([[maybe_unused]] const FString& Pa
         FString RoundTripLongStr;
         TestTrue(TEXT("超过 256 字节长字符串 ReadString 往返成功"), LongReader.ReadString(RoundTripLongStr));
         TestEqual(TEXT("超长 UTF-8 字符串往返内容完全一致"), RoundTripLongStr, LongUnicodeStr);
+
+        uint8 ExtraBuf[32]{0};
+        FByteSpanWriter ExtraWriter(MakeArrayView(ExtraBuf, 32));
+        const bool bTrueFlag = true;
+        const bool bFalseFlag = false;
+        const TCHAR* CStrNull = nullptr;
+        const TCHAR* CStrHello = TEXT("Hi");
+        ExtraWriter << bTrueFlag << bFalseFlag << CStrNull << CStrHello;
+        TestTrue(TEXT("bool 与 TCHAR* 流式写入成功"), ExtraWriter.IsOk());
+        TestEqual(TEXT("归一化 true 字节为 1"), ExtraBuf[0], static_cast<uint8>(1));
+        TestEqual(TEXT("归一化 false 字节为 0"), ExtraBuf[1], static_cast<uint8>(0));
+
+        FByteSpanReader ExtraReader(ExtraWriter.GetWrittenSpan());
+        bool OutB1 = false;
+        bool OutB2 = true;
+        FString OutNullStr;
+        FString OutHelloStr;
+        ExtraReader >> OutB1 >> OutB2 >> OutNullStr >> OutHelloStr;
+        TestTrue(TEXT("流式读取归一化 bool 与 TCHAR* 成功"), ExtraReader.IsOk());
+        TestTrue(TEXT("OutB1 为 true"), OutB1);
+        TestFalse(TEXT("OutB2 为 false"), OutB2);
+        TestTrue(TEXT("空指针 C 字符串按空字符串读出"), OutNullStr.IsEmpty());
+        TestEqual(TEXT("Hi 字符串读出正确"), OutHelloStr, FString(TEXT("Hi")));
+
+        uint8 TinyStrBuf[1]{0};
+        FByteSpanWriter TinyHeaderOverflow(MakeArrayView(TinyStrBuf, 1));
+        TestFalse(TEXT("WriteString 长度前缀溢出返回 false"), TinyHeaderOverflow.WriteString(FString::ChrN(200, TEXT('A'))));
+        TestTrue(TEXT("WriteString 长度前缀溢出设置错误位"), TinyHeaderOverflow.HasError());
+
+        FByteSpanWriter TinyUtf8Writer(MakeArrayView(TinyStrBuf, 1));
+        TestFalse(TEXT("WriteUtf8Span 长度前缀或内容溢出回滚并失败"), TinyUtf8Writer.WriteUtf8Span(TConstArrayView<UTF8CHAR>(DirectUtf8, 9)));
+        TestEqual(TEXT("WriteUtf8Span 失败后写游标回滚为 0"), TinyUtf8Writer.GetBytesWritten(), 0);
+
+        const uint8 OverflowU32Bytes[5] = { 0x80U, 0x80U, 0x80U, 0x80U, 0x10U };
+        uint32 PreservedU32 = 0xDEADBEEFU;
+        FByteSpanReader OverflowU32Reader(MakeArrayView(OverflowU32Bytes, 5));
+        TestFalse(TEXT("第 5 字节高位溢出 ReadVarUInt32 返回 false"), OverflowU32Reader.ReadVarUInt32(PreservedU32));
+        TestEqual(TEXT("溢出 ReadVarUInt32 不污染输出变量 OutValue"), PreservedU32, 0xDEADBEEFU);
+
+        int32 PreservedI32 = -7777;
+        TestFalse(TEXT("已有错误状态下 ReadVarInt32 短路失败"), OverflowU32Reader.ReadVarInt32(PreservedI32));
+        TestEqual(TEXT("错误状态下 ReadVarInt32 不污染 OutValue"), PreservedI32, -7777);
+
+        uint64 PreservedU64 = 0x1122334455667788ULL;
+        const uint8 TruncU64Bytes[2] = { 0x80U, 0x80U };
+        FByteSpanReader TruncPreserveU64(MakeArrayView(TruncU64Bytes, 2));
+        TestFalse(TEXT("截断 ReadVarUInt64 失败"), TruncPreserveU64.ReadVarUInt64(PreservedU64));
+        TestEqual(TEXT("截断 ReadVarUInt64 不污染 OutValue"), PreservedU64, 0x1122334455667788ULL);
+
+        uint8 MaxVarBuf[16]{0};
+        FByteSpanWriter MaxVarWriter(MakeArrayView(MaxVarBuf, 16));
+        TestTrue(TEXT("WriteVarUInt32 MAX_uint32 成功"), MaxVarWriter.WriteVarUInt32(MAX_uint32));
+        TestTrue(TEXT("WriteVarUInt64 MAX_uint64 成功"), MaxVarWriter.WriteVarUInt64(MAX_uint64));
+        FByteSpanReader MaxVarReader(MaxVarWriter.GetWrittenSpan());
+        uint32 OutMaxU32 = 0U;
+        uint64 OutMaxU64 = 0ULL;
+        TestTrue(TEXT("ReadVarUInt32 还原 MAX_uint32"), MaxVarReader.ReadVarUInt32(OutMaxU32) && OutMaxU32 == MAX_uint32);
+        TestTrue(TEXT("ReadVarUInt64 还原 MAX_uint64"), MaxVarReader.ReadVarUInt64(OutMaxU64) && OutMaxU64 == MAX_uint64);
     }
 
     return true;

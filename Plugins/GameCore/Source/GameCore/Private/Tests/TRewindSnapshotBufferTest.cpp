@@ -237,6 +237,39 @@ bool TRewindSnapshotBufferBasicAndInterpolationTest::RunTest([[maybe_unused]] co
     TestTrue(TEXT("非平凡快照缓冲区 Clear 后为空"), StringBuffer.IsEmpty());
     TestEqual(TEXT("Clear 后条目数归零"), StringBuffer.Num(), 0);
 
+    {
+        TRewindSnapshotBuffer<FSimpleMotionState, 4> NegTimelineBuffer;
+        FSimpleMotionState NegA;
+        NegA.Health = 10.0f;
+        FSimpleMotionState NegB;
+        NegB.Health = 20.0f;
+        FSimpleMotionState NegC;
+        NegC.Health = 99.0f;
+
+        NegTimelineBuffer.RecordSnapshot(-5.0, 1ULL, NegA);
+        NegTimelineBuffer.RecordSnapshot(-2.0, 2ULL, NegB);
+        NegTimelineBuffer.RecordSnapshot(std::numeric_limits<double>::quiet_NaN(), 3ULL, NegC);
+
+        FSimpleMotionState NegInterpMid;
+        TestTrue(TEXT("负时间线 [-5.0, -2.0] 中点 -3.5 插值成功"), NegTimelineBuffer.GetInterpolatedSnapshot(-3.5, NegInterpMid, &FSimpleMotionState::Lerp));
+        TestNearlyEqual(TEXT("负时间线插值 Health 精确为 15.0"), NegInterpMid.Health, 15.0f, 1e-4f);
+
+        FSimpleMotionState NegNewestOut;
+        TestTrue(TEXT("NaN 时间戳紧跟 -2.0 时保持在 -2.0 而非跳变回 0.0"), NegTimelineBuffer.GetInterpolatedSnapshot(-1.0, NegNewestOut, &FSimpleMotionState::Lerp));
+        TestEqual(TEXT("NaN 跟随 -2.0 保持单调并在 -1.0 取最新值 99.0"), NegNewestOut.Health, 99.0f);
+
+        TRewindSnapshotBuffer<FSimpleMotionState, 4> HugeSpanBuffer;
+        FSimpleMotionState MinSpanState;
+        MinSpanState.Health = 12.0f;
+        FSimpleMotionState MaxSpanState;
+        MaxSpanState.Health = 88.0f;
+        HugeSpanBuffer.RecordSnapshot(-1.0e308, 1ULL, MinSpanState);
+        HugeSpanBuffer.RecordSnapshot(1.0e308, 2ULL, MaxSpanState);
+        FSimpleMotionState HugeInterp;
+        TestTrue(TEXT("TimeDelta 溢出为 +Inf 时 GetInterpolatedSnapshot 安全返回 true 且无 NaN"), HugeSpanBuffer.GetInterpolatedSnapshot(0.0, HugeInterp, &FSimpleMotionState::Lerp));
+        TestTrue(TEXT("Huge TimeDelta 兜底 Alpha=0 输出有限状态 12.0"), FMath::IsFinite(HugeInterp.Health) && FMath::IsNearlyEqual(HugeInterp.Health, 12.0f, 1e-4f));
+    }
+
     return true;
 }
 

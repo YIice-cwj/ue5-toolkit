@@ -211,14 +211,6 @@ FVector FGameRandomStream::RandomVectorInConeRad(const FVector& ConeDir, float C
 }
 
 /**
- * @brief 二进制归档序列化流状态
- * @param Ar 归档器引用
- */
-void FGameRandomStream::SerializeState(FArchive& Ar) {
-    Ar << CurrentState;
-}
-
-/**
  * @brief 执行单步 PCG32 线性同余状态推进
  */
 void FGameRandomStream::AdvanceState() noexcept {

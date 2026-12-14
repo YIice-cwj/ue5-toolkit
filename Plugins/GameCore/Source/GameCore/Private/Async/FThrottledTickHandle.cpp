@@ -3,17 +3,8 @@
  * @brief 节流心跳任务操作句柄实现
  */
 
-#include "Async/FThrottledTickTypes.h"
+#include "Async/FThrottledTickHandle.h"
 #include "Async/UThrottledTickerSubsystem.h"
-
-/**
- * @brief 构造绑定节流子系统与句柄 ID 的节流心跳句柄
- * @param InSubsystem 所属节流子系统指针
- * @param InHandleId 分配的句柄 ID
- */
-FThrottledTickHandle::FThrottledTickHandle(UThrottledTickerSubsystem* InSubsystem, uint64 InHandleId) noexcept
-    : SubsystemWeak(InSubsystem)
-    , HandleId(InHandleId) {}
 
 /**
  * @brief 从所属节流子系统中注销当前心跳任务并重置句柄 ID
@@ -69,4 +60,14 @@ bool FThrottledTickHandle::IsActive() const {
         return Subsystem->GetScheduler().IsTickActive(HandleId);
     }
     return false;
+}
+
+/**
+ * @brief 构造绑定节流子系统与句柄 ID 的节流心跳句柄
+ * @param InSubsystem 所属节流子系统指针
+ * @param InHandleId 分配的句柄 ID
+ */
+FThrottledTickHandle::FThrottledTickHandle(UThrottledTickerSubsystem* InSubsystem, uint64 InHandleId) noexcept
+    : SubsystemWeak(InSubsystem)
+    , HandleId(InHandleId) {
 }

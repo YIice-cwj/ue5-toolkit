@@ -123,6 +123,20 @@ bool FFixedTimestepAccumulatorSpiralOfDeathProtectionTest::RunTest([[maybe_unuse
     TestEqual(TEXT("回调实际执行次数精确为 1"), ReentrantCalls, 1);
     TestEqual(TEXT("回调内 Reset 后累计时间归零且不为负"), ReentrantAcc.GetAccumulatedTime(), 0.0);
 
+    {
+        FFixedTimestepAccumulator MaxDeltaAcc(0.02, 2, 0.08);
+        TestTrue(TEXT("GetMaxDeltaTime 返回 >= FixedDeltaTime 的上限"), MaxDeltaAcc.GetMaxDeltaTime() >= 0.08);
+        const int32 TruncatedSteps = MaxDeltaAcc.Advance(0.5, [](double) {});
+        TestEqual(TEXT("超大增量触发 MaxDeltaTime 与 MaxSubsteps 防螺旋截断后最多执行 2 步"), TruncatedSteps, 2);
+        TestEqual(TEXT("防螺旋截断后剩余累计时间已清空归零"), MaxDeltaAcc.GetAccumulatedTime(), 0.0);
+
+        TestEqual(TEXT("负增量 DeltaSeconds 安全返回 0 步"), MaxDeltaAcc.Advance(-0.05, [](double) {}), 0);
+        TestEqual(TEXT("零增量 DeltaSeconds 安全返回 0 步"), MaxDeltaAcc.Advance(0.0, [](double) {}), 0);
+        TestEqual(TEXT("NaN 增量安全返回 0 步"), MaxDeltaAcc.Advance(NanVal, [](double) {}), 0);
+        TestEqual(TEXT("+Inf 增量安全返回 0 步"), MaxDeltaAcc.Advance(InfVal, [](double) {}), 0);
+        TestEqual(TEXT("连续超限触发节流日志后依旧精准截断至 MaxSubsteps"), MaxDeltaAcc.Advance(0.5, [](double) {}), 2);
+    }
+
     return true;
 }
 

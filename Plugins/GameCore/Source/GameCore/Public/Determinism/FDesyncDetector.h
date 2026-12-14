@@ -18,14 +18,6 @@ public:
     static constexpr uint32 HistoryCapacity = 128;
     static_assert((HistoryCapacity & (HistoryCapacity - 1)) == 0, "【Determinism】HistoryCapacity 必须为 2 的幂");
 
-private:
-    struct FHistorySlot {
-        uint64 Frame = 0ULL;
-        uint64 Checksum = 0ULL;
-        bool bValid = false;
-    };
-
-public:
     FDesyncDetector() = default;
     ~FDesyncDetector() = default;
 
@@ -48,7 +40,7 @@ public:
      * @param OutReport 校验报告输出
      * @return 存在本地对应帧且未发生分叉返回 true，发生分叉或未找到返回 false
      */
-    bool VerifyRemoteChecksum(uint64 Frame, uint64 RemoteChecksum, FDesyncReport& OutReport);
+    [[nodiscard]] bool VerifyRemoteChecksum(uint64 Frame, uint64 RemoteChecksum, FDesyncReport& OutReport);
 
     /**
      * @brief 使指定帧序号之后的未来预测校验记录失效（配合回滚重算清理陈旧校验码）
@@ -68,14 +60,6 @@ public:
     void SetDesyncCallback(FOnDesyncDetected InCallback);
 
     /**
-     * @brief 获取探测器历史记录槽位容量
-     * @return 静态容量上限
-     */
-    [[nodiscard]] constexpr uint32 GetCapacity() const noexcept {
-        return HistoryCapacity;
-    }
-
-    /**
      * @brief 检查本地历史记录中是否存在指定帧的记录
      * @param Frame 目标帧序号
      * @return 存在有效记录返回 true
@@ -90,7 +74,21 @@ public:
      */
     [[nodiscard]] bool GetLocalChecksum(uint64 Frame, uint64& OutChecksum) const noexcept;
 
+    /**
+     * @brief 获取探测器历史记录槽位容量
+     * @return 静态容量上限
+     */
+    [[nodiscard]] static constexpr uint32 GetCapacity() noexcept {
+        return HistoryCapacity;
+    }
+
 private:
+    struct FHistorySlot {
+        uint64 Frame = 0ULL;
+        uint64 Checksum = 0ULL;
+        bool bValid = false;
+    };
+
     static constexpr uint32 Mask = HistoryCapacity - 1;
 
     FHistorySlot History[HistoryCapacity];

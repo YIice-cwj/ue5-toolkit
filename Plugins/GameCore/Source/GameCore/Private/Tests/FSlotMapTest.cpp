@@ -263,6 +263,19 @@ bool FSlotMapIterationAndHandleLookupTest::RunTest([[maybe_unused]] const FStrin
     TestEqual(TEXT("拷贝构造元素数量一致"), CopiedMap.Num(), Map.Num());
     FEntitySlotMap MovedMap(MoveTemp(CopiedMap));
     TestEqual(TEXT("移动构造元素数量一致"), MovedMap.Num(), Map.Num());
+    MovedMap = MoveTemp(MovedMap);
+    FEntitySlotMap& SelfAlias = MovedMap;
+    MovedMap = SelfAlias;
+    MovedMap.Reserve(0);
+    MovedMap.Reserve(32);
+    TestEqual(TEXT("自赋值与 Reserve 后数量保持一致"), MovedMap.Num(), Map.Num());
+    int32 RangeForSum = 0;
+    for (const int32& Val : MovedMap) {
+        RangeForSum += Val;
+    }
+    TestTrue(TEXT("TSlotMap range-for 与 GetMutableDenseValues 遍历有效"), RangeForSum > 0 && MovedMap.GetMutableDenseValues().Num() == MovedMap.Num());
+    TestEqual(TEXT("operator[] 访问当前首个密集元素准确"), MovedMap[MovedMap.GetHandleForDenseIndex(0)], MovedMap.GetDenseValues()[0]);
+    TestEqual(TEXT("const operator[] 访问一致"), ConstMap[H0], 11);
 
     return true;
 }

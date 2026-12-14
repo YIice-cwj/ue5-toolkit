@@ -6,9 +6,10 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Logging/GameCoreLog.h"
 
 #include <type_traits>
+
+#include "Logging/GameCoreLog.h"
 
 /**
  * @brief 状态枚举编译期约束概念
@@ -31,6 +32,9 @@ public:
     using FTransitionGuard = TFunction<bool()>;
     using FStateChangedObserver = TFunction<void(StateType PreviousState, StateType NewState)>;
 
+    /**
+     * @brief 单个状态的生命周期回调集合
+     */
     struct FStateCallbacks {
         FEnterCallback OnEnter;
         FUpdateCallback OnUpdate;
@@ -44,11 +48,42 @@ private:
         int32 Priority = 0;
     };
 
+    /**
+     * @brief RAII 退出回调栈深度守卫：维护 ExitCallbackDepth 与 bIsExitingState，跨世代重入或重启后离开回调栈仍准确归位
+     */
+    class FScopedExitFlagGuard {
+    public:
+        /**
+         * @brief 进入退出回调保护作用域并递增退出深度
+         * @param InOwner 所属状态机实例指针
+         */
+        explicit FScopedExitFlagGuard(TGameStateMachine* InOwner) noexcept
+            : Owner(InOwner) {
+            ++Owner->ExitCallbackDepth;
+            Owner->bIsExitingState = true;
+        }
+
+        /**
+         * @brief 析构时精确递减退出深度，并在完全离开退出回调栈时归位 bIsExitingState
+         */
+        ~FScopedExitFlagGuard() noexcept {
+            --Owner->ExitCallbackDepth;
+            Owner->bIsExitingState = (Owner->ExitCallbackDepth > 0);
+        }
+
+        FScopedExitFlagGuard(const FScopedExitFlagGuard&) = delete;
+        FScopedExitFlagGuard& operator=(const FScopedExitFlagGuard&) = delete;
+
+    private:
+        TGameStateMachine* Owner;
+    };
+
 public:
     static constexpr int32 MaxChainedTransitions = 8;
 
 public:
     TGameStateMachine() = default;
+    ~TGameStateMachine() = default;
 
     TGameStateMachine(const TGameStateMachine&) = delete;
     TGameStateMachine& operator=(const TGameStateMachine&) = delete;
@@ -71,7 +106,7 @@ public:
         , bChainTruncated(Other.bChainTruncated) {
         checkf(
             !Other.bIsTransitioning && !Other.bIsExitingState,
-            TEXT("【State】禁止在状态机处于 OnEnter/OnExit 跃迁回调期间执行移动构造。")
+            TEXT("【状态机】禁止在状态机处于 OnEnter/OnExit 跃迁回调期间执行移动构造。")
         );
         Other.QueuedStates.Reset();
         Other.CurrentState = StateType{};
@@ -79,6 +114,7 @@ public:
         ++Other.TransitionEpoch;
         Other.TimeInCurrentState = 0.0f;
         Other.QueuedHeadIndex = 0;
+        Other.ExitCallbackDepth = 0;
         Other.bIsRunning = false;
         Other.bIsTransitioning = false;
         Other.bIsExitingState = false;
@@ -94,7 +130,7 @@ public:
         if (this != &Other) {
             checkf(
                 !bIsTransitioning && !bIsExitingState && !Other.bIsTransitioning && !Other.bIsExitingState,
-                TEXT("【State】禁止在状态机处于 OnEnter/OnExit 跃迁回调期间执行移动赋值。")
+                TEXT("【状态机】禁止在状态机处于 OnEnter/OnExit 跃迁回调期间执行移动赋值。")
             );
             States = MoveTemp(Other.States);
             Transitions = MoveTemp(Other.Transitions);
@@ -105,6 +141,7 @@ public:
             ++TransitionEpoch;
             TimeInCurrentState = Other.TimeInCurrentState;
             QueuedHeadIndex = Other.QueuedHeadIndex;
+            ExitCallbackDepth = 0;
             bIsRunning = Other.bIsRunning;
             bIsTransitioning = false;
             bIsExitingState = false;
@@ -116,6 +153,7 @@ public:
             ++Other.TransitionEpoch;
             Other.TimeInCurrentState = 0.0f;
             Other.QueuedHeadIndex = 0;
+            Other.ExitCallbackDepth = 0;
             Other.bIsRunning = false;
             Other.bIsTransitioning = false;
             Other.bIsExitingState = false;
@@ -141,7 +179,7 @@ public:
     void AddTransition(StateType FromState, StateType ToState, FTransitionGuard Guard, int32 Priority = 0);
 
     /**
-     * @brief 以指定初始状态启动状态机并触发初始态 OnEnter（若已处于运行态则先执行 Stop 触发旧态 OnExit；回调内请求切态按 FIFO 队列拉平执行）
+     * @brief 以指定初始状态启动状态机并触发初始态 OnEnter（若已处于运行态则先执行 Stop；若 OnExit 期间已重入重启则外层退避避免覆盖）
      * @param InitialState 初始状态枚举值
      */
     void Start(StateType InitialState);
@@ -152,13 +190,13 @@ public:
     void Stop();
 
     /**
-     * @brief 推进单帧逻辑：先基于规则快照按优先级求值守卫，再执行活跃状态 OnUpdate 并累加驻留时长
+     * @brief 推进单帧逻辑：先基于规则快照按优先级求值守卫，再按需累加正向 DeltaSeconds 并执行活跃状态 OnUpdate
      * @param DeltaSeconds 帧流逝时间（秒）
      */
     void Update(float DeltaSeconds);
 
     /**
-     * @brief 显式请求切换至目标状态（允许跃迁至未绑定回调的轻量纯枚举标签状态；若需强制校验已注册回调请配合 HasState 使用；若处于回调重入中则入 FIFO 队列拉平顺序执行，同状态切换直接忽略）
+     * @brief 显式请求切换至目标状态（非跃迁期同状态切换忽略；跃迁回调重入期统一追加至 FIFO 队列并在主循环末尾拉平去重）
      * @param NewState 目标新状态
      * @return 成功触发或入队状态跃迁返回 true
      */
@@ -197,8 +235,8 @@ public:
      * @return 规则数量
      */
     [[nodiscard]] int32 GetTransitionCount(StateType State) const noexcept {
-        if (const TSharedPtr<TArray<FTransitionRule>>* Rules = Transitions.Find(State)) {
-            return Rules->IsValid() ? (*Rules)->Num() : 0;
+        if (const TSharedRef<TArray<FTransitionRule>>* Rules = Transitions.Find(State)) {
+            return (*Rules)->Num();
         }
         return 0;
     }
@@ -265,6 +303,18 @@ public:
 
 private:
     /**
+     * @brief 按状态枚举查找并钉住对应回调集合共享指针
+     * @param State 目标状态枚举值
+     * @return 若状态已注册回调则返回共享指针，否则返回空指针
+     */
+    [[nodiscard]] TSharedPtr<const FStateCallbacks> FindStateCallbacks(StateType State) const noexcept {
+        if (const TSharedRef<const FStateCallbacks>* NodePtr = States.Find(State)) {
+            return *NodePtr;
+        }
+        return nullptr;
+    }
+
+    /**
      * @brief 在不发生内存搬移的前提下以 O(1) 游标弹出队列头部待切换状态
      * @param OutState 传出队头目标状态
      * @return 弹出成功返回 true，队列为空返回 false
@@ -294,7 +344,7 @@ private:
      * @return 队列深度
      */
     [[nodiscard]] int32 GetQueuedCount() const noexcept {
-        return FMath::Max(0, QueuedStates.Num() - QueuedHeadIndex);
+        return QueuedStates.Num() - QueuedHeadIndex;
     }
 
     /**
@@ -306,21 +356,30 @@ private:
     bool EvaluateTransitionsForState(StateType EvaluatedState, uint64 EntryEpoch);
 
     /**
+     * @brief 执行单步状态切换（OnExit -> 更新状态 -> OnEnter -> OnStateChanged）
+     * @param PendingTarget 本步切换目标状态
+     * @param ActiveEpoch 当前活跃跃迁世代
+     * @return 执行后状态机仍运行且世代未变更返回 true，否则返回 false
+     */
+    bool ExecuteSingleTransitionStep(StateType PendingTarget, uint64 ActiveEpoch);
+
+    /**
      * @brief 执行主状态跃迁循环并拉平消费回调重入产生的 FIFO 切态队列
      * @param InitialTarget 初始目标状态
      */
     void ExecuteTransitionLoop(StateType InitialTarget);
 
 private:
-    TMap<StateType, TSharedPtr<const FStateCallbacks>> States;
-    TMap<StateType, TSharedPtr<TArray<FTransitionRule>>> Transitions;
-    FStateChangedObserver OnStateChanged;
+    TMap<StateType, TSharedRef<const FStateCallbacks>> States;
+    TMap<StateType, TSharedRef<TArray<FTransitionRule>>> Transitions;
+    TSharedPtr<const FStateChangedObserver> OnStateChanged;
     TArray<StateType, TInlineAllocator<MaxChainedTransitions>> QueuedStates;
     StateType CurrentState{};
     StateType PreviousState{};
     uint64 TransitionEpoch = 0ULL;
     float TimeInCurrentState = 0.0f;
     int32 QueuedHeadIndex = 0;
+    int32 ExitCallbackDepth = 0;
     bool bIsRunning = false;
     bool bIsTransitioning = false;
     bool bIsExitingState = false;
@@ -340,16 +399,27 @@ void TGameStateMachine<TStateEnum>::AddTransition(
     int32 Priority
 ) {
     if (!Guard || FromState == ToState) {
+        GAMECORE_LOG(
+            LogGameCoreState,
+            Verbose,
+            TEXT("【状态机】忽略无效转换规则（空 Guard 或同态自转移：From=%lld，To=%lld）。"),
+            static_cast<int64>(FromState),
+            static_cast<int64>(ToState)
+        );
         return;
     }
-    TSharedPtr<TArray<FTransitionRule>>& RuleListPtr = Transitions.FindOrAdd(FromState);
-    if (!RuleListPtr.IsValid()) {
-        RuleListPtr = MakeShared<TArray<FTransitionRule>>();
-    } else if (!RuleListPtr.IsUnique()) {
-        RuleListPtr = MakeShared<TArray<FTransitionRule>>(*RuleListPtr);
+    TSharedRef<TArray<FTransitionRule>>* ExistingPtr = Transitions.Find(FromState);
+    if (ExistingPtr == nullptr) {
+        TSharedRef<TArray<FTransitionRule>> Created = MakeShared<TArray<FTransitionRule>>();
+        Created->Add(FTransitionRule{ToState, MoveTemp(Guard), Priority});
+        Transitions.Add(FromState, MoveTemp(Created));
+        return;
     }
 
-    TArray<FTransitionRule>& RuleList = *RuleListPtr;
+    if (!ExistingPtr->IsUnique()) {
+        *ExistingPtr = MakeShared<TArray<FTransitionRule>>(**ExistingPtr);
+    }
+    TArray<FTransitionRule>& RuleList = **ExistingPtr;
     int32 InsertIndex = RuleList.Num();
     for (int32 Index = 0; Index < RuleList.Num(); ++Index) {
         if (Priority > RuleList[Index].Priority) {
@@ -363,7 +433,11 @@ void TGameStateMachine<TStateEnum>::AddTransition(
 template <CGameStateEnum TStateEnum>
 void TGameStateMachine<TStateEnum>::Start(StateType InitialState) {
     if (bIsRunning) {
+        const uint64 ExpectedStopEpoch = TransitionEpoch + 1ULL;
         Stop();
+        if (bIsRunning || TransitionEpoch != ExpectedStopEpoch) {
+            return;
+        }
     }
 
     const uint64 ActiveEpoch = ++TransitionEpoch;
@@ -373,16 +447,14 @@ void TGameStateMachine<TStateEnum>::Start(StateType InitialState) {
     CurrentState = InitialState;
     TimeInCurrentState = 0.0f;
     bIsRunning = true;
+    GAMECORE_LOG(LogGameCoreState, Verbose, TEXT("【状态机】启动状态机：初始状态=%lld，世代=%llu。"), static_cast<int64>(InitialState), ActiveEpoch);
 
     bIsTransitioning = true;
-    TSharedPtr<const FStateCallbacks> StateCallbacksPin;
-    if (const TSharedPtr<const FStateCallbacks>* NodePtr = States.Find(CurrentState)) {
-        StateCallbacksPin = *NodePtr;
-    }
+    const TSharedPtr<const FStateCallbacks> StateCallbacksPin = FindStateCallbacks(CurrentState);
     if (StateCallbacksPin.IsValid() && StateCallbacksPin->OnEnter) {
         StateCallbacksPin->OnEnter(PreviousState);
     }
-    if (TransitionEpoch != ActiveEpoch) {
+    if (!bIsRunning || TransitionEpoch != ActiveEpoch) {
         return;
     }
     bIsTransitioning = false;
@@ -401,51 +473,21 @@ void TGameStateMachine<TStateEnum>::Stop() {
     if (!bIsRunning) {
         return;
     }
-    const uint64 StopEpoch = ++TransitionEpoch;
+    ++TransitionEpoch;
     ResetQueue();
     bIsRunning = false;
     bIsTransitioning = false;
+    GAMECORE_LOG(LogGameCoreState, Verbose, TEXT("【状态机】停止状态机：退出状态=%lld，世代=%llu。"), static_cast<int64>(CurrentState), TransitionEpoch);
 
     if (bIsExitingState) {
         return;
     }
 
-    TSharedPtr<const FStateCallbacks> StateCallbacksPin;
-    if (const TSharedPtr<const FStateCallbacks>* NodePtr = States.Find(CurrentState)) {
-        StateCallbacksPin = *NodePtr;
-    }
+    const TSharedPtr<const FStateCallbacks> StateCallbacksPin = FindStateCallbacks(CurrentState);
     if (StateCallbacksPin.IsValid() && StateCallbacksPin->OnExit) {
-        bIsExitingState = true;
+        const FScopedExitFlagGuard ExitGuard(this);
         StateCallbacksPin->OnExit(CurrentState);
-        if (TransitionEpoch == StopEpoch) {
-            bIsExitingState = false;
-        }
     }
-}
-
-template <CGameStateEnum TStateEnum>
-bool TGameStateMachine<TStateEnum>::EvaluateTransitionsForState(StateType EvaluatedState, uint64 EntryEpoch) {
-    const TSharedPtr<TArray<FTransitionRule>>* RulesPtr = Transitions.Find(EvaluatedState);
-    if (RulesPtr == nullptr || !RulesPtr->IsValid()) {
-        return true;
-    }
-
-    const TSharedPtr<const TArray<FTransitionRule>> RulesSnapshot = *RulesPtr;
-    for (const FTransitionRule& Rule : *RulesSnapshot) {
-        if (!bIsRunning || TransitionEpoch != EntryEpoch || CurrentState != EvaluatedState) {
-            return false;
-        }
-        if (Rule.TargetState != EvaluatedState && Rule.Guard && Rule.Guard()) {
-            if (!bIsRunning || TransitionEpoch != EntryEpoch) {
-                return false;
-            }
-            if (CurrentState == EvaluatedState) {
-                ChangeState(Rule.TargetState);
-            }
-            break;
-        }
-    }
-    return bIsRunning && TransitionEpoch == EntryEpoch;
 }
 
 template <CGameStateEnum TStateEnum>
@@ -464,10 +506,7 @@ void TGameStateMachine<TStateEnum>::Update(float DeltaSeconds) {
         TimeInCurrentState += DeltaSeconds;
     }
 
-    TSharedPtr<const FStateCallbacks> StateCallbacksPin;
-    if (const TSharedPtr<const FStateCallbacks>* NodePtr = States.Find(CurrentState)) {
-        StateCallbacksPin = *NodePtr;
-    }
+    const TSharedPtr<const FStateCallbacks> StateCallbacksPin = FindStateCallbacks(CurrentState);
     if (StateCallbacksPin.IsValid() && StateCallbacksPin->OnUpdate) {
         StateCallbacksPin->OnUpdate(DeltaSeconds);
     }
@@ -476,6 +515,12 @@ void TGameStateMachine<TStateEnum>::Update(float DeltaSeconds) {
 template <CGameStateEnum TStateEnum>
 bool TGameStateMachine<TStateEnum>::ChangeState(StateType NewState) {
     if (!bIsRunning) {
+        GAMECORE_LOG(
+            LogGameCoreState,
+            Verbose,
+            TEXT("【状态机】状态机未运行，忽略 ChangeState 请求（目标=%lld）。"),
+            static_cast<int64>(NewState)
+        );
         return false;
     }
     if (bIsTransitioning) {
@@ -487,7 +532,7 @@ bool TGameStateMachine<TStateEnum>::ChangeState(StateType NewState) {
         GAMECORE_LOG(
             LogGameCoreState,
             Warning,
-            TEXT("【State】状态跃迁队列已达上限 MaxChainedTransitions (%d)，后续排队跃迁已被截断。"),
+            TEXT("【状态机】状态跃迁队列已达上限 MaxChainedTransitions (%d)，后续排队跃迁已被截断。"),
             MaxChainedTransitions
         );
         return false;
@@ -503,7 +548,11 @@ bool TGameStateMachine<TStateEnum>::ChangeState(StateType NewState) {
 
 template <CGameStateEnum TStateEnum>
 void TGameStateMachine<TStateEnum>::SetOnStateChanged(FStateChangedObserver InObserver) {
-    OnStateChanged = MoveTemp(InObserver);
+    if (InObserver) {
+        OnStateChanged = MakeShared<const FStateChangedObserver>(MoveTemp(InObserver));
+    } else {
+        OnStateChanged.Reset();
+    }
 }
 
 template <CGameStateEnum TStateEnum>
@@ -514,15 +563,72 @@ void TGameStateMachine<TStateEnum>::Reset(bool bFireExitIfRunning) {
     ++TransitionEpoch;
     States.Empty();
     Transitions.Empty();
-    OnStateChanged = nullptr;
+    OnStateChanged.Reset();
     ResetQueue();
     CurrentState = StateType{};
     PreviousState = StateType{};
     TimeInCurrentState = 0.0f;
     bIsRunning = false;
     bIsTransitioning = false;
-    bIsExitingState = false;
+    bIsExitingState = (ExitCallbackDepth > 0);
     bChainTruncated = false;
+}
+
+template <CGameStateEnum TStateEnum>
+bool TGameStateMachine<TStateEnum>::EvaluateTransitionsForState(StateType EvaluatedState, uint64 EntryEpoch) {
+    const TSharedRef<TArray<FTransitionRule>>* RulesPtr = Transitions.Find(EvaluatedState);
+    if (RulesPtr == nullptr) {
+        return true;
+    }
+
+    const TSharedRef<const TArray<FTransitionRule>> RulesSnapshot = *RulesPtr;
+    for (const FTransitionRule& Rule : *RulesSnapshot) {
+        const bool bTriggered = Rule.Guard();
+        if (!bIsRunning || TransitionEpoch != EntryEpoch) {
+            return false;
+        }
+        if (CurrentState != EvaluatedState) {
+            break;
+        }
+        if (bTriggered) {
+            ChangeState(Rule.TargetState);
+            break;
+        }
+    }
+    return bIsRunning && TransitionEpoch == EntryEpoch;
+}
+
+template <CGameStateEnum TStateEnum>
+bool TGameStateMachine<TStateEnum>::ExecuteSingleTransitionStep(StateType PendingTarget, uint64 ActiveEpoch) {
+    const StateType DepartingState = CurrentState;
+    const TSharedPtr<const FStateCallbacks> ExitCallbacksPin = FindStateCallbacks(DepartingState);
+    if (ExitCallbacksPin.IsValid() && ExitCallbacksPin->OnExit) {
+        const FScopedExitFlagGuard ExitGuard(this);
+        ExitCallbacksPin->OnExit(PendingTarget);
+    }
+
+    if (!bIsRunning || TransitionEpoch != ActiveEpoch) {
+        return false;
+    }
+
+    PreviousState = DepartingState;
+    CurrentState = PendingTarget;
+    TimeInCurrentState = 0.0f;
+
+    const TSharedPtr<const FStateCallbacks> EnterCallbacksPin = FindStateCallbacks(CurrentState);
+    if (EnterCallbacksPin.IsValid() && EnterCallbacksPin->OnEnter) {
+        EnterCallbacksPin->OnEnter(PreviousState);
+    }
+
+    if (!bIsRunning || TransitionEpoch != ActiveEpoch) {
+        return false;
+    }
+
+    if (const TSharedPtr<const FStateChangedObserver> ObserverPin = OnStateChanged) {
+        (*ObserverPin)(PreviousState, CurrentState);
+    }
+
+    return bIsRunning && TransitionEpoch == ActiveEpoch;
 }
 
 template <CGameStateEnum TStateEnum>
@@ -530,77 +636,38 @@ void TGameStateMachine<TStateEnum>::ExecuteTransitionLoop(StateType InitialTarge
     const uint64 ActiveEpoch = TransitionEpoch;
     bIsTransitioning = true;
     StateType PendingTarget = InitialTarget;
+    int32 ExecutedSteps = 0;
 
-    for (int32 ChainStep = 0; ChainStep < MaxChainedTransitions && bIsRunning && TransitionEpoch == ActiveEpoch; ++ChainStep) {
-        if (PendingTarget == CurrentState) {
-            if (!PopQueuedState(PendingTarget)) {
+    for (;;) {
+        if (!ExecuteSingleTransitionStep(PendingTarget, ActiveEpoch)) {
+            return;
+        }
+        ++ExecutedSteps;
+
+        bool bHasNextTarget = false;
+        StateType Candidate{};
+        while (PopQueuedState(Candidate)) {
+            if (Candidate != CurrentState) {
+                PendingTarget = Candidate;
+                bHasNextTarget = true;
                 break;
             }
-            continue;
         }
-
-        const StateType DepartingState = CurrentState;
-        TSharedPtr<const FStateCallbacks> ExitCallbacksPin;
-        if (const TSharedPtr<const FStateCallbacks>* OldNodePtr = States.Find(DepartingState)) {
-            ExitCallbacksPin = *OldNodePtr;
-        }
-        if (ExitCallbacksPin.IsValid() && ExitCallbacksPin->OnExit) {
-            bIsExitingState = true;
-            ExitCallbacksPin->OnExit(PendingTarget);
-            if (TransitionEpoch == ActiveEpoch) {
-                bIsExitingState = false;
-            }
-        }
-
-        if (!bIsRunning || TransitionEpoch != ActiveEpoch) {
-            return;
-        }
-
-        PreviousState = DepartingState;
-        CurrentState = PendingTarget;
-        TimeInCurrentState = 0.0f;
-
-        TSharedPtr<const FStateCallbacks> EnterCallbacksPin;
-        if (const TSharedPtr<const FStateCallbacks>* NewNodePtr = States.Find(CurrentState)) {
-            EnterCallbacksPin = *NewNodePtr;
-        }
-        if (EnterCallbacksPin.IsValid() && EnterCallbacksPin->OnEnter) {
-            EnterCallbacksPin->OnEnter(PreviousState);
-        }
-
-        if (!bIsRunning || TransitionEpoch != ActiveEpoch) {
-            return;
-        }
-
-        if (OnStateChanged) {
-            FStateChangedObserver ObserverCopy = OnStateChanged;
-            ObserverCopy(PreviousState, CurrentState);
-        }
-
-        if (!bIsRunning || TransitionEpoch != ActiveEpoch) {
-            return;
-        }
-
-        if (GetQueuedCount() <= 0) {
+        if (!bHasNextTarget) {
             break;
         }
-        if (ChainStep + 1 >= MaxChainedTransitions) {
+        if (ExecutedSteps >= MaxChainedTransitions) {
             bChainTruncated = true;
             GAMECORE_LOG(
                 LogGameCoreState,
                 Warning,
-                TEXT("【State】链式跃迁步数已达上限 MaxChainedTransitions (%d)，已熔断终止后续链式跃迁。"),
+                TEXT("【状态机】链式跃迁步数已达上限 MaxChainedTransitions (%d)，已熔断终止后续链式跃迁。"),
                 MaxChainedTransitions
             );
             break;
         }
-        if (!PopQueuedState(PendingTarget)) {
-            break;
-        }
     }
 
-    if (TransitionEpoch == ActiveEpoch) {
-        ResetQueue();
-        bIsTransitioning = false;
-    }
+    ResetQueue();
+    bIsTransitioning = false;
 }

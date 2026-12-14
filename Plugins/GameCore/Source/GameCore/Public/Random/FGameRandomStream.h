@@ -140,19 +140,13 @@ public:
     }
 
     /**
-     * @brief 二进制归档序列化流状态
-     * @param Ar 归档器引用
-     */
-    void SerializeState(FArchive& Ar);
-
-    /**
      * @brief 序列化随机流状态至归档流（支持 UE 存档与网络流）
      * @param Ar 归档流
      * @param Stream 待序列化或反序列化的随机流
      * @return 归档流引用
      */
     friend FArchive& operator<<(FArchive& Ar, FGameRandomStream& Stream) {
-        Stream.SerializeState(Ar);
+        Ar << Stream.CurrentState;
         return Ar;
     }
 
@@ -162,7 +156,6 @@ private:
      */
     void AdvanceState() noexcept;
 
-private:
     /**
      * @brief 使用 SplitMix64 双重雪崩散列将任意 64 位种子混合为高熵非零初始状态
      * @param Seed 原始 64 位种子
@@ -170,7 +163,6 @@ private:
      */
     static uint64 MixSeedSplitMix64(uint64 Seed) noexcept;
 
-private:
     UPROPERTY(SaveGame)
     uint64 CurrentState = DefaultSeed;
 };

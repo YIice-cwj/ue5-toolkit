@@ -7,7 +7,11 @@
 
 #include "CoreMinimal.h"
 #include "Containers/StringView.h"
+
+#include <compare>
+
 #include "Types/GameHashUtils.h"
+#include "Types/GameIdParseUtils.h"
 
 /**
  * @brief 64 位紧凑分布式全局唯一标识符（雪花算法原语）
@@ -25,9 +29,6 @@ public:
 
     static constexpr uint8 NodeIdShift = SequenceBits;
     static constexpr uint8 TimestampShift = SequenceBits + NodeIdBits;
-
-public:
-    uint64 RawValue = 0;
 
 public:
     constexpr FGameDistId() noexcept = default;
@@ -52,7 +53,7 @@ public:
      * @brief 布尔显式类型转换操作符
      * @return 有效返回 true
      */
-    constexpr explicit operator bool() const noexcept {
+    [[nodiscard]] constexpr explicit operator bool() const noexcept {
         return IsValid();
     }
 
@@ -114,12 +115,26 @@ public:
     }
 
     /**
+     * @brief 相等性比较操作符
+     * @param Other 待比较分布式 ID
+     * @return 原始值相等返回 true
+     */
+    [[nodiscard]] constexpr bool operator==(const FGameDistId& Other) const noexcept = default;
+
+    /**
+     * @brief 三路比较操作符
+     * @param Other 待比较分布式 ID
+     * @return 原始 64 位无符号值比较结果
+     */
+    [[nodiscard]] constexpr auto operator<=>(const FGameDistId& Other) const noexcept = default;
+
+    /**
      * @brief 从字符串（十进制或 0x 前缀十六进制）解析唯一 ID
      * @param InStr 待解析字符串切片
      * @param OutId 传出标识符引用
      * @return 解析成功返回 true
      */
-    static bool FromString(FStringView InStr, FGameDistId& OutId) noexcept {
+    [[nodiscard]] static bool FromString(FStringView InStr, FGameDistId& OutId) noexcept {
         uint64 Parsed = 0;
         if (Game::Private::ParseUInt64FromView(InStr, Parsed)) {
             OutId = FGameDistId(Parsed);
@@ -129,7 +144,7 @@ public:
     }
 
     /**
-     * @brief 从各组成位段合成标识符（若 TimestampDelta 为负或超出 41 位上限则返回无效 ID）
+     * @brief 从各组成位段合成标识符（TimestampDelta 越界返回无效 ID；NodeId 与 Sequence 超出位宽按低位掩码截断）
      * @param TimestampDelta 相对纪元的毫秒数 [0, 2^41 - 1]
      * @param NodeId 节点编号 [0, 1023]
      * @param Sequence 毫秒内序号 [0, 4095]
@@ -139,14 +154,11 @@ public:
         if (TimestampDelta < 0 || static_cast<uint64>(TimestampDelta) > MaxTimestampDelta) {
             return FGameDistId(0ULL);
         }
-        const uint64 T = (static_cast<uint64>(TimestampDelta) & MaxTimestampDelta) << TimestampShift;
+        const uint64 T = static_cast<uint64>(TimestampDelta) << TimestampShift;
         const uint64 N = static_cast<uint64>(NodeId & MaxNodeId) << NodeIdShift;
         const uint64 S = static_cast<uint64>(Sequence & MaxSequence);
         return FGameDistId(T | N | S);
     }
-
-    [[nodiscard]] constexpr bool operator==(const FGameDistId& Other) const noexcept = default;
-    [[nodiscard]] constexpr auto operator<=>(const FGameDistId& Other) const noexcept = default;
 
     /**
      * @brief 雪崩散列计算函数（彻底消除序号聚集对 TMap / TSet 的性能退化）
@@ -183,10 +195,16 @@ public:
      * @param Buffer 字符串缓冲区
      * @return 成功解析返回 true
      */
-    friend bool LexFromString(FGameDistId& OutId, const TCHAR* Buffer) {
+    friend bool LexFromString(FGameDistId& OutId, const TCHAR* Buffer) noexcept {
         if (Buffer == nullptr) {
             return false;
         }
         return FromString(FStringView(Buffer), OutId);
     }
+
+private:
+    /**
+     * @brief 64 位紧凑雪花算法编码原值
+     */
+    uint64 RawValue = 0;
 };

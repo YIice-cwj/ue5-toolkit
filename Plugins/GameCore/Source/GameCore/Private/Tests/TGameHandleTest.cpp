@@ -9,6 +9,8 @@
 
 #include "Algo/Sort.h"
 #include "Misc/AutomationTest.h"
+#include "Serialization/MemoryReader.h"
+#include "Serialization/MemoryWriter.h"
 
 namespace {
 
@@ -63,6 +65,18 @@ bool FTGameHandleOrderingAndHashTest::RunTest([[maybe_unused]] const FString& Pa
     TMap<FAlphaHandle, FString> HandleMap;
     HandleMap.Add(ValidHandle, TEXT("Alpha_12_5"));
     TestEqual(TEXT("TMap 通过 GetTypeHash 准确命中"), HandleMap.FindChecked(ValidHandle), FString(TEXT("Alpha_12_5")));
+
+    const FAlphaHandle Unpacked = FAlphaHandle::FromPackedUInt64(ValidHandle.PackUInt64());
+    TestEqual(TEXT("FromPackedUInt64 精确还原句柄"), Unpacked, ValidHandle);
+
+    FAlphaHandle SavedHandle = ValidHandle;
+    TArray<uint8> ArchiveBytes;
+    FMemoryWriter Writer(ArchiveBytes);
+    Writer << SavedHandle;
+    FAlphaHandle LoadedHandle;
+    FMemoryReader Reader(ArchiveBytes);
+    Reader << LoadedHandle;
+    TestEqual(TEXT("FArchive 往返序列化代际句柄完全一致"), LoadedHandle, SavedHandle);
 
     ValidHandle.Reset();
     TestFalse(TEXT("Reset 后句柄恢复为无效态"), ValidHandle.IsValid());

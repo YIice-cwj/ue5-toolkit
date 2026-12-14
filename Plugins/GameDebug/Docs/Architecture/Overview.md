@@ -27,7 +27,7 @@ graph TD
     WatchHub --> Keys["Private::GameDebugScreenKeys<br>(64位正交域盐)"]
     Print --> Keys
     Trail["FGameDebugTrailRecorder<br>(O(1) 定长环形缓冲)"] --> Draw
-    Stopwatch["FScopedDebugStopwatch<br>(组合 FScopedCpuTimer)"] --> Print
+    Stopwatch["FScopedDebugStopwatch<br>(组合 FCpuStopwatch)"] --> Print
     Stopwatch --> Logging["GameLogging (LogGameDebug)"]
     CheatReg --> Logging
     TimeCtrl --> Logging

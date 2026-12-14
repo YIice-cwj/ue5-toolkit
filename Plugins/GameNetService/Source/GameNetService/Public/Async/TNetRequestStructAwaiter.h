@@ -52,7 +52,7 @@ public:
      * @brief 挂起协程并派发异步网络请求
      * @param InGuard 挂起点协程帧安全守卫
      */
-    void SuspendWithGuard(TSharedRef<Game::Coro::FGameCoroSuspensionGuard, ESPMode::ThreadSafe> InGuard) {
+    void SuspendWithGuard(TSharedRef<FGameCoroSuspensionGuard, ESPMode::ThreadSafe> InGuard) {
         if (!DispatchFn) {
             InGuard->AbortAndDestroyFrame();
             return;

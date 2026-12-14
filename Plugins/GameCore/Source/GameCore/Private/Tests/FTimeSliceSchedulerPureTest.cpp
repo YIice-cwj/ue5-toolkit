@@ -75,8 +75,16 @@ bool FTimeSliceSchedulerPureTest::RunTest([[maybe_unused]] const FString& Parame
     const uint64 NullOwnerTaskId = Scheduler.EnqueueTask(TWeakObjectPtr<UObject>(), []() -> bool {
         return false;
     });
-    TestTrue(TEXT("传入显式空弱指针优雅退化为全局任务成功入队"), NullOwnerTaskId > 0ULL);
+    TestEqual(TEXT("传入显式空弱指针直接拒绝返回 0"), NullOwnerTaskId, 0ULL);
+
+    bool bOwnerlessExecuted = false;
+    const uint64 OwnerlessTaskId = Scheduler.EnqueueTask([&bOwnerlessExecuted]() -> bool {
+        bOwnerlessExecuted = true;
+        return false;
+    });
+    TestTrue(TEXT("无宿主重载 EnqueueTask 成功入队"), OwnerlessTaskId > 0ULL);
     Scheduler.Step(0.01);
+    TestTrue(TEXT("无宿主重载任务正常执行完毕"), bOwnerlessExecuted);
 
     bool bIsEmptyAfterSelfCancel = false;
     int32 PendingCountAfterSelfCancel = -1;
@@ -258,6 +266,84 @@ bool FThrottledTickSchedulerSetIntervalTest::RunTest([[maybe_unused]] const FStr
     TestTrue(TEXT("对处于 PendingAdditions 中的任务调用 SetTickInterval 必须成功"), bSetIntervalOnPendingSucceeded);
     Scheduler.Tick(0.02f);
     TestEqual(TEXT("PendingAdditions 中被缩短间隔为 0.01s 的任务在下一帧正常触发"), PendingTaskTickCount, 1);
+
+    {
+        FTimeSliceScheduler CompactSched;
+        double CompactClock = 0.0;
+        CompactSched.SetClockSource([&CompactClock]() { return CompactClock; });
+
+        TArray<uint64> TaskIds;
+        int32 CompactExecuted = 0;
+        for (int32 Idx = 0; Idx < 40; ++Idx) {
+            TaskIds.Add(CompactSched.EnqueueTask([&CompactExecuted, &CompactClock]() {
+                ++CompactExecuted;
+                CompactClock += 0.00001;
+                return false;
+            }));
+        }
+        TestTrue(TEXT("取消队首 TaskIds[0] 成功"), CompactSched.CancelTask(TaskIds[0]));
+        TestTrue(TEXT("取消队中 TaskIds[20] 成功"), CompactSched.CancelTask(TaskIds[20]));
+        CompactSched.Step(1.0);
+        TestEqual(TEXT("40 任务取消 2 个并压缩队列后精确执行 38 次"), CompactExecuted, 38);
+        TestTrue(TEXT("队列压缩清空后 IsEmpty 为 true"), CompactSched.IsEmpty());
+
+        bool bReentrantStepAttempted = false;
+        CompactSched.EnqueueTask([&CompactSched, &bReentrantStepAttempted]() {
+            CompactSched.Step(0.01);
+            bReentrantStepAttempted = true;
+            return false;
+        });
+        CompactSched.Step(0.01);
+        TestTrue(TEXT("Step 重入防重安全返回"), bReentrantStepAttempted);
+
+        TestEqual(TEXT("空步进 EnqueueTask 返回 0"), CompactSched.EnqueueTask(nullptr), 0ULL);
+        TestEqual(TEXT("带校验器空步进 EnqueueTask 返回 0"), CompactSched.EnqueueTask([]() { return true; }, nullptr), 0ULL);
+        TestEqual(TEXT("带 UObject 宿主空步进 EnqueueTask 返回 0"), CompactSched.EnqueueTask(TWeakObjectPtr<UObject>(), nullptr), 0ULL);
+        TestEqual(TEXT("空步进 EnqueueBatch 返回 0"), CompactSched.EnqueueBatch(8, nullptr), 0ULL);
+
+        uint64 SelfInspectId = 0ULL;
+        bool bActiveWhileRunning = false;
+        bool bActiveAfterSelfCancel = true;
+        SelfInspectId = CompactSched.EnqueueTask([&CompactSched, &SelfInspectId, &bActiveWhileRunning, &bActiveAfterSelfCancel]() {
+            bActiveWhileRunning = CompactSched.IsTaskActive(SelfInspectId);
+            CompactSched.CancelTask(SelfInspectId);
+            bActiveAfterSelfCancel = CompactSched.IsTaskActive(SelfInspectId);
+            return true;
+        });
+        CompactSched.Step(1.0);
+        TestTrue(TEXT("正在执行中的任务 IsTaskActive 返回 true"), bActiveWhileRunning);
+        TestFalse(TEXT("执行中自我取消后 IsTaskActive 返回 false"), bActiveAfterSelfCancel);
+
+        FThrottledTickScheduler NullTickSched;
+        NullTickSched.Tick(0.01f);
+        TestEqual(TEXT("RegisterIntervalTick 空回调返回 0"), NullTickSched.RegisterIntervalTick(0.1f, nullptr), 0ULL);
+        TestEqual(TEXT("RegisterIntervalTick 带校验器空回调返回 0"), NullTickSched.RegisterIntervalTick([]() { return true; }, 0.1f, nullptr), 0ULL);
+        TestEqual(TEXT("RegisterIntervalTick 空 UObject 宿主返回 0"), NullTickSched.RegisterIntervalTick(TWeakObjectPtr<UObject>(), 0.1f, [](float) {}), 0ULL);
+        TestEqual(TEXT("RegisterIntervalTick UObject 重载空回调返回 0"), NullTickSched.RegisterIntervalTick(TWeakObjectPtr<UObject>(), 0.1f, nullptr), 0ULL);
+        uint64 VictimTickId = 0ULL;
+        bool bVictimRanAfterUnregister = false;
+        NullTickSched.RegisterIntervalTick(0.0f, [&](float) {
+            NullTickSched.UnregisterTick(VictimTickId);
+        });
+        VictimTickId = NullTickSched.RegisterIntervalTick(0.0f, [&](float) {
+            bVictimRanAfterUnregister = true;
+        });
+        NullTickSched.Tick(0.01f);
+        TestFalse(TEXT("同帧前置任务注销后置任务时后续条目被安全跳过"), bVictimRanAfterUnregister);
+        NullTickSched.ClearAll();
+        uint64 PendingAddedId = 0ULL;
+        bool bPendingActiveInsideTick = false;
+        int32 CountInsideTick = 0;
+        NullTickSched.RegisterIntervalTick(0.0f, [&](float) {
+            PendingAddedId = NullTickSched.RegisterIntervalTick(1.0f, [](float) {});
+            bPendingActiveInsideTick = NullTickSched.IsTickActive(PendingAddedId);
+            CountInsideTick = NullTickSched.GetRegisteredCount();
+        });
+        NullTickSched.Tick(0.01f);
+        TestTrue(TEXT("PendingAdditions 中尚未合入主队列的新增任务 IsTickActive 返回 true"), bPendingActiveInsideTick);
+        TestEqual(TEXT("迭代期间 GetRegisteredCount 同时统计主队列与 PendingAdditions"), CountInsideTick, 2);
+        TestFalse(TEXT("UnregisterTick 未知句柄返回 false"), NullTickSched.UnregisterTick(999999ULL));
+    }
 
     return true;
 }

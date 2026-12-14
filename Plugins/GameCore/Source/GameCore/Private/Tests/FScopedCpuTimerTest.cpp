@@ -114,6 +114,42 @@ bool FMovingAverageSamplerTest::RunTest([[maybe_unused]] const FString& Paramete
     TestEqual(TEXT("非有限样本不污染最小值"), Sampler.GetMin(), 10.0);
     TestEqual(TEXT("非有限样本不污染最大值"), Sampler.GetMax(), 20.0);
 
+    {
+        double MultiCapA = -1.0;
+        double MultiCapB = -1.0;
+        {
+            GAME_SCOPED_CPU_TIMER(MultiCaptureTimer, [&MultiCapA, &MultiCapB](double Us) {
+                MultiCapA = Us;
+                MultiCapB = Us * 2.0;
+            });
+            volatile int32 Dummy = 0;
+            for (int32 Index = 0; Index < 100; ++Index) {
+                Dummy += Index;
+            }
+        }
+        TestTrue(TEXT("变参宏正确支持多变量逗号捕获"), MultiCapA >= 0.0 && MultiCapB >= MultiCapA);
+
+        GAME_SCOPED_CPU_TIMER(BareTimer);
+        TestTrue(TEXT("裸计时宏展开后可正常查询流逝微秒"), BareTimer.GetElapsedMicroseconds() >= 0.0);
+        TestTrue(TEXT("GetElapsedCycles 非负"), BareTimer.GetElapsedCycles() >= 0ULL);
+
+        static_assert(sizeof(FCpuStopwatch) == sizeof(uint64), "FCpuStopwatch 必须保持 8 字节紧凑尺寸");
+        FCpuStopwatch Stopwatch;
+        TestTrue(TEXT("FCpuStopwatch GetStartCycles > 0"), Stopwatch.GetStartCycles() > 0ULL);
+        TestTrue(TEXT("FCpuStopwatch GetElapsedMilliseconds >= 0"), Stopwatch.GetElapsedMilliseconds() >= 0.0);
+        Stopwatch.Reset();
+        TestTrue(TEXT("FCpuStopwatch Reset 后 GetElapsedSeconds >= 0"), Stopwatch.GetElapsedSeconds() >= 0.0);
+
+        FNullScopedCpuTimer NullDefaultTimer;
+        FNullScopedCpuTimer NullCallbackTimer([](double) {});
+        TestEqual(TEXT("FNullScopedCpuTimer GetElapsedCycles 恒为 0"), NullDefaultTimer.GetElapsedCycles(), 0ULL);
+        TestEqual(TEXT("FNullScopedCpuTimer GetStartCycles 恒为 0"), NullCallbackTimer.GetStartCycles(), 0ULL);
+        TestEqual(TEXT("FNullScopedCpuTimer GetElapsedSeconds 恒为 0.0"), NullDefaultTimer.GetElapsedSeconds(), 0.0);
+        TestEqual(TEXT("FNullScopedCpuTimer GetElapsedMilliseconds 恒为 0.0"), NullDefaultTimer.GetElapsedMilliseconds(), 0.0);
+        TestEqual(TEXT("FNullScopedCpuTimer GetElapsedMicroseconds 恒为 0.0"), NullDefaultTimer.GetElapsedMicroseconds(), 0.0);
+        NullDefaultTimer.Reset();
+    }
+
     return true;
 }
 

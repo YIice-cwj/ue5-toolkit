@@ -118,6 +118,7 @@ bool FGameConfigWatchTest::RunTest([[maybe_unused]] const FString& Parameters) {
     const TSharedRef<FObserverSubscription> NullSubscription = Registry.WatchConfig<int32>(WatchKey, nullptr);
     TestFalse(TEXT("空回调订阅返回未激活的守卫"), NullSubscription->IsActive());
 
+    AddExpectedErrorPlain(TEXT("类型不匹配：已注册类型 int32，本次期望类型 float"), EAutomationExpectedErrorFlags::Contains, 1);
     FEnsureScope MismatchScope([](const FEnsureHandlerArgs& Args) {
         return FString(Args.Message).Contains(TEXT("float"));
     });
@@ -347,9 +348,8 @@ bool FGameConfigIdempotencyAndVersionTest::RunTest([[maybe_unused]] const FStrin
     TestTrue(TEXT("全局注册表非空"), !Registry.IsEmpty());
     TestTrue(TEXT("已注册配置项总数大于 0"), Registry.Num() > 0);
 
-    TArray<FName> AllKeys;
-    const int32 KeyCount = Registry.GetRegisteredKeys(AllKeys);
-    TestEqual(TEXT("GetRegisteredKeys 返回数量与 Num() 一致"), KeyCount, Registry.Num());
+    const TArray<FName> AllKeys = Registry.GetRegisteredKeys();
+    TestEqual(TEXT("GetRegisteredKeys 返回数量与 Num() 一致"), AllKeys.Num(), Registry.Num());
     TestTrue(TEXT("导出的键列表中包含指定测试键"), AllKeys.Contains(Key));
 
     {
@@ -377,6 +377,50 @@ bool FGameConfigIdempotencyAndVersionTest::RunTest([[maybe_unused]] const FStrin
         TestEqual(TEXT("FConfigPolicy 对 dev.DebugCheat 按 Shipping 开关判定只读"), FConfigPolicy::IsBuiltinReadOnlyKey(FName(TEXT("dev.DebugCheat"))), UE_BUILD_SHIPPING != 0);
         TestEqual(TEXT("FConfigPolicy 对 Dev.LogLevel 按 Shipping 开关判定只读"), FConfigPolicy::IsBuiltinReadOnlyKey(FName(TEXT("Dev.LogLevel"))), UE_BUILD_SHIPPING != 0);
         TestFalse(TEXT("FConfigPolicy 对普通 Gameplay.* 键返回 false"), FConfigPolicy::IsBuiltinReadOnlyKey(FName(TEXT("Gameplay.MaxHp"))));
+
+        TestEqual(TEXT("SetConfig(NAME_None) 返回 RejectedInvalidKey"), RegA.SetConfig<int32>(NAME_None, 1), ESetConfigResult::RejectedInvalidKey);
+        RegA.RegisterConfig<int32>(NAME_None, 1);
+        TestFalse(TEXT("WatchConfig(NAME_None) 返回非活跃订阅"), RegA.WatchConfig<int32>(NAME_None, [](const int32&) {})->IsActive());
+
+        const FName TypedKey(TEXT("UnitTest.Registry.TypeImmutability"));
+        RegA.RegisterConfig<int32>(TypedKey, 100);
+        TestEqual(
+            TEXT("已存在键以不同类型 SetConfig 被拒绝并返回 RejectedTypeMismatch"),
+            RegA.SetConfig<float>(TypedKey, 1.5f),
+            ESetConfigResult::RejectedTypeMismatch
+        );
+        TestEqual(TEXT("类型冲突拒绝后原键值 100 保持完好"), RegA.GetConfig<int32>(TypedKey, -1), 100);
+
+        const TOptional<FConfigRegistry::FConfigVariant> RawFound = RegA.GetRawConfigOptional(TypedKey);
+        const TOptional<FConfigRegistry::FConfigVariant> RawMissing = RegA.GetRawConfigOptional(FName(TEXT("UnitTest.MissingRawKey")));
+        TestTrue(TEXT("GetRawConfigOptional 命中已注册键"), RawFound.IsSet());
+        TestFalse(TEXT("GetRawConfigOptional 未注册键为空"), RawMissing.IsSet());
+
+        FConfigRegistry InheritTarget;
+        const FName DeferredInheritKey(TEXT("UnitTest.Inherit.NotifyKey"));
+        int32 InheritNotifiedValue = 0;
+        const TSharedRef<FObserverSubscription> InheritSub = InheritTarget.WatchConfig<int32>(
+            DeferredInheritKey,
+            [&InheritNotifiedValue](const int32& NewVal) { InheritNotifiedValue = NewVal; }
+        );
+        FConfigRegistry InheritSource;
+        InheritSource.RegisterConfig<int32>(DeferredInheritKey, 77);
+        InheritTarget.InheritFrom(InheritSource);
+        TestEqual(TEXT("InheritFrom 增量继承同时触发已注册订阅通知"), InheritNotifiedValue, 77);
+
+        const FName DeferredMismatchKey(TEXT("UnitTest.Watch.DeferredMismatch"));
+        int32 ValidCallbackCount = 0;
+        const TSharedRef<FObserverSubscription> DeferredWatcher = RegA.WatchConfig<int32>(
+            DeferredMismatchKey,
+            [&ValidCallbackCount](const int32&) { ++ValidCallbackCount; }
+        );
+        {
+            AddExpectedErrorPlain(TEXT("类型不匹配：已注册类型 FString，本次期望类型 int32"), EAutomationExpectedErrorFlags::Contains, 1);
+            FEnsureScope DeferredMismatchEnsure;
+            RegA.RegisterConfig<FString>(DeferredMismatchKey, TEXT("WrongTypeLate"));
+            TestEqual(TEXT("延迟注册错型键触发回调类型不匹配 ensure 告警"), DeferredMismatchEnsure.GetCount(), 1);
+        }
+        TestEqual(TEXT("错型延迟注册不执行原回调"), ValidCallbackCount, 0);
     }
 
     return true;

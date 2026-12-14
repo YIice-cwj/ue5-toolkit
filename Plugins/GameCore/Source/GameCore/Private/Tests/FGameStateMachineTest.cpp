@@ -399,6 +399,105 @@ bool FGameStateMachineStopInExitCallbackTest::RunTest([[maybe_unused]] const FSt
         MoveAssignFsm.ChangeState(ETestActorState::Combat);
         TestEqual(TEXT("进入触发 Reset 的目标态前退出原态 Patrol 一次"), ResetExitCount, 1);
         TestFalse(TEXT("OnEnter 内 Reset() 安全终止状态机并清空状态表"), MoveAssignFsm.IsRunning() || MoveAssignFsm.HasState(ETestActorState::Combat));
+
+        TGameStateMachine<ETestActorState> ClearObsFsm;
+        int32 ObservedChanges = 0;
+        ClearObsFsm.SetOnStateChanged([&ObservedChanges](ETestActorState, ETestActorState) { ++ObservedChanges; });
+        ClearObsFsm.SetOnStateChanged(nullptr);
+        ClearObsFsm.RegisterState(ETestActorState::Idle, {nullptr, nullptr, nullptr});
+        ClearObsFsm.RegisterState(ETestActorState::Patrol, {nullptr, nullptr, nullptr});
+        ClearObsFsm.Start(ETestActorState::Idle);
+        ClearObsFsm.ChangeState(ETestActorState::Patrol);
+        TestEqual(TEXT("SetOnStateChanged(nullptr) 清空观测器后状态变更不触发回调"), ObservedChanges, 0);
+    }
+
+    {
+        TGameStateMachine<ETestActorState> StopRestartFsm;
+        bool bAllowRestartOnExit = true;
+        StopRestartFsm.RegisterState(ETestActorState::Idle, {
+            nullptr,
+            nullptr,
+            [&StopRestartFsm, &bAllowRestartOnExit](ETestActorState) {
+                if (bAllowRestartOnExit) {
+                    bAllowRestartOnExit = false;
+                    StopRestartFsm.Start(ETestActorState::Combat);
+                }
+            }
+        });
+        StopRestartFsm.RegisterState(ETestActorState::Combat, {nullptr, nullptr, nullptr});
+        StopRestartFsm.Start(ETestActorState::Idle);
+        StopRestartFsm.Stop();
+        TestTrue(TEXT("Stop() 的 OnExit 内重启 Start(Combat) 后状态机保持运行"), StopRestartFsm.IsRunning());
+        TestEqual(TEXT("Stop() 的 OnExit 内重启 Start(Combat) 状态精确保持 Combat"), StopRestartFsm.GetCurrentState(), ETestActorState::Combat);
+
+        TGameStateMachine<ETestActorState> ChangeRestartFsm;
+        bool bTriggerStartInChangeExit = true;
+        ChangeRestartFsm.RegisterState(ETestActorState::Idle, {
+            nullptr,
+            nullptr,
+            [&ChangeRestartFsm, &bTriggerStartInChangeExit](ETestActorState) {
+                if (bTriggerStartInChangeExit) {
+                    bTriggerStartInChangeExit = false;
+                    ChangeRestartFsm.Start(ETestActorState::Combat);
+                }
+            }
+        });
+        ChangeRestartFsm.RegisterState(ETestActorState::Patrol, {nullptr, nullptr, nullptr});
+        ChangeRestartFsm.RegisterState(ETestActorState::Combat, {nullptr, nullptr, nullptr});
+        ChangeRestartFsm.Start(ETestActorState::Idle);
+        ChangeRestartFsm.ChangeState(ETestActorState::Patrol);
+        TestEqual(TEXT("ChangeState 的 OnExit 调用 Start(Combat) 后取消待入队 Patrol 并停在 Combat"), ChangeRestartFsm.GetCurrentState(), ETestActorState::Combat);
+
+        TGameStateMachine<ETestActorState> OuterStartFsm;
+        bool bFirstIdleExit = true;
+        OuterStartFsm.RegisterState(ETestActorState::Idle, {
+            nullptr,
+            nullptr,
+            [&OuterStartFsm, &bFirstIdleExit](ETestActorState) {
+                if (bFirstIdleExit) {
+                    bFirstIdleExit = false;
+                    OuterStartFsm.Start(ETestActorState::Patrol);
+                }
+            }
+        });
+        OuterStartFsm.RegisterState(ETestActorState::Patrol, {nullptr, nullptr, nullptr});
+        OuterStartFsm.RegisterState(ETestActorState::Combat, {nullptr, nullptr, nullptr});
+        OuterStartFsm.Start(ETestActorState::Idle);
+        OuterStartFsm.Start(ETestActorState::Combat);
+        TestEqual(TEXT("外层 Start(Combat) 的 OnExit 调用内层 Start(Patrol) 时 Epoch 校验阻止外层覆写为 Combat"), OuterStartFsm.GetCurrentState(), ETestActorState::Patrol);
+
+        TGameStateMachine<ETestActorState> OverflowFsm;
+        int32 QueuePushAttempts = 0;
+        bool bLastPushAccepted = true;
+        OverflowFsm.RegisterState(ETestActorState::Idle, {
+            nullptr,
+            nullptr,
+            [&OverflowFsm, &QueuePushAttempts, &bLastPushAccepted](ETestActorState) {
+                if (QueuePushAttempts == 0) {
+                    for (int32 Index = 0; Index < 20; ++Index) {
+                        ++QueuePushAttempts;
+                        bLastPushAccepted = OverflowFsm.ChangeState((Index % 2 == 0) ? ETestActorState::Combat : ETestActorState::Patrol);
+                    }
+                }
+            }
+        });
+        OverflowFsm.RegisterState(ETestActorState::Patrol, {nullptr, nullptr, nullptr});
+        OverflowFsm.RegisterState(ETestActorState::Combat, {nullptr, nullptr, nullptr});
+        OverflowFsm.Start(ETestActorState::Idle);
+        OverflowFsm.ChangeState(ETestActorState::Patrol);
+        TestFalse(TEXT("嵌套跃迁队列超过上限 16 后追加的 ChangeState 安全返回 false"), bLastPushAccepted);
+
+        TGameStateMachine<ETestActorState> ObsStopFsm;
+        ObsStopFsm.RegisterState(ETestActorState::Idle, {nullptr, nullptr, nullptr});
+        ObsStopFsm.RegisterState(ETestActorState::Patrol, {nullptr, nullptr, nullptr});
+        ObsStopFsm.Start(ETestActorState::Idle);
+        ObsStopFsm.SetOnStateChanged([&ObsStopFsm](ETestActorState, ETestActorState) {
+            ObsStopFsm.Stop();
+        });
+        ObsStopFsm.ChangeState(ETestActorState::Patrol);
+        TestFalse(TEXT("OnStateChanged 回调内调用 Stop() 后状态机安全停止"), ObsStopFsm.IsRunning());
+        ObsStopFsm.Reset();
+        TestFalse(TEXT("Reset() 清空状态后不再运行"), ObsStopFsm.IsRunning());
     }
 
     return true;

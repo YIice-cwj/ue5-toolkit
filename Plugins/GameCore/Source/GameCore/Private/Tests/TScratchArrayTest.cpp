@@ -81,6 +81,11 @@ bool FTScratchArraySelfAliasingTest::RunTest([[maybe_unused]] const FString& Par
 
         Items.Reset();
         TestTrue(TEXT("Reset 后数组为空"), Items.IsEmpty());
+
+        TScratchArray<int32> PodScratch(Scratch, 4);
+        PodScratch.Emplace(42);
+        PodScratch.Reset();
+        TestTrue(TEXT("平凡类型 O(1) Reset 后为空"), PodScratch.IsEmpty());
     }
 
     TestTrue(TEXT("所有构造的非平凡临时对象均正常析构"), FScratchNonTrivialItem::DestructorCount > 0);

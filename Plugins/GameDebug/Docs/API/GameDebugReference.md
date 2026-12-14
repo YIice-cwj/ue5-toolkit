@@ -374,7 +374,7 @@ public:
 #define GAME_DEBUG_SCOPED_TIMER_CHANNEL(ScopeName, ThresholdMs, Channel)
 ```
 
-- **构造**：使用 `FScopedCpuTimer` 记录起始硬件周期；`InThresholdMs <= 0.0` 或非有限值归零，`0.0` 表示总是告警。
+- **构造**：组合使用 `FCpuStopwatch` 记录起始硬件周期；`InThresholdMs <= 0.0` 或非有限值归零，`0.0` 表示总是告警。
 - **析构**：耗时 `>= ThresholdMs` 时经 `LogGameDebug` 与屏幕通道告警；`>= 2x` 阈值为红色，普通超阈为橙色。
 - **裁剪**：`GAME_ENABLE_CPU_PROFILER == 0` 时全部成员与时钟运算移除；`GetElapsedMs()` 恒返回 `0.0`。
 - **宏**：基于 `__COUNTER__` 生成唯一变量名，防同行冲突。

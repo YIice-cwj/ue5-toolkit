@@ -8,7 +8,7 @@
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
 
-#include "Async/FThrottledTickTypes.h"
+#include "Async/FThrottledTickHandle.h"
 #include "Async/FThrottledTickScheduler.h"
 
 #include "UThrottledTickerSubsystem.generated.h"
@@ -62,6 +62,17 @@ public:
     );
 
     /**
+     * @brief 注册无特定宿主绑定的全局预设频率分级节流心跳
+     * @param Rate 预设节流频率档位
+     * @param Callback 心跳回调闭包
+     * @return 可操作句柄
+     */
+    [[nodiscard]] FThrottledTickHandle RegisterTick(
+        EThrottledRate Rate,
+        FThrottledTickCallback Callback
+    );
+
+    /**
      * @brief 注册自定义秒级间隔节流心跳
      * @param Owner 宿主对象弱引用
      * @param IntervalSeconds 间隔秒数（小于等于 0 视为每帧全速更新）
@@ -70,6 +81,17 @@ public:
      */
     [[nodiscard]] FThrottledTickHandle RegisterIntervalTick(
         TWeakObjectPtr<UObject> Owner,
+        float IntervalSeconds,
+        FThrottledTickCallback Callback
+    );
+
+    /**
+     * @brief 注册无特定宿主绑定的全局自定义秒级间隔节流心跳
+     * @param IntervalSeconds 间隔秒数（小于等于 0 视为每帧全速更新）
+     * @param Callback 心跳回调闭包
+     * @return 可操作句柄
+     */
+    [[nodiscard]] FThrottledTickHandle RegisterIntervalTick(
         float IntervalSeconds,
         FThrottledTickCallback Callback
     );
@@ -86,20 +108,6 @@ public:
     void ClearAll();
 
     /**
-     * @brief 获取世界上下文绑定的节流心跳子系统单例
-     * @param WorldContextObject 世界上下文对象
-     * @return 子系统实例引用
-     */
-    [[nodiscard]] static UThrottledTickerSubsystem& Get(const UObject* WorldContextObject);
-
-    /**
-     * @brief 安全获取世界上下文绑定的节流心跳子系统指针（空指针保护）
-     * @param WorldContextObject 世界上下文对象
-     * @return 子系统实例指针，获取失败返回 nullptr
-     */
-    [[nodiscard]] static UThrottledTickerSubsystem* GetPtr(const UObject* WorldContextObject);
-
-    /**
      * @brief 获取底层节流心跳调度内核可变引用
      * @return 节流心跳调度内核引用
      */
@@ -114,6 +122,20 @@ public:
     [[nodiscard]] const FThrottledTickScheduler& GetScheduler() const noexcept {
         return Scheduler;
     }
+
+    /**
+     * @brief 获取世界上下文绑定的节流心跳子系统单例
+     * @param WorldContextObject 世界上下文对象
+     * @return 子系统实例引用
+     */
+    [[nodiscard]] static UThrottledTickerSubsystem& Get(const UObject* WorldContextObject);
+
+    /**
+     * @brief 安全获取世界上下文绑定的节流心跳子系统指针（空指针保护）
+     * @param WorldContextObject 世界上下文对象
+     * @return 子系统实例指针，获取失败返回 nullptr
+     */
+    [[nodiscard]] static UThrottledTickerSubsystem* GetPtr(const UObject* WorldContextObject);
 
 private:
     FThrottledTickScheduler Scheduler;

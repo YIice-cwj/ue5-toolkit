@@ -20,6 +20,7 @@
 | `TVersionedCache<T>::Invalidate` | 精确失效单键 | 可跨线程；键原本未缓存返回 `false` |
 | `TVersionedCache<T>::Reset` | 清空全部状态并自增代次 | 可跨线程；对象不可拷贝、不可移动 |
 | `FCachePolicy::Resolve` | 按业务域解析缓存策略 | 经全局 `FConfigRegistry` 读取；未知策略回退 `Automatic` 并记 Warning |
+| `FCachePolicy::RegisterDomainDefaults` | 幂等注册域策略默认配置键 | 为 `Cache.{Domain}.*` 写入默认配置，空域名忽略并记 Warning |
 | `FLruIndexPool::MarkReferenced` | 读取时原子置热位 | 唯一可在读锁下并发调用的接口 |
 | `FLruIndexPool::Touch` | 置热位并移到链表头 | 需调用方持写锁 |
 | `FLruIndexPool::EvictTail` | 淘汰尾部冷节点 | 需持写锁；链表为空返回 `NAME_None` |
@@ -55,7 +56,7 @@ public:
 | 接口 | 说明 |
 | :--- | :--- |
 | `TVersionedCache(Domain)` | 构造时即调用 `FCachePolicy::Resolve(Domain)` 解析域策略 |
-| `Rebuild(AllKeys, InBuildFn)` | 重建主表；Eager 在锁外构建全量快照，Lazy / LRU 只登记键集 |
+| `Rebuild(AllKeys, InBuildFn)` | 重建主表；Eager 在锁外构建全量快照并释放 `BuildFn` 闭包，Lazy / LRU 只登记键集 |
 | `FindShared(Key)` | 并发安全查找；Lazy / LRU 未命中时锁外单条构建并按代次校验写回 |
 | `Invalidate(Key)` | 精确失效单键；键原本未缓存返回 `false` |
 | `Reset()` | 清空全部状态并使代次自增 |
@@ -123,7 +124,8 @@ struct GAMECORE_API FCachePolicy {
     static constexpr int64 MaxLruCapacity = 1000000;
     static constexpr int64 DefaultLruCapacity = 10000;
 
-    static FCachePolicy Resolve(const FName& Domain);
+    [[nodiscard]] static FCachePolicy Resolve(const FName& Domain);
+    static void RegisterDomainDefaults(const FName& Domain);
     [[nodiscard]] int32 GetClampedLruCapacity() const noexcept;
 
     ECacheStrategy Strategy = ECacheStrategy::Automatic;

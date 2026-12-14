@@ -4,19 +4,20 @@
  */
 
 #include "Async/FGameAsyncTaskHandle.h"
+
 #include "Logging/GameCoreLog.h"
 
 /**
- * @brief 构造绑定底层任务与取消状态的异步任务句柄
+ * @brief 构造绑定底层任务与轻量原子取消标志的异步任务句柄
  * @param InTask 底层 UE Tasks 句柄
- * @param InCancelState 任务级协同取消共享状态
+ * @param InCancelFlag 任务级原子取消标志
  */
 FGameAsyncTaskHandle::FGameAsyncTaskHandle(
     UE::Tasks::FTask InTask,
-    TSharedPtr<FCancellationState> InCancelState
+    TSharedPtr<std::atomic<bool>, ESPMode::ThreadSafe> InCancelFlag
 ) noexcept
     : Task(MoveTemp(InTask))
-    , CancelState(MoveTemp(InCancelState)) {
+    , CancelFlag(MoveTemp(InCancelFlag)) {
 }
 
 /**
@@ -32,7 +33,7 @@ bool FGameAsyncTaskHandle::IsValid() const noexcept {
  * @return 已被取消返回 true
  */
 bool FGameAsyncTaskHandle::IsCancelled() const noexcept {
-    return CancelState.IsValid() && CancelState->IsCancellationRequested();
+    return CancelFlag.IsValid() && CancelFlag->load(std::memory_order_acquire);
 }
 
 /**
@@ -48,10 +49,14 @@ bool FGameAsyncTaskHandle::IsCompleted() const noexcept {
  * @return 首次成功触发取消返回 true
  */
 bool FGameAsyncTaskHandle::Cancel() {
-    if (CancelState.IsValid()) {
-        return CancelState->RequestCancel();
+    if (!CancelFlag.IsValid()) {
+        return false;
     }
-    return false;
+    const bool bFirstCancel = !CancelFlag->exchange(true, std::memory_order_acq_rel);
+    if (bFirstCancel) {
+        GAMECORE_LOG(LogGameCoreAsync, Verbose, TEXT("【Async】FGameAsyncTaskHandle::Cancel 已标记协同取消。"));
+    }
+    return bFirstCancel;
 }
 
 /**

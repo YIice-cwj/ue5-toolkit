@@ -10,24 +10,58 @@ namespace {
 constexpr double ExpDecayLn2 = 0.693147180559945309417;
 
 /**
- * @brief 根据半衰期与帧流逝时间计算 [0, 1] 区间的精确指数衰减插值系数
+ * @brief 检验三维向量的全部分量是否均处于有限数值范围内（同时拦截 NaN 与 ±Inf）
+ * @param Vec 待检向量
+ * @return 三轴均有限返回 true
+ */
+[[nodiscard]] inline bool IsFiniteVector(const FVector& Vec) noexcept {
+    return FMath::IsFinite(Vec.X) && FMath::IsFinite(Vec.Y) && FMath::IsFinite(Vec.Z);
+}
+
+/**
+ * @brief 计算临界阻尼弹簧步进所需的角频率与指数衰减因子
+ * @param SmoothTime 近似平滑时长（秒）
+ * @param Dt 已校验正有限帧间隔（秒）
+ * @param OutOmega 输出自然角频率
+ * @param OutExpFactor 输出泰勒帕德近似衰减系数
+ * @return 若直接大步长瞬时收敛返回 false（外层应直接归位至目标），否则返回 true
+ */
+[[nodiscard]] inline bool ComputeSpringCoefficients(
+    float SmoothTime,
+    double Dt,
+    double& OutOmega,
+    double& OutExpFactor
+) noexcept {
+    const float SafeSmoothTime = FMath::IsFinite(SmoothTime) ? SmoothTime : FGameMath::MinSmoothTime;
+    const double ClampedSmoothTime = static_cast<double>(FMath::Max(FGameMath::MinSmoothTime, SafeSmoothTime));
+    OutOmega = 2.0 / ClampedSmoothTime;
+    const double X = OutOmega * Dt;
+    if (X >= 1000.0) {
+        return false;
+    }
+    const double X2 = X * X;
+    OutExpFactor = 1.0 / (1.0 + X + 0.48 * X2 + 0.235 * X2 * X);
+    return true;
+}
+
+/**
+ * @brief 根据半衰期与帧流逝时间计算 [0.0, 1.0] 区间的精确双精度指数衰减插值系数
  * @param HalfLifeSeconds 误差衰减至一半的半衰期（秒）
  * @param DeltaSeconds 帧流逝时间（秒）
- * @return 指数衰减插值因子
+ * @return 双精度指数衰减插值因子
  */
-inline float ComputeExpDecayFactor(float HalfLifeSeconds, float DeltaSeconds) noexcept {
-    if (!FMath::IsFinite(DeltaSeconds) || DeltaSeconds <= 0.0f) {
-        return 0.0f;
-    }
+[[nodiscard]] inline double ComputeExpDecayFactor(float HalfLifeSeconds, float DeltaSeconds) noexcept {
     if (!FMath::IsFinite(HalfLifeSeconds)) {
-        return 0.0f;
+        return 0.0;
     }
     if (HalfLifeSeconds <= 0.00001f) {
-        return 1.0f;
+        return 1.0;
     }
-    const double Lambda = ExpDecayLn2 / static_cast<double>(HalfLifeSeconds);
-    const double Decay = FMath::Exp(-Lambda * static_cast<double>(DeltaSeconds));
-    return static_cast<float>(FMath::Clamp(1.0 - Decay, 0.0, 1.0));
+    const double Exponent = (ExpDecayLn2 / static_cast<double>(HalfLifeSeconds)) * static_cast<double>(DeltaSeconds);
+    if (Exponent >= 40.0) {
+        return 1.0;
+    }
+    return 1.0 - FMath::Exp(-Exponent);
 }
 
 } // namespace
@@ -54,19 +88,19 @@ FGameMath::FSpringFloatState FGameMath::CriticalSpringDampFloat(
         return FSpringFloatState{SafeTarget, 0.0f};
     }
 
-    const float SafeSmoothTime = FMath::IsFinite(SmoothTime) ? SmoothTime : MinSmoothTime;
-    const float ClampedSmoothTime = FMath::Max(MinSmoothTime, SafeSmoothTime);
-    const float Omega = 2.0f / ClampedSmoothTime;
-    const float X = Omega * DeltaSeconds;
-    const float X2 = X * X;
-    const float ExpFactor = 1.0f / (1.0f + X + 0.48f * X2 + 0.235f * X2 * X);
+    const double Dt = static_cast<double>(DeltaSeconds);
+    double Omega = 0.0;
+    double ExpFactor = 0.0;
+    if (!ComputeSpringCoefficients(SmoothTime, Dt, Omega, ExpFactor)) {
+        return FSpringFloatState{TargetValue, 0.0f};
+    }
 
-    const float DeltaValue = CurrentState.Value - TargetValue;
-    const float Temp = (CurrentState.Velocity + Omega * DeltaValue) * DeltaSeconds;
-    const float NextVelocity = (CurrentState.Velocity - Omega * Temp) * ExpFactor;
-    const float NextValue = TargetValue + (DeltaValue + Temp) * ExpFactor;
+    const double DeltaValue = static_cast<double>(CurrentState.Value) - static_cast<double>(TargetValue);
+    const double Temp = (static_cast<double>(CurrentState.Velocity) + Omega * DeltaValue) * Dt;
+    const double NextVelocity = (static_cast<double>(CurrentState.Velocity) - Omega * Temp) * ExpFactor;
+    const double NextValue = static_cast<double>(TargetValue) + (DeltaValue + Temp) * ExpFactor;
 
-    return FSpringFloatState{NextValue, NextVelocity};
+    return FSpringFloatState{static_cast<float>(NextValue), static_cast<float>(NextVelocity)};
 }
 
 /**
@@ -86,18 +120,17 @@ FGameMath::FSpringVectorState FGameMath::CriticalSpringDampVector(
     if (!FMath::IsFinite(DeltaSeconds) || DeltaSeconds <= 0.0f) {
         return CurrentState;
     }
-    if (CurrentState.Value.ContainsNaN() || CurrentState.Velocity.ContainsNaN() || TargetValue.ContainsNaN()) {
-        const FVector SafeTarget = !TargetValue.ContainsNaN() ? TargetValue : FVector::ZeroVector;
+    if (!IsFiniteVector(CurrentState.Value) || !IsFiniteVector(CurrentState.Velocity) || !IsFiniteVector(TargetValue)) {
+        const FVector SafeTarget = IsFiniteVector(TargetValue) ? TargetValue : FVector::ZeroVector;
         return FSpringVectorState{SafeTarget, FVector::ZeroVector};
     }
 
-    const float SafeSmoothTime = FMath::IsFinite(SmoothTime) ? SmoothTime : MinSmoothTime;
-    const double ClampedSmoothTime = static_cast<double>(FMath::Max(MinSmoothTime, SafeSmoothTime));
     const double Dt = static_cast<double>(DeltaSeconds);
-    const double Omega = 2.0 / ClampedSmoothTime;
-    const double X = Omega * Dt;
-    const double X2 = X * X;
-    const double ExpFactor = 1.0 / (1.0 + X + 0.48 * X2 + 0.235 * X2 * X);
+    double Omega = 0.0;
+    double ExpFactor = 0.0;
+    if (!ComputeSpringCoefficients(SmoothTime, Dt, Omega, ExpFactor)) {
+        return FSpringVectorState{TargetValue, FVector::ZeroVector};
+    }
 
     const FVector DeltaVec = CurrentState.Value - TargetValue;
     const FVector TempVec = (CurrentState.Velocity + DeltaVec * Omega) * Dt;
@@ -154,7 +187,8 @@ float FGameMath::SignedYawDeltaDegrees(const FVector& ForwardDir, const FVector&
 
     const double ForwardLenSq = FlatForward.SizeSquared();
     const double TargetLenSq = FlatTarget.SizeSquared();
-    if (ForwardLenSq <= UE_DOUBLE_SMALL_NUMBER || TargetLenSq <= UE_DOUBLE_SMALL_NUMBER) {
+    if (!FMath::IsFinite(ForwardLenSq) || !FMath::IsFinite(TargetLenSq)
+        || ForwardLenSq <= UE_DOUBLE_SMALL_NUMBER || TargetLenSq <= UE_DOUBLE_SMALL_NUMBER) {
         return 0.0f;
     }
 
@@ -178,7 +212,7 @@ bool FGameMath::IsInVisionCone(
     float MaxDistance,
     float HalfAngleDegrees
 ) noexcept {
-    if (OffsetToTarget.ContainsNaN() || ConeForward.ContainsNaN()
+    if (!IsFiniteVector(OffsetToTarget) || !IsFiniteVector(ConeForward)
         || !FMath::IsFinite(MaxDistance) || !FMath::IsFinite(HalfAngleDegrees)
         || MaxDistance <= 0.0f || HalfAngleDegrees < 0.0f) {
         return false;
@@ -194,18 +228,16 @@ bool FGameMath::IsInVisionCone(
     if (AxisLenSq <= UE_DOUBLE_SMALL_NUMBER) {
         return false;
     }
-    if (DistSq <= UE_DOUBLE_KINDA_SMALL_NUMBER) {
+    if (DistSq <= UE_DOUBLE_SMALL_NUMBER) {
         return true;
     }
-
-    const float ClampedHalfAngle = FMath::Clamp(HalfAngleDegrees, 0.0f, 180.0f);
-    if (ClampedHalfAngle >= 180.0f) {
+    if (HalfAngleDegrees >= 180.0f) {
         return true;
     }
 
     const double InvDistAndAxis = FMath::InvSqrt(DistSq * AxisLenSq);
     const double CosAngle = FVector::DotProduct(ConeForward, OffsetToTarget) * InvDistAndAxis;
-    const double CosThreshold = FMath::Cos(FMath::DegreesToRadians(static_cast<double>(ClampedHalfAngle)));
+    const double CosThreshold = FMath::Cos(FMath::DegreesToRadians(static_cast<double>(HalfAngleDegrees)));
     return CosAngle >= (CosThreshold - 1e-6);
 }
 
@@ -223,20 +255,25 @@ float FGameMath::ExpDecayFloat(
     float HalfLifeSeconds,
     float DeltaSeconds
 ) noexcept {
+    if (!FMath::IsFinite(DeltaSeconds) || DeltaSeconds <= 0.0f) {
+        return FMath::IsFinite(CurrentValue) ? CurrentValue : 0.0f;
+    }
     if (!FMath::IsFinite(TargetValue)) {
         return 0.0f;
     }
     if (!FMath::IsFinite(CurrentValue)) {
         return TargetValue;
     }
-    const float Factor = ComputeExpDecayFactor(HalfLifeSeconds, DeltaSeconds);
-    if (Factor <= 0.0f) {
+    const double Factor = ComputeExpDecayFactor(HalfLifeSeconds, DeltaSeconds);
+    if (Factor <= 0.0) {
         return CurrentValue;
     }
-    if (Factor >= 1.0f) {
+    if (Factor >= 1.0) {
         return TargetValue;
     }
-    return CurrentValue + (TargetValue - CurrentValue) * Factor;
+    const double CurrentD = static_cast<double>(CurrentValue);
+    const double TargetD = static_cast<double>(TargetValue);
+    return static_cast<float>(CurrentD + (TargetD - CurrentD) * Factor);
 }
 
 /**
@@ -253,6 +290,9 @@ float FGameMath::ExpDecayAngleDegrees(
     float HalfLifeSeconds,
     float DeltaSeconds
 ) noexcept {
+    if (!FMath::IsFinite(DeltaSeconds) || DeltaSeconds <= 0.0f) {
+        return FMath::IsFinite(CurrentDegrees) ? FRotator::NormalizeAxis(CurrentDegrees) : 0.0f;
+    }
     if (!FMath::IsFinite(CurrentDegrees) || !FMath::IsFinite(TargetDegrees)) {
         return FMath::IsFinite(TargetDegrees) ? FRotator::NormalizeAxis(TargetDegrees) : 0.0f;
     }
@@ -277,17 +317,20 @@ FVector FGameMath::ExpDecayVector(
     float HalfLifeSeconds,
     float DeltaSeconds
 ) noexcept {
-    if (TargetValue.ContainsNaN()) {
+    if (!FMath::IsFinite(DeltaSeconds) || DeltaSeconds <= 0.0f) {
+        return IsFiniteVector(CurrentValue) ? CurrentValue : FVector::ZeroVector;
+    }
+    if (!IsFiniteVector(TargetValue)) {
         return FVector::ZeroVector;
     }
-    if (CurrentValue.ContainsNaN()) {
+    if (!IsFiniteVector(CurrentValue)) {
         return TargetValue;
     }
-    const float Factor = ComputeExpDecayFactor(HalfLifeSeconds, DeltaSeconds);
-    if (Factor <= 0.0f) {
+    const double Factor = ComputeExpDecayFactor(HalfLifeSeconds, DeltaSeconds);
+    if (Factor <= 0.0) {
         return CurrentValue;
     }
-    if (Factor >= 1.0f) {
+    if (Factor >= 1.0) {
         return TargetValue;
     }
     return CurrentValue + (TargetValue - CurrentValue) * Factor;
@@ -307,18 +350,24 @@ FQuat FGameMath::ExpDecayQuat(
     float HalfLifeSeconds,
     float DeltaSeconds
 ) noexcept {
-    if (TargetValue.ContainsNaN()) {
+    auto IsFiniteQuat = [](const FQuat& Q) noexcept {
+        return FMath::IsFinite(Q.X) && FMath::IsFinite(Q.Y) && FMath::IsFinite(Q.Z) && FMath::IsFinite(Q.W);
+    };
+    if (!FMath::IsFinite(DeltaSeconds) || DeltaSeconds <= 0.0f) {
+        return IsFiniteQuat(CurrentValue) ? CurrentValue.GetNormalized() : FQuat::Identity;
+    }
+    if (!IsFiniteQuat(TargetValue)) {
         return FQuat::Identity;
     }
-    if (CurrentValue.ContainsNaN()) {
+    if (!IsFiniteQuat(CurrentValue)) {
         return TargetValue.GetNormalized();
     }
-    const float Factor = ComputeExpDecayFactor(HalfLifeSeconds, DeltaSeconds);
-    if (Factor <= 0.0f) {
+    const double Factor = ComputeExpDecayFactor(HalfLifeSeconds, DeltaSeconds);
+    if (Factor <= 0.0) {
         return CurrentValue.GetNormalized();
     }
-    if (Factor >= 1.0f) {
+    if (Factor >= 1.0) {
         return TargetValue.GetNormalized();
     }
-    return FQuat::Slerp(CurrentValue.GetNormalized(), TargetValue.GetNormalized(), Factor).GetNormalized();
+    return FQuat::Slerp(CurrentValue.GetNormalized(), TargetValue.GetNormalized(), static_cast<float>(Factor)).GetNormalized();
 }

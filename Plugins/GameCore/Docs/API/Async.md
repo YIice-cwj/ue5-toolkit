@@ -30,7 +30,7 @@
 
 ### `FCancellationToken` / `FCancellationTokenSource`
 
-头文件：`#include "Async/FCancellationToken.h"`、`#include "Async/FCancellationTokenSource.h"`
+头文件：`#include "Async/FCancellationToken.h"`、`#include "Async/FCancellationTokenSource.h"`（底层状态与注销句柄分别独立拆分为 `Async/FCancellationState.h`、`Async/FCancellationTokenRegistration.h`）
 
 ```cpp
 class GAMECORE_API FCancellationToken {
@@ -102,10 +102,17 @@ public:
         TFunction<void()> BackgroundWork
     );
     static void RunOnGameThread(TWeakObjectPtr<UObject> Owner, TFunction<void()> GameThreadWork);
+    static void RunOnGameThread(
+        TWeakObjectPtr<UObject> Owner,
+        FCancellationToken CancellationToken,
+        TFunction<void()> GameThreadWork
+    );
     static void RunOnGameThread(TFunction<void()> GameThreadWork);
+    static void RunOnGameThread(FCancellationToken CancellationToken, TFunction<void()> GameThreadWork);
     static void CancelAllPendingTasks() noexcept;
     [[nodiscard]] static int32 GetInFlightTaskCount() noexcept;
     static bool FlushInFlightTasks(double TimeoutSeconds = 2.0);
+    static void Shutdown();
 };
 
 class GAMECORE_API FGameAsyncTaskHandle {
@@ -116,7 +123,7 @@ public:
     [[nodiscard]] bool IsCompleted() const noexcept;
     bool Cancel();
     void Wait() const;
-    bool WaitWithTimeout(FTimespan Timeout) const;
+    [[nodiscard]] bool WaitWithTimeout(FTimespan Timeout) const;
     bool Stop(FTimespan Timeout = FTimespan::FromSeconds(2.0));
 };
 ```
@@ -169,11 +176,16 @@ public:
     [[nodiscard]] double GetFrameBudgetMilliseconds() const noexcept;
     void SetClockSource(FClockSource InClockSource);
 
-    uint64 EnqueueTask(FOwnerValidator InValidator, FStepTaskCallback StepWork);
-    uint64 EnqueueTask(TWeakObjectPtr<UObject> Owner, FStepTaskCallback StepWork);
-    uint64 EnqueueTask(FStepTaskCallback StepWork);
-    uint64 EnqueueBatch(
+    [[nodiscard]] uint64 EnqueueTask(FOwnerValidator InValidator, FStepTaskCallback StepWork);
+    [[nodiscard]] uint64 EnqueueTask(TWeakObjectPtr<UObject> Owner, FStepTaskCallback StepWork);
+    [[nodiscard]] uint64 EnqueueTask(FStepTaskCallback StepWork);
+    [[nodiscard]] uint64 EnqueueBatch(
         TWeakObjectPtr<UObject> Owner,
+        int32 TotalCount,
+        FBatchIterationCallback PerItemWork,
+        FBatchCompleteCallback OnComplete = nullptr
+    );
+    [[nodiscard]] uint64 EnqueueBatch(
         int32 TotalCount,
         FBatchIterationCallback PerItemWork,
         FBatchCompleteCallback OnComplete = nullptr
@@ -189,10 +201,15 @@ public:
 UCLASS()
 class GAMECORE_API UTimeSlicedTaskSubsystem : public UTickableWorldSubsystem {
 public:
-    FTimeSlicedTaskHandle EnqueueTask(TWeakObjectPtr<UObject> Owner, FStepTaskCallback StepWork);
-    FTimeSlicedTaskHandle EnqueueTask(FStepTaskCallback StepWork);
-    FTimeSlicedTaskHandle EnqueueBatch(
+    [[nodiscard]] FTimeSlicedTaskHandle EnqueueTask(TWeakObjectPtr<UObject> Owner, FStepTaskCallback StepWork);
+    [[nodiscard]] FTimeSlicedTaskHandle EnqueueTask(FStepTaskCallback StepWork);
+    [[nodiscard]] FTimeSlicedTaskHandle EnqueueBatch(
         TWeakObjectPtr<UObject> Owner,
+        int32 TotalCount,
+        FBatchIterationCallback PerItemWork,
+        FBatchCompleteCallback OnComplete = nullptr
+    );
+    [[nodiscard]] FTimeSlicedTaskHandle EnqueueBatch(
         int32 TotalCount,
         FBatchIterationCallback PerItemWork,
         FBatchCompleteCallback OnComplete = nullptr
@@ -236,7 +253,7 @@ FTimeSlicedTaskHandle Handle = Subsystem.EnqueueBatch(
 
 ### `FThrottledTickScheduler` / `UThrottledTickerSubsystem`
 
-头文件：`#include "Async/FThrottledTickScheduler.h"`、`#include "Async/FThrottledTickTypes.h"`、`#include "Async/UThrottledTickerSubsystem.h"`
+头文件：`#include "Async/FThrottledTickScheduler.h"`、`#include "Async/FThrottledTickTypes.h"`、`#include "Async/FThrottledTickHandle.h"`、`#include "Async/UThrottledTickerSubsystem.h"`
 
 | 枚举值 | 数值 | 间隔 |
 | :--- | :---: | :--- |
@@ -253,9 +270,9 @@ public:
     using FOwnerValidator = TFunction<bool()>;
 
     void Tick(float DeltaTime);
-    uint64 RegisterIntervalTick(float IntervalSeconds, FThrottledTickCallback Callback);
-    uint64 RegisterIntervalTick(FOwnerValidator InValidator, float IntervalSeconds, FThrottledTickCallback Callback);
-    uint64 RegisterIntervalTick(TWeakObjectPtr<UObject> Owner, float IntervalSeconds, FThrottledTickCallback Callback);
+    [[nodiscard]] uint64 RegisterIntervalTick(float IntervalSeconds, FThrottledTickCallback Callback);
+    [[nodiscard]] uint64 RegisterIntervalTick(FOwnerValidator InValidator, float IntervalSeconds, FThrottledTickCallback Callback);
+    [[nodiscard]] uint64 RegisterIntervalTick(TWeakObjectPtr<UObject> Owner, float IntervalSeconds, FThrottledTickCallback Callback);
     bool UnregisterTick(uint64 HandleId);
     bool SetTickInterval(uint64 HandleId, float NewIntervalSeconds);
     [[nodiscard]] bool IsTickActive(uint64 HandleId) const;
@@ -270,12 +287,20 @@ public:
 UCLASS()
 class GAMECORE_API UThrottledTickerSubsystem : public UTickableWorldSubsystem {
 public:
-    FThrottledTickHandle RegisterTick(
+    [[nodiscard]] FThrottledTickHandle RegisterTick(
+        EThrottledRate Rate,
+        FThrottledTickCallback Callback
+    );
+    [[nodiscard]] FThrottledTickHandle RegisterTick(
         TWeakObjectPtr<UObject> Owner,
         EThrottledRate Rate,
         FThrottledTickCallback Callback
     );
-    FThrottledTickHandle RegisterIntervalTick(
+    [[nodiscard]] FThrottledTickHandle RegisterIntervalTick(
+        float IntervalSeconds,
+        FThrottledTickCallback Callback
+    );
+    [[nodiscard]] FThrottledTickHandle RegisterIntervalTick(
         TWeakObjectPtr<UObject> Owner,
         float IntervalSeconds,
         FThrottledTickCallback Callback
@@ -318,7 +343,7 @@ Handle.SetRate(EThrottledRate::Rate2Hz);
 
 ### `TGameCoroTask<T>` / `Game::Coro` 挂起原语
 
-头文件：`#include "Async/TGameCoroTask.h"`、`#include "Async/FGameCoroAwaiters.h"`
+头文件：`#include "Async/TGameCoroTask.h"`、`#include "Async/FGameCoroAwaiters.h"`（细粒度按需包含：`Async/FGameCoroBindAwaiter.h`、`Async/TGameCoroGuardedAwaiter.h`、`Async/TGameCoroChildAwaiter.h`、`Async/FWaitSecondsAwaiter.h`、`Async/FWaitUntilAwaiter.h`、`Async/FYieldTimeSliceAwaiter.h`、`Async/FNextFrameAwaiter.h`、`Async/FSwitchToBackgroundAwaiter.h`、`Async/FSwitchToGameThreadAwaiter.h`、`Async/TRunOnBackgroundAwaiter.h`）
 
 ```cpp
 template <typename T = void>
@@ -372,9 +397,9 @@ template <typename TResult>
 | `SwitchToGameThread()` | 后续代码切回 GameThread（已在主线程则直通） | `FGameThreadTaskRunner` |
 | `RunOnBackground<T>(WorkFn)` | 工作线程计算并自动切回发起线程交付结果 | `FGameThreadTaskRunner` |
 
-- **线程**：挂起原语均实现 `SuspendWithGuard` 协议；`SwitchToGameThread` 在 GameThread 上零开销直通，跨线程恢复保证落在目标线程。
+- **线程**：挂起原语均实现 `SuspendWithGuard` 协议；`SwitchToGameThread` 在 GameThread 上零开销直通，跨线程恢复保证落在目标线程；`TChildTaskAwaiter` 若在 GameThread 挂起且子任务在后台完成，会自动切回 GameThread 恢复父协程。
 - **生命周期**：宿主销毁或取消时，挂起点守卫在恢复前二次校验并原地 `destroy()` 协程帧，不执行悬垂续体。
-- **失败语义**：`GetResult()` 在 `Completed` 返回 `Success`；在 `Cancelled` 或宿主失效时返回 `Cancelled (6)`；仍在运行时返回 `InvalidState (7)`。
+- **失败语义**：`GetResult()` / `TakeResult()` 在 `Completed` 返回 `Success`（`TakeResult()` 仅允许消费一次，重复消费返回 `InvalidState (7)`）；在 `Cancelled` 或宿主失效时返回 `Cancelled (6)`；仍在运行时返回 `InvalidState (7)`。
 - **取消时机**：`Cancel()` 在下一个挂起点恢复前拦截；协程首行未执行前需要保护时，应在函数首行 `co_await Game::Coro::BindContext(...)`。
 
 ```cpp
@@ -403,9 +428,9 @@ TGameCoroTask<int32> UMyManager::ProcessAsyncData(FCancellationToken InToken)
 - **工作线程触碰 UObject**：`Run` / `RunOnBackground` 的工作体不得访问 `UObject`、GC 或引擎单例；所有对象交互必须放在 `RunOnGameThread` 续体或切回主线程之后。
 - **取消不中断执行**：`Cancel()` 与取消令牌都是协作式的，仅阻止尚未开始的工作体；执行中的工作体需自行轮询 `IsCancellationRequested()` 退出。
 - **空任务**：空的 `BackgroundWork` 或空的 `FStepTaskCallback` 不会派发；调度器入队失败返回 `0`。
-- **宿主失效**：`Owner` 失效时后台任务不启动、主线程续体静默丢弃、时间切片与节流任务自动摘除，均不产生回调。
+- **宿主失效与空宿主拒绝**：绑定宿主重传入 `nullptr` 或已销毁 `Owner` 时直接拒绝入队（`IsActive() == false` / 返回 `0`）；无需宿主绑定请调用显式无宿主重载；已有宿主销毁后，后台任务不启动、主线程续体静默丢弃、时间切片与节流任务自动摘除。
 - **子系统获取**：`Get()` 在上下文无效时触发断言；可能为空的路径使用 `GetPtr()`。
-- **协程结果**：协程未完成时调用 `GetResult()` 返回 `InvalidState (7)`，不要将其当作成功值使用。
+- **协程结果**：协程未完成或 `TakeResult()` 结果已被移交消费后再次调用，返回 `InvalidState (7)`，不要将其当作成功值使用。
 
 ## 测试与回归
 

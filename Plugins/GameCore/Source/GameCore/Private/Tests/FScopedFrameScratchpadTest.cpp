@@ -58,13 +58,13 @@ bool FScopedFrameScratchpadBasicTest::RunTest([[maybe_unused]] const FString& Pa
         TestNotNull(TEXT("原生分配返回有效指针"), Memory);
         TestEqual(TEXT("16 字节对齐有效"), reinterpret_cast<uintptr_t>(Memory) % 16, static_cast<uintptr_t>(0));
 
-        TArrayView<int32> EmptyArray = Scratch.AllocArray<int32>(0);
+        TArrayView<int32> EmptyArray = Scratch.AllocateArray<int32>(0);
         TestEqual(TEXT("0 长度数组视图为空"), EmptyArray.Num(), 0);
 
-        TArrayView<int32> NegativeArray = Scratch.AllocArray<int32>(-5);
+        TArrayView<int32> NegativeArray = Scratch.AllocateArray<int32>(-5);
         TestEqual(TEXT("负长度数组视图为空"), NegativeArray.Num(), 0);
 
-        TArrayView<int32> ValidArray = Scratch.AllocArray<int32>(10);
+        TArrayView<int32> ValidArray = Scratch.AllocateArray<int32>(10);
         TestEqual(TEXT("有效数组视图长度正确"), ValidArray.Num(), 10);
         TestNotNull(TEXT("有效数组视图数据指针非空"), ValidArray.GetData());
 
@@ -124,6 +124,27 @@ bool FScopedFrameScratchpadTlsTest::RunTest([[maybe_unused]] const FString& Para
     });
 
     TestEqual(TEXT("全部并发线程均成功分配且独立回退"), SuccessCount.load(), TaskCount);
+
+    {
+        FScopedFrameScratchpad BigTls;
+        (void)BigTls.Allocate(600 * 1024, 16);
+    }
+    FScopedFrameScratchpad::ResetThreadLocalArena();
+    TestTrue(
+        TEXT("ResetThreadLocalArena 超双倍基准容量时自动收缩回基准块"),
+        FScopedFrameScratchpad::GetThreadLocalArena().GetTotalCapacityBytes() <= 512 * 1024
+    );
+    FScopedFrameScratchpad::ReleaseThreadLocalArena();
+    TestEqual(
+        TEXT("ReleaseThreadLocalArena 彻底释放线程局部分配器堆块"),
+        FScopedFrameScratchpad::GetThreadLocalArena().GetTotalCapacityBytes(),
+        static_cast<size_t>(0)
+    );
+    {
+        FScopedFrameScratchpad RebuildTls;
+        TestNotNull(TEXT("ReleaseThreadLocalArena 后再次使用 TLS 刮擦池可按需重建"), RebuildTls.Allocate(64));
+    }
+    FScopedFrameScratchpad::ResetThreadLocalArena();
 
     return true;
 }

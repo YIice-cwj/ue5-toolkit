@@ -7,6 +7,7 @@
 
 #include "CoreMinimal.h"
 #include "HAL/CriticalSection.h"
+#include "Templates/Function.h"
 #include "Types/FGameDistId.h"
 
 /**
@@ -17,8 +18,14 @@ public:
     using FClockSource = TFunction<int64()>;
 
     static constexpr int64 DefaultCustomEpoch = 1735689600000LL;
-    static constexpr int32 MaxWaitSpins = 1000;
 
+private:
+    static constexpr int32 MaxWaitSpins = 1000;
+    static constexpr int64 MaxSmallRollbackMs = 5;
+    static constexpr int64 ClockWaitMarginMs = 2;
+    static constexpr double NextMillisWaitBudgetSeconds = 0.002;
+
+public:
     FGameDistIdGenerator() = default;
 
     /**
@@ -47,7 +54,7 @@ public:
     void SetClockSource(FClockSource InClockSource);
 
     /**
-     * @brief 线程安全生成下一个全局单调递增唯一 ID（时钟停滞/回拨且单毫秒序号溢出时推进逻辑毫秒，绝不死锁）
+     * @brief 线程安全生成下一个全局单调递增唯一 ID（区分物理时钟回拨与高并发逻辑借时，全链路持锁零 I/O）
      * @return 分布式唯一 ID（若时间戳为负或超出 41 位上限返回无效 ID）
      */
     [[nodiscard]] FGameDistId NextId();
@@ -64,13 +71,29 @@ public:
      */
     [[nodiscard]] int64 GetCustomEpoch() const noexcept;
 
-    /**
-     * @brief 获取全局默认单例生成器引用
-     * @return 全局单例引用
-     */
-    [[nodiscard]] static FGameDistIdGenerator& Get();
-
 private:
+    /**
+     * @brief 内部诊断日志状态快照（锁内采集，锁外输出，彻底消除持锁 I/O）
+     */
+    struct FGenerateDiagnostics {
+        bool bLogRollback = false;
+        int64 RollbackDriftMs = 0;
+        int64 RollbackPrevPhysical = 0;
+        int64 RollbackObserved = 0;
+        bool bLogInvalidRange = false;
+        bool bLogOverflowExhausted = false;
+        int64 ErrorDelta = 0;
+        bool bLogLogicalBorrow = false;
+        int64 BorrowedDelta = 0;
+    };
+
+    /**
+     * @brief 在已持有 GeneratorLock 的前提下完成时钟校验、回拨缓冲与发号推进
+     * @param OutDiagnostics 输出锁外日志诊断上下文
+     * @return 生成的分布式 ID（越界或耗尽返回无效 ID）
+     */
+    [[nodiscard]] FGameDistId GenerateNextIdLocked(FGenerateDiagnostics& OutDiagnostics);
+
     /**
      * @brief 获取当前绝对 Unix 毫秒时间戳（优先调用注入的自定义时钟源）
      * @return 当前毫秒时间戳
@@ -78,16 +101,33 @@ private:
     [[nodiscard]] int64 GetCurrentTimeMs() const;
 
     /**
+     * @brief 按有界预算轮询等待时钟推进至目标毫秒阈值（物理时钟与自定义时钟共用）
+     * @param TargetDelta 目标相对毫秒阈值
+     * @param RealClockBudgetSeconds 系统物理时钟等待时间上限（秒）
+     * @return 等待结束后的实际观测相对毫秒偏移
+     */
+    [[nodiscard]] int64 WaitForClockUntil(int64 TargetDelta, double RealClockBudgetSeconds) const;
+
+    /**
      * @brief 等待平台或测试时钟推进至下一毫秒（物理时钟超时未推进时自动递增逻辑毫秒防死锁）
      * @param InLastTimestamp 上一次已分配的相对毫秒时间戳
+     * @param OutBorrowedLogical 是否发生了逻辑毫秒借用输出标记
      * @return 推进后的相对毫秒时间戳
      */
-    [[nodiscard]] int64 WaitUntilNextMillis(int64 InLastTimestamp) const;
+    [[nodiscard]] int64 WaitUntilNextMillis(int64 InLastTimestamp, bool& OutBorrowedLogical) const;
+
+public:
+    /**
+     * @brief 获取全局默认单例生成器引用
+     * @return 全局单例引用
+     */
+    [[nodiscard]] static FGameDistIdGenerator& Get();
 
 private:
     mutable FCriticalSection GeneratorLock;
     FClockSource CustomClockSource;
     int64 CustomEpoch = DefaultCustomEpoch;
+    int64 LastPhysicalDelta = -1;
     int64 LastTimestampDelta = -1;
     uint16 NodeId = 0;
     uint16 Sequence = 0;

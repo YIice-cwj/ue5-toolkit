@@ -18,18 +18,9 @@ public:
     using FBatchCompleteCallback = TFunction<void()>;
     using FClockSource = TFunction<double()>;
 
-private:
-    struct FTimedTaskEntry {
-        uint64 TaskId = 0ULL;
-        FOwnerValidator OwnerValidator;
-        FStepTaskCallback StepWork;
-    };
-
-public:
     static constexpr double DefaultFrameBudgetMs = 1.5;
     static constexpr double MinFrameBudgetMs = 0.05;
 
-public:
     FTimeSliceScheduler() = default;
     ~FTimeSliceScheduler() = default;
 
@@ -70,32 +61,32 @@ public:
      * @param StepWork 单步执行闭包（返回 true 继续保留下一轮，返回 false 完成）
      * @return 分配的任务 ID（0 代表入队失败）
      */
-    uint64 EnqueueTask(FOwnerValidator InValidator, FStepTaskCallback StepWork);
+    [[nodiscard]] uint64 EnqueueTask(FOwnerValidator InValidator, FStepTaskCallback StepWork);
 
     /**
-     * @brief 针对 UE5 UObject 弱引用的重载入队接口
+     * @brief 针对 UE5 UObject 弱引用的重载入队接口（宿主为空或已销毁时直接拒绝）
      * @param Owner 宿主对象弱引用
      * @param StepWork 单步执行闭包
-     * @return 分配的任务 ID
+     * @return 分配的任务 ID（宿主无效返回 0）
      */
-    uint64 EnqueueTask(TWeakObjectPtr<UObject> Owner, FStepTaskCallback StepWork);
+    [[nodiscard]] uint64 EnqueueTask(TWeakObjectPtr<UObject> Owner, FStepTaskCallback StepWork);
 
     /**
      * @brief 注册无宿主绑定的全局切片任务
      * @param StepWork 单步执行闭包
      * @return 分配的任务 ID
      */
-    uint64 EnqueueTask(FStepTaskCallback StepWork);
+    [[nodiscard]] uint64 EnqueueTask(FStepTaskCallback StepWork);
 
     /**
-     * @brief 注册定长批量迭代切片任务
+     * @brief 注册定长批量迭代切片任务（宿主为空或已销毁时直接拒绝）
      * @param Owner 宿主对象弱引用
      * @param TotalCount 迭代总项数
      * @param PerItemWork 单项处理闭包
      * @param OnComplete 全部完成回调
-     * @return 分配的任务 ID
+     * @return 分配的任务 ID（宿主无效返回 0）
      */
-    uint64 EnqueueBatch(
+    [[nodiscard]] uint64 EnqueueBatch(
         TWeakObjectPtr<UObject> Owner,
         int32 TotalCount,
         FBatchIterationCallback PerItemWork,
@@ -109,7 +100,7 @@ public:
      * @param OnComplete 全部完成回调
      * @return 分配的任务 ID
      */
-    uint64 EnqueueBatch(
+    [[nodiscard]] uint64 EnqueueBatch(
         int32 TotalCount,
         FBatchIterationCallback PerItemWork,
         FBatchCompleteCallback OnComplete = nullptr
@@ -149,6 +140,12 @@ public:
     }
 
 private:
+    struct FTimedTaskEntry {
+        uint64 TaskId = 0ULL;
+        FOwnerValidator OwnerValidator;
+        FStepTaskCallback StepWork;
+    };
+
     /**
      * @brief 当已消费队头偏移量达到压缩阈值时原地搬移未消费区间以回收内存
      */

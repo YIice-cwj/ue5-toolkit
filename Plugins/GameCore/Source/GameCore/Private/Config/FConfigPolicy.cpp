@@ -5,9 +5,9 @@
 
 #include "Config/FConfigPolicy.h"
 
-#include "Config/GameCompileSwitches.h"
 #include "Misc/StringBuilder.h"
-#include "String/Find.h"
+
+#include "Config/GameCompileSwitches.h"
 
 /**
  * @brief 判定指定键名在当前编译开关与运行时环境下是否属于固有只读键（大小写不敏感匹配）
@@ -18,11 +18,11 @@ bool FConfigPolicy::IsBuiltinReadOnlyKey(FName Name) noexcept {
     TStringBuilder<128> KeyBuilder;
     Name.AppendString(KeyBuilder);
     const FStringView KeyText = KeyBuilder.ToView();
-    if (UE::String::FindFirst(KeyText, TEXT("Env."), ESearchCase::IgnoreCase) == 0) {
+    if (KeyText.StartsWith(TEXT("Env."), ESearchCase::IgnoreCase)) {
         return true;
     }
     if constexpr (UE_BUILD_SHIPPING != 0) {
-        if (UE::String::FindFirst(KeyText, TEXT("Dev."), ESearchCase::IgnoreCase) == 0) {
+        if (KeyText.StartsWith(TEXT("Dev."), ESearchCase::IgnoreCase)) {
             return true;
         }
     }

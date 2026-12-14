@@ -6,7 +6,6 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Math/UnrealMathUtility.h"
 #include "Types/GameHashUtils.h"
 
 /**
@@ -18,8 +17,6 @@
  * 3. 配合 FFastTagDictionary 提供 FName 动态字典映射（跨进程同步场景须在启动期按固定顺序预注册标签）。
  */
 struct GAMECORE_API FFastTagBitmask {
-    uint64 Value = 0ULL;
-
     constexpr FFastTagBitmask() = default;
 
     /**
@@ -248,4 +245,6 @@ struct GAMECORE_API FFastTagBitmask {
         Ar << InMask.Value;
         return Ar;
     }
+
+    uint64 Value = 0ULL;
 };

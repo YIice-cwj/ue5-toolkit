@@ -4,6 +4,7 @@
  */
 
 #include "Memory/FLinearArena.h"
+
 #include "Logging/GameCoreLog.h"
 
 namespace {
@@ -18,6 +19,20 @@ inline size_t AlignUp(size_t InValue, size_t InAlignment) noexcept {
     return (InValue + (InAlignment - 1)) & ~(InAlignment - 1);
 }
 
+/**
+ * @brief 计算指定内存块内下一个满足对齐要求的偏移量
+ * @param RawBase 块基址
+ * @param Cursor 当前游标
+ * @param InAlignment 对齐边界（2 的幂）
+ * @return 对齐后的块内偏移量
+ */
+inline size_t ComputeAlignedChunkOffset(const uint8* Buffer, size_t Cursor, size_t InAlignment) noexcept {
+    const uintptr_t RawBase = reinterpret_cast<uintptr_t>(Buffer);
+    const uintptr_t CurrentAddress = RawBase + Cursor;
+    const uintptr_t AlignedAddress = (CurrentAddress + (InAlignment - 1)) & ~(InAlignment - 1);
+    return static_cast<size_t>(AlignedAddress - RawBase);
+}
+
 }  // namespace
 
 /**
@@ -26,20 +41,9 @@ inline size_t AlignUp(size_t InValue, size_t InAlignment) noexcept {
  */
 FLinearArena::FLinearArena(size_t InDefaultChunkSize)
     : DefaultChunkSize(FMath::Max<size_t>(InDefaultChunkSize, MinChunkSizeBytes))
-    , FirstChunk(new FMemoryChunk(DefaultChunkSize, nullptr))
-    , CurrentChunk(FirstChunk)
+    , FirstChunk(MakeUnique<FMemoryChunk>(DefaultChunkSize))
+    , CurrentChunk(FirstChunk.Get())
     , DestructorHead(nullptr) {
-    if (FirstChunk != nullptr && FirstChunk->Buffer == nullptr) {
-        GAMECORE_LOG(
-            LogGameCoreMemory,
-            Error,
-            TEXT("【Memory】FLinearArena 构造初始内存块 (%llu 字节) 失败：系统内存不足。"),
-            static_cast<uint64>(DefaultChunkSize)
-        );
-        delete FirstChunk;
-        FirstChunk = nullptr;
-        CurrentChunk = nullptr;
-    }
 }
 
 /**
@@ -51,17 +55,7 @@ FLinearArena::~FLinearArena() {
         TEXT("【Memory】FLinearArena 析构时仍有 %d 个活跃 FScopeMarker 未释放。"),
         ActiveMarkerStack.Num()
     );
-    Reset();
-
-    FMemoryChunk* Node = FirstChunk;
-    while (Node != nullptr) {
-        FMemoryChunk* Next = Node->NextChunk;
-        delete Node;
-        Node = Next;
-    }
-
-    FirstChunk = nullptr;
-    CurrentChunk = nullptr;
+    ReleaseAllChunks();
 }
 
 /**
@@ -70,7 +64,7 @@ FLinearArena::~FLinearArena() {
  */
 FLinearArena::FLinearArena(FLinearArena&& Other) noexcept
     : DefaultChunkSize(FMath::Max<size_t>(Other.DefaultChunkSize, MinChunkSizeBytes))
-    , FirstChunk(Other.FirstChunk)
+    , FirstChunk(MoveTemp(Other.FirstChunk))
     , CurrentChunk(Other.CurrentChunk)
     , DestructorHead(Other.DestructorHead)
     , NextMarkerId(Other.NextMarkerId)
@@ -81,7 +75,6 @@ FLinearArena::FLinearArena(FLinearArena&& Other) noexcept
         ActiveMarkerStack.Num()
     );
     Other.DefaultChunkSize = MinChunkSizeBytes;
-    Other.FirstChunk = nullptr;
     Other.CurrentChunk = nullptr;
     Other.DestructorHead = nullptr;
     Other.NextMarkerId = 0;
@@ -99,24 +92,16 @@ FLinearArena& FLinearArena::operator=(FLinearArena&& Other) noexcept {
             ActiveMarkerStack.IsEmpty() && Other.ActiveMarkerStack.IsEmpty(),
             TEXT("【Memory】禁止在存在活跃 FScopeMarker 时移动赋值 FLinearArena。")
         );
-        Reset();
-
-        FMemoryChunk* Node = FirstChunk;
-        while (Node != nullptr) {
-            FMemoryChunk* Next = Node->NextChunk;
-            delete Node;
-            Node = Next;
-        }
+        ReleaseAllChunks();
 
         DefaultChunkSize = FMath::Max<size_t>(Other.DefaultChunkSize, MinChunkSizeBytes);
-        FirstChunk = Other.FirstChunk;
+        FirstChunk = MoveTemp(Other.FirstChunk);
         CurrentChunk = Other.CurrentChunk;
         DestructorHead = Other.DestructorHead;
         NextMarkerId = Other.NextMarkerId;
         ActiveMarkerStack = MoveTemp(Other.ActiveMarkerStack);
 
         Other.DefaultChunkSize = MinChunkSizeBytes;
-        Other.FirstChunk = nullptr;
         Other.CurrentChunk = nullptr;
         Other.DestructorHead = nullptr;
         Other.NextMarkerId = 0;
@@ -129,7 +114,7 @@ FLinearArena& FLinearArena::operator=(FLinearArena&& Other) noexcept {
  * @brief 分配指定大小与对齐的连续原生内存
  * @param InSize 期望申请的字节数
  * @param InAlignment 对齐字节数（必须为 2 的幂且不超过 2^30）
- * @return 内存块起始地址，入参非法、容量为 0 或系统 OOM 时返回 nullptr
+ * @return 内存块起始地址，入参非法或溢出时返回 nullptr
  */
 void* FLinearArena::Allocate(size_t InSize, size_t InAlignment) {
     constexpr size_t MaxSupportedAlignment = static_cast<size_t>(1) << 30;
@@ -140,15 +125,8 @@ void* FLinearArena::Allocate(size_t InSize, size_t InAlignment) {
         return nullptr;
     }
 
-    auto ComputeAlignedOffset = [InAlignment](const FMemoryChunk* Chunk) -> size_t {
-        const uintptr_t RawBase = reinterpret_cast<uintptr_t>(Chunk->Buffer);
-        const uintptr_t CurrentAddress = RawBase + Chunk->Cursor;
-        const uintptr_t AlignedAddress = (CurrentAddress + (InAlignment - 1)) & ~(InAlignment - 1);
-        return static_cast<size_t>(AlignedAddress - RawBase);
-    };
-
     if (CurrentChunk != nullptr) {
-        const size_t AlignedOffset = ComputeAlignedOffset(CurrentChunk);
+        const size_t AlignedOffset = ComputeAlignedChunkOffset(CurrentChunk->Buffer, CurrentChunk->Cursor, InAlignment);
         if (AlignedOffset <= CurrentChunk->Capacity && InSize <= (CurrentChunk->Capacity - AlignedOffset)) {
             uint8* ResultPtr = CurrentChunk->Buffer + AlignedOffset;
             CurrentChunk->Cursor = AlignedOffset + InSize;
@@ -157,65 +135,57 @@ void* FLinearArena::Allocate(size_t InSize, size_t InAlignment) {
     }
 
     const size_t AlignedSize = AlignUp(InSize, InAlignment);
-    if (AlignedSize < InSize || AlignedSize > (SIZE_MAX - InAlignment)) {
+    if (AlignedSize > (SIZE_MAX - InAlignment)) {
         return nullptr;
     }
+
+    if (CurrentChunk != nullptr && CurrentChunk->NextChunk.IsValid()) {
+        FMemoryChunk* Prev = CurrentChunk;
+        while (FMemoryChunk* Candidate = Prev->NextChunk.Get()) {
+            Candidate->Cursor = 0;
+            const size_t CandidateAlignedOffset = ComputeAlignedChunkOffset(Candidate->Buffer, 0, InAlignment);
+            if (CandidateAlignedOffset <= Candidate->Capacity && InSize <= (Candidate->Capacity - CandidateAlignedOffset)) {
+                if (Prev != CurrentChunk) {
+                    TUniquePtr<FMemoryChunk> Extracted = MoveTemp(Prev->NextChunk);
+                    Prev->NextChunk = MoveTemp(Extracted->NextChunk);
+                    Extracted->NextChunk = MoveTemp(CurrentChunk->NextChunk);
+                    CurrentChunk->NextChunk = MoveTemp(Extracted);
+                }
+                CurrentChunk = CurrentChunk->NextChunk.Get();
+                uint8* ResultPtr = CurrentChunk->Buffer + CandidateAlignedOffset;
+                CurrentChunk->Cursor = CandidateAlignedOffset + InSize;
+                return ResultPtr;
+            }
+            Prev = Candidate;
+        }
+    }
+
     const size_t MinimumCapacity = AlignedSize + InAlignment;
     const size_t EffectiveDefaultChunk = FMath::Max<size_t>(DefaultChunkSize, MinChunkSizeBytes);
     const size_t NextChunkCapacity = FMath::Max(EffectiveDefaultChunk, MinimumCapacity);
 
-    if (CurrentChunk != nullptr && CurrentChunk->NextChunk != nullptr) {
-        const size_t CandidateAlignedOffset = ComputeAlignedOffset(CurrentChunk->NextChunk);
-        if (CandidateAlignedOffset <= CurrentChunk->NextChunk->Capacity &&
-            InSize <= (CurrentChunk->NextChunk->Capacity - CandidateAlignedOffset) &&
-            CurrentChunk->NextChunk->Capacity >= NextChunkCapacity) {
-            CurrentChunk = CurrentChunk->NextChunk;
-            CurrentChunk->Cursor = 0;
-            const size_t AlignedOffset = ComputeAlignedOffset(CurrentChunk);
-            uint8* ResultPtr = CurrentChunk->Buffer + AlignedOffset;
-            CurrentChunk->Cursor = AlignedOffset + InSize;
-            return ResultPtr;
-        }
-
-        FMemoryChunk* StaleHead = CurrentChunk->NextChunk;
-        while (StaleHead != nullptr) {
-            FMemoryChunk* Next = StaleHead->NextChunk;
-            delete StaleHead;
-            StaleHead = Next;
-        }
-        CurrentChunk->NextChunk = nullptr;
-    }
-
-    FMemoryChunk* NewChunk = new FMemoryChunk(NextChunkCapacity, nullptr, InAlignment);
-    if (NewChunk == nullptr || NewChunk->Buffer == nullptr) {
-        GAMECORE_LOG(
-            LogGameCoreMemory,
-            Error,
-            TEXT("【Memory】FLinearArena::Allocate 分配新块 (%llu 字节) 失败：系统内存耗尽。"),
-            static_cast<uint64>(NextChunkCapacity)
-        );
-        delete NewChunk;
-        return nullptr;
-    }
+    TUniquePtr<FMemoryChunk> NewChunk = MakeUnique<FMemoryChunk>(NextChunkCapacity, InAlignment);
     if (CurrentChunk != nullptr) {
-        CurrentChunk->NextChunk = NewChunk;
+        NewChunk->NextChunk = MoveTemp(CurrentChunk->NextChunk);
+        CurrentChunk->NextChunk = MoveTemp(NewChunk);
+        CurrentChunk = CurrentChunk->NextChunk.Get();
     } else {
-        FirstChunk = NewChunk;
+        FirstChunk = MoveTemp(NewChunk);
+        CurrentChunk = FirstChunk.Get();
     }
-    CurrentChunk = NewChunk;
 
-    const size_t AlignedOffset = ComputeAlignedOffset(CurrentChunk);
+    const size_t AlignedOffset = ComputeAlignedChunkOffset(CurrentChunk->Buffer, 0, InAlignment);
     uint8* ResultPtr = CurrentChunk->Buffer + AlignedOffset;
     CurrentChunk->Cursor = AlignedOffset + InSize;
     return ResultPtr;
 }
 
 /**
- * @brief 重置整个分配器状态（执行所有非平凡析构并重置游标，同时使此前未销毁的 FScopeMarker 安全失效）
+ * @brief 重置整个分配器状态（执行所有非平凡析构并重置游标，保留块池复用，同时使此前未销毁的 FScopeMarker 安全失效）
  */
 void FLinearArena::Reset() {
     ActiveMarkerStack.Reset();
-    RewindTo(FirstChunk, 0, nullptr);
+    RewindTo(FirstChunk.Get(), 0, nullptr);
 }
 
 /**
@@ -225,12 +195,19 @@ void FLinearArena::Shrink() {
     if (CurrentChunk == nullptr) {
         return;
     }
-    FMemoryChunk* Tail = CurrentChunk->NextChunk;
-    CurrentChunk->NextChunk = nullptr;
-    while (Tail != nullptr) {
-        FMemoryChunk* Next = Tail->NextChunk;
-        delete Tail;
-        Tail = Next;
+    ReleaseChunkChain(CurrentChunk->NextChunk);
+}
+
+/**
+ * @brief 执行析构链并彻底归还所有底层堆块至操作系统
+ */
+void FLinearArena::ReleaseAllChunks() {
+    const size_t ReleasedCapacity = GetTotalCapacityBytes();
+    Reset();
+    ReleaseChunkChain(FirstChunk);
+    CurrentChunk = nullptr;
+    if (ReleasedCapacity > 0) {
+        GAMECORE_LOG(LogGameCoreMemory, Verbose, TEXT("【Memory】FLinearArena::ReleaseAllChunks 已释放全部堆块（共 %llu 字节）。"), static_cast<uint64>(ReleasedCapacity));
     }
 }
 
@@ -248,13 +225,13 @@ FLinearArena::FScopeMarker FLinearArena::CreateScopeMarker() {
  */
 size_t FLinearArena::GetTotalAllocatedBytes() const noexcept {
     size_t TotalAllocated = 0;
-    const FMemoryChunk* Node = FirstChunk;
+    const FMemoryChunk* Node = FirstChunk.Get();
     while (Node != nullptr) {
         TotalAllocated += Node->Cursor;
         if (Node == CurrentChunk) {
             break;
         }
-        Node = Node->NextChunk;
+        Node = Node->NextChunk.Get();
     }
     return TotalAllocated;
 }
@@ -265,32 +242,35 @@ size_t FLinearArena::GetTotalAllocatedBytes() const noexcept {
  */
 size_t FLinearArena::GetTotalCapacityBytes() const noexcept {
     size_t TotalCapacity = 0;
-    const FMemoryChunk* Node = FirstChunk;
+    const FMemoryChunk* Node = FirstChunk.Get();
     while (Node != nullptr) {
         TotalCapacity += Node->Capacity;
-        Node = Node->NextChunk;
+        Node = Node->NextChunk.Get();
     }
     return TotalCapacity;
 }
 
 /**
- * @brief 注册非平凡析构回调节点
+ * @brief 在分配器内预分配一个析构链表节点
+ * @return 析构节点指针
+ */
+FLinearArena::FDestructorNode* FLinearArena::AllocateDestructorNode() {
+    void* NodeMemory = Allocate(sizeof(FDestructorNode), alignof(FDestructorNode));
+    check(NodeMemory != nullptr);
+    return static_cast<FDestructorNode*>(NodeMemory);
+}
+
+/**
+ * @brief 填充并挂载析构节点至链表头部
+ * @param InNode 待挂载节点指针
  * @param InDestructorFunc 析构函数指针
  * @param InObjectPtr 目标对象指针
  */
-void FLinearArena::RegisterDestructor(void (*InDestructorFunc)(void*), void* InObjectPtr) {
-    if (InDestructorFunc == nullptr || InObjectPtr == nullptr) {
-        return;
-    }
-
-    void* NodeMemory = Allocate(sizeof(FDestructorNode), alignof(FDestructorNode));
-    check(NodeMemory != nullptr);
-
-    FDestructorNode* NewNode = static_cast<FDestructorNode*>(NodeMemory);
-    NewNode->DestructorFunc = InDestructorFunc;
-    NewNode->ObjectPtr = InObjectPtr;
-    NewNode->NextNode = DestructorHead;
-    DestructorHead = NewNode;
+void FLinearArena::LinkDestructorNode(FDestructorNode* InNode, void (*InDestructorFunc)(void*), void* InObjectPtr) noexcept {
+    InNode->DestructorFunc = InDestructorFunc;
+    InNode->ObjectPtr = InObjectPtr;
+    InNode->NextNode = DestructorHead;
+    DestructorHead = InNode;
 }
 
 /**
@@ -303,13 +283,11 @@ void FLinearArena::RewindTo(FMemoryChunk* TargetChunk, size_t TargetCursor, FDes
     while (DestructorHead != TargetDestructorNode && DestructorHead != nullptr) {
         FDestructorNode* CurrentNode = DestructorHead;
         DestructorHead = CurrentNode->NextNode;
-        if (CurrentNode->DestructorFunc != nullptr && CurrentNode->ObjectPtr != nullptr) {
-            CurrentNode->DestructorFunc(CurrentNode->ObjectPtr);
-        }
+        CurrentNode->DestructorFunc(CurrentNode->ObjectPtr);
     }
 
     if (TargetChunk == nullptr) {
-        TargetChunk = FirstChunk;
+        TargetChunk = FirstChunk.Get();
         TargetCursor = 0;
     }
 
@@ -317,10 +295,10 @@ void FLinearArena::RewindTo(FMemoryChunk* TargetChunk, size_t TargetCursor, FDes
     if (CurrentChunk != nullptr) {
         CurrentChunk->Cursor = TargetCursor;
 
-        FMemoryChunk* Subsequent = CurrentChunk->NextChunk;
+        FMemoryChunk* Subsequent = CurrentChunk->NextChunk.Get();
         while (Subsequent != nullptr) {
             Subsequent->Cursor = 0;
-            Subsequent = Subsequent->NextChunk;
+            Subsequent = Subsequent->NextChunk.Get();
         }
     }
 }
@@ -349,6 +327,17 @@ void FLinearArena::PopAndRewindMarker(
 
     ActiveMarkerStack.SetNum(FoundIndex, EAllowShrinking::No);
     RewindTo(TargetChunk, TargetCursor, TargetDestructorNode);
+}
+
+/**
+ * @brief 以迭代方式释放指定唯一指针链表头承载的全部块，避免深链析构栈溢出
+ * @param InChainHead 待释放的链表头（引用置空）
+ */
+void FLinearArena::ReleaseChunkChain(TUniquePtr<FMemoryChunk>& InChainHead) noexcept {
+    while (InChainHead.IsValid()) {
+        TUniquePtr<FMemoryChunk> Next = MoveTemp(InChainHead->NextChunk);
+        InChainHead = MoveTemp(Next);
+    }
 }
 
 /**

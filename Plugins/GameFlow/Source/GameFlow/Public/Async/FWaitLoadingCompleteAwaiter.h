@@ -60,7 +60,7 @@ public:
      * @brief 挂起协程并建立加载完成、子系统销毁中止、定时超时、取消令牌与协程自身取消五路联动监听
      * @param InGuard 挂起点协程帧安全守卫
      */
-    void SuspendWithGuard(TSharedRef<Game::Coro::FGameCoroSuspensionGuard, ESPMode::ThreadSafe> InGuard);
+    void SuspendWithGuard(TSharedRef<FGameCoroSuspensionGuard, ESPMode::ThreadSafe> InGuard);
 
     /**
      * @brief 提取等待结果

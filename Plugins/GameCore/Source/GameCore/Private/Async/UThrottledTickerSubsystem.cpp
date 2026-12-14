@@ -60,6 +60,21 @@ FThrottledTickHandle UThrottledTickerSubsystem::RegisterTick(
 }
 
 /**
+ * @brief 注册无特定宿主绑定的全局预设频率分级节流心跳
+ * @param Rate 预设节流频率档位
+ * @param Callback 心跳回调闭包
+ * @return 可操作句柄
+ */
+FThrottledTickHandle UThrottledTickerSubsystem::RegisterTick(
+    EThrottledRate Rate,
+    FThrottledTickCallback Callback) {
+    return RegisterIntervalTick(
+        FThrottledTickScheduler::RateToIntervalSeconds(Rate),
+        MoveTemp(Callback)
+    );
+}
+
+/**
  * @brief 注册自定义秒级间隔节流心跳
  * @param Owner 宿主对象弱引用
  * @param IntervalSeconds 间隔秒数（小于等于 0 视为每帧全速更新）
@@ -71,6 +86,19 @@ FThrottledTickHandle UThrottledTickerSubsystem::RegisterIntervalTick(
     float IntervalSeconds,
     FThrottledTickCallback Callback) {
     const uint64 AllocatedId = Scheduler.RegisterIntervalTick(MoveTemp(Owner), IntervalSeconds, MoveTemp(Callback));
+    return (AllocatedId != 0ULL) ? FThrottledTickHandle(this, AllocatedId) : FThrottledTickHandle();
+}
+
+/**
+ * @brief 注册无特定宿主绑定的全局自定义秒级间隔节流心跳
+ * @param IntervalSeconds 间隔秒数（小于等于 0 视为每帧全速更新）
+ * @param Callback 心跳回调闭包
+ * @return 可操作句柄
+ */
+FThrottledTickHandle UThrottledTickerSubsystem::RegisterIntervalTick(
+    float IntervalSeconds,
+    FThrottledTickCallback Callback) {
+    const uint64 AllocatedId = Scheduler.RegisterIntervalTick(IntervalSeconds, MoveTemp(Callback));
     return (AllocatedId != 0ULL) ? FThrottledTickHandle(this, AllocatedId) : FThrottledTickHandle();
 }
 

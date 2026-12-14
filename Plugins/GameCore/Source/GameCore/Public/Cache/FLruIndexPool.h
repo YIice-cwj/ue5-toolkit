@@ -10,9 +10,44 @@
 #include <atomic>
 
 /**
- * @brief 基于连续数组的高性能 LRU 索引链管理器（融合 Clock 二次机会原子热度标记，支持并发读锁下零写锁竞争记录访问热度）
+ * @brief 基于连续数组的高性能 LRU 索引链管理器（非线程安全，融合 Clock 二次机会原子热度标记以配合外层读写锁）
  */
 struct FLruIndexPool {
+private:
+    /**
+     * @brief LRU 索引池节点
+     */
+    struct FLruNode {
+        /**
+         * @brief 按指定键构造未挂链新节点
+         * @param InKey 缓存键
+         */
+        explicit FLruNode(FName InKey) noexcept
+            : Key(InKey) {
+        }
+
+        FLruNode(FLruNode&& Other) = delete;
+        FLruNode& operator=(FLruNode&& Other) = delete;
+        FLruNode(const FLruNode&) = delete;
+        FLruNode& operator=(const FLruNode&) = delete;
+
+        /**
+         * @brief 复用槽位时重置节点字段
+         * @param InKey 新缓存键
+         */
+        void ResetFields(FName InKey) noexcept {
+            Key = InKey;
+            Prev = INDEX_NONE;
+            Next = INDEX_NONE;
+            HotBit.store(0, std::memory_order_relaxed);
+        }
+
+        FName Key;
+        int32 Prev = INDEX_NONE;
+        int32 Next = INDEX_NONE;
+        mutable std::atomic<int32> HotBit{0};
+    };
+
 public:
     /**
      * @brief 重置并清空索引池状态与所有节点链表
@@ -100,7 +135,7 @@ public:
      * @param NodeIdx 节点在 Pool 中的索引
      */
     void MarkReferencedByIndex(int32 NodeIdx) const noexcept {
-        if (Pool.IsValidIndex(NodeIdx)) {
+        if (Pool.IsValidIndex(NodeIdx) && !Pool[NodeIdx].Key.IsNone()) {
             if (Pool[NodeIdx].HotBit.load(std::memory_order_relaxed) == 0) {
                 Pool[NodeIdx].HotBit.store(1, std::memory_order_relaxed);
             }
@@ -125,7 +160,7 @@ public:
      * @param NodeIdx 节点池索引
      */
     void TouchByIndex(int32 NodeIdx) {
-        if (!Pool.IsValidIndex(NodeIdx)) {
+        if (!Pool.IsValidIndex(NodeIdx) || Pool[NodeIdx].Key.IsNone()) {
             return;
         }
         Pool[NodeIdx].HotBit.store(1, std::memory_order_relaxed);
@@ -147,11 +182,14 @@ public:
     }
 
     /**
-     * @brief 为新键分配槽位并立即压入活跃链表头部（保证槽位与链表状态原子同步）
-     * @param Key 新增条目的缓存键
-     * @return 分配到的节点在 Pool 中的索引
+     * @brief 为新键分配槽位并立即压入活跃链表头部（保证槽位与链表状态同步）
+     * @param Key 新增条目的缓存键（NAME_None 为保留空闲哨兵，直接拒绝并返回 INDEX_NONE）
+     * @return 分配到的节点在 Pool 中的索引，键无效返回 INDEX_NONE
      */
-    int32 PushHead(FName Key) {
+    [[nodiscard]] int32 PushHead(FName Key) {
+        if (Key.IsNone()) {
+            return INDEX_NONE;
+        }
         int32 NodeIdx = INDEX_NONE;
         if (const int32* FoundIdx = KeyToNode.Find(Key)) {
             NodeIdx = *FoundIdx;
@@ -182,11 +220,7 @@ public:
             const int32 NodeIdx = *FoundIdx;
             RemoveFromChain(NodeIdx);
             KeyToNode.Remove(Key);
-            Pool[NodeIdx].Key = NAME_None;
-            Pool[NodeIdx].Prev = INDEX_NONE;
-            Pool[NodeIdx].Next = FreeHead;
-            Pool[NodeIdx].HotBit.store(0, std::memory_order_relaxed);
-            FreeHead = NodeIdx;
+            RecycleNode(NodeIdx);
             return true;
         }
         return false;
@@ -196,7 +230,7 @@ public:
      * @brief 淘汰并回收尾部最久未访问的节点（若尾部节点持有并发读命中的二次机会热度位，则清零热度位并晋升至链表头继续扫描）
      * @return 被淘汰节点的键名；若链表为空则返回 NAME_None
      */
-    FName EvictTail() {
+    [[nodiscard]] FName EvictTail() {
         if (Tail == INDEX_NONE) {
             return NAME_None;
         }
@@ -219,76 +253,23 @@ public:
 
         RemoveFromChain(EvictedIdx);
         KeyToNode.Remove(EvictedKey);
-
-        Pool[EvictedIdx].Key = NAME_None;
-        Pool[EvictedIdx].Prev = INDEX_NONE;
-        Pool[EvictedIdx].Next = FreeHead;
-        Pool[EvictedIdx].HotBit.store(0, std::memory_order_relaxed);
-        FreeHead = EvictedIdx;
+        RecycleNode(EvictedIdx);
 
         return EvictedKey;
     }
 
 private:
     /**
-     * @brief LRU 索引池节点
+     * @brief 清理并回收指定节点槽位到空闲链表头
+     * @param NodeIdx 待回收节点池索引
      */
-    struct FLruNode {
-        FName Key;
-        int32 Prev = INDEX_NONE;
-        int32 Next = INDEX_NONE;
-        mutable std::atomic<int32> HotBit{0};
-
-        FLruNode() = default;
-
-        /**
-         * @brief 按指定键构造未挂链新节点
-         * @param InKey 缓存键
-         */
-        explicit FLruNode(FName InKey) noexcept
-            : Key(InKey) {
-        }
-
-        /**
-         * @brief 移动构造函数（支持 TArray 扩容迁移原子热度位）
-         * @param Other 源节点
-         */
-        FLruNode(FLruNode&& Other) noexcept
-            : Key(Other.Key)
-            , Prev(Other.Prev)
-            , Next(Other.Next)
-            , HotBit(Other.HotBit.load(std::memory_order_relaxed)) {
-        }
-
-        /**
-         * @brief 移动赋值运算符
-         * @param Other 源节点
-         * @return 自身引用
-         */
-        FLruNode& operator=(FLruNode&& Other) noexcept {
-            if (this != &Other) {
-                Key = Other.Key;
-                Prev = Other.Prev;
-                Next = Other.Next;
-                HotBit.store(Other.HotBit.load(std::memory_order_relaxed), std::memory_order_relaxed);
-            }
-            return *this;
-        }
-
-        FLruNode(const FLruNode&) = delete;
-        FLruNode& operator=(const FLruNode&) = delete;
-
-        /**
-         * @brief 复用槽位时重置节点字段
-         * @param InKey 新缓存键
-         */
-        void ResetFields(FName InKey) noexcept {
-            Key = InKey;
-            Prev = INDEX_NONE;
-            Next = INDEX_NONE;
-            HotBit.store(0, std::memory_order_relaxed);
-        }
-    };
+    void RecycleNode(int32 NodeIdx) noexcept {
+        Pool[NodeIdx].Key = NAME_None;
+        Pool[NodeIdx].Prev = INDEX_NONE;
+        Pool[NodeIdx].Next = FreeHead;
+        Pool[NodeIdx].HotBit.store(0, std::memory_order_relaxed);
+        FreeHead = NodeIdx;
+    }
 
     /**
      * @brief 将指定索引的节点从活跃双向链表中剥离

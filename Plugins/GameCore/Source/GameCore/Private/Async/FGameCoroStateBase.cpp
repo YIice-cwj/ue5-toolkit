@@ -5,8 +5,8 @@
 
 #include "Async/FGameCoroStateBase.h"
 
+#include "Async/Async.h"
 #include "Async/FGameCoroSuspensionGuard.h"
-#include "Async/FGameThreadTaskRunner.h"
 #include "Logging/GameCoreLog.h"
 #include "Misc/ScopeLock.h"
 
@@ -85,8 +85,7 @@ bool FGameCoroStateBase::RequestCancel() noexcept {
     if (Status.load(std::memory_order_acquire) != EGameCoroStatus::Running) {
         return false;
     }
-    const bool bFirst = !bCancelRequested.exchange(true, std::memory_order_acq_rel);
-    if (!bFirst) {
+    if (bCancelRequested.exchange(true, std::memory_order_acq_rel)) {
         return false;
     }
 
@@ -99,6 +98,12 @@ bool FGameCoroStateBase::RequestCancel() noexcept {
         GuardPin = CurrentSuspensionGuard.Pin();
         CurrentSuspensionGuard.Reset();
     }
+    GAMECORE_LOG(
+        LogGameCoreAsync,
+        Verbose,
+        TEXT("【Async】FGameCoroStateBase::RequestCancel 触发取消（存在挂起守卫: %s）。"),
+        GuardPin.IsValid() ? TEXT("是") : TEXT("否")
+    );
     if (GuardPin.IsValid()) {
         GuardPin->AbortAndDestroyFrame();
     }
@@ -174,14 +179,11 @@ bool FGameCoroStateBase::ShouldAbort() const noexcept {
         if (bLocalNullAtBind) {
             return true;
         }
-        if (IsInGameThread()) {
-            if (!LocalOwner.IsValid()) {
-                return true;
-            }
-        } else {
-            if (!LocalOwner.IsValid(false, true)) {
-                return true;
-            }
+        const bool bOwnerValid = IsInGameThread()
+            ? LocalOwner.IsValid()
+            : LocalOwner.IsValid(false, true);
+        if (!bOwnerValid) {
+            return true;
         }
     }
     return false;
@@ -196,14 +198,15 @@ bool FGameCoroStateBase::MarkCancelled() {
     FCancellationTokenRegistration LocalReg;
     {
         FScopeLock Lock(&StateLock);
-        EGameCoroStatus Expected = EGameCoroStatus::Running;
-        if (!Status.compare_exchange_strong(Expected, EGameCoroStatus::Cancelled, std::memory_order_acq_rel)) {
+        if (Status.load(std::memory_order_acquire) != EGameCoroStatus::Running) {
             return false;
         }
         bCancelRequested.store(true, std::memory_order_release);
+        Status.store(EGameCoroStatus::Cancelled, std::memory_order_release);
         LocalCallbacks = MoveTemp(CompletionCallbacks);
         LocalReg = MoveTemp(ExternalTokenReg);
     }
+    GAMECORE_LOG(LogGameCoreAsync, Verbose, TEXT("【Async】FGameCoroStateBase 已进入 Cancelled 终态，派发 %d 个完成回调。"), LocalCallbacks.Num());
     DispatchCompletionOutOfLock(EGameCoroStatus::Cancelled, MoveTemp(LocalCallbacks), MoveTemp(LocalReg));
     return true;
 }
@@ -233,6 +236,46 @@ void FGameCoroStateBase::AddCompletionCallback(FCompletionCallback InCallback) {
 }
 
 /**
+ * @brief 在 StateLock 保护下原子检查运行态、执行状态提交回调并切入 Completed，随后出锁派发完成回调
+ * @param CommitUnderLock 持锁期间提交结果负载的回调
+ * @return 成功转换并完成 Completed 发布返回 true
+ */
+bool FGameCoroStateBase::CompleteTransition(TFunctionRef<void()> CommitUnderLock) {
+    TArray<FCompletionCallback> LocalCallbacks;
+    FCancellationTokenRegistration LocalReg;
+    bool bShouldMarkCancelled = false;
+    {
+        FScopeLock Lock(&StateLock);
+        if (Status.load(std::memory_order_acquire) != EGameCoroStatus::Running) {
+            return false;
+        }
+        if (bCancelRequested.load(std::memory_order_acquire)) {
+            bShouldMarkCancelled = true;
+        } else {
+            CommitUnderLock();
+            Status.store(EGameCoroStatus::Completed, std::memory_order_release);
+            LocalCallbacks = MoveTemp(CompletionCallbacks);
+            LocalReg = MoveTemp(ExternalTokenReg);
+        }
+    }
+    if (bShouldMarkCancelled) {
+        MarkCancelled();
+        return false;
+    }
+    GAMECORE_LOG(LogGameCoreAsync, Verbose, TEXT("【Async】FGameCoroStateBase 已进入 Completed 终态，派发 %d 个完成回调。"), LocalCallbacks.Num());
+    DispatchCompletionOutOfLock(EGameCoroStatus::Completed, MoveTemp(LocalCallbacks), MoveTemp(LocalReg));
+    return true;
+}
+
+/**
+ * @brief 将 void 协程状态原子标记为已完成并出锁派发所有完成回调
+ * @return 首次进入终态返回 true
+ */
+bool FGameCoroStateBase::MarkCompletedProtected() {
+    return CompleteTransition([]() {});
+}
+
+/**
  * @brief 统一销毁协程帧并将状态置为已取消（先销毁帧再标终态，若需 GameThread 亲和且当前在后台线程则自动切回主线程执行）
  * @param InState 协程共享状态引用
  * @param InHandle 待销毁协程句柄
@@ -241,6 +284,7 @@ void FGameCoroStateBase::DestroyCoroFrameAndCancel(
     TSharedRef<FGameCoroStateBase, ESPMode::ThreadSafe> InState,
     std::coroutine_handle<> InHandle
 ) noexcept {
+    const bool bRequiresGameThread = InState->RequiresGameThreadDestroy();
     auto ExecuteDestroyAndCancel = [PinnedState = MoveTemp(InState), InHandle]() {
         if (InHandle) {
             InHandle.destroy();
@@ -248,8 +292,9 @@ void FGameCoroStateBase::DestroyCoroFrameAndCancel(
         PinnedState->MarkCancelled();
     };
 
-    if (InState->RequiresGameThreadDestroy() && !IsInGameThread()) {
-        FGameThreadTaskRunner::RunOnGameThread(MoveTemp(ExecuteDestroyAndCancel));
+    if (bRequiresGameThread && !IsInGameThread()) {
+        GAMECORE_LOG(LogGameCoreAsync, Verbose, TEXT("【Async】绑定 UObject 宿主的协程帧正在跨线程投递回 GameThread 安全销毁。"));
+        AsyncTask(ENamedThreads::GameThread, MoveTemp(ExecuteDestroyAndCancel));
         return;
     }
     ExecuteDestroyAndCancel();
@@ -263,8 +308,8 @@ FGameError FGameCoroStateBase::MakeCancelledError() {
     return FGameError(
         Game::ModuleId::Core,
         Game::CommonErrorCodes::Cancelled,
-        EGameErrorSeverity::Error,
-        TEXT("【Async】协程已取消或绑定的 UObject 宿主已失效。")
+        TEXT("【Async】协程已取消或绑定的 UObject 宿主已失效。"),
+        EGameErrorSeverity::Error
     );
 }
 
@@ -276,28 +321,22 @@ FGameError FGameCoroStateBase::MakeNotCompletedError() {
     return FGameError(
         Game::ModuleId::Core,
         Game::CommonErrorCodes::InvalidState,
-        EGameErrorSeverity::Error,
-        TEXT("【Async】协程尚未执行完成。")
+        TEXT("【Async】协程尚未执行完成。"),
+        EGameErrorSeverity::Error
     );
 }
 
 /**
- * @brief 在已持有 StateLock 的前提下尝试将状态从 Running 转换至 Completed 并取出待派发回调与令牌注册
- * @param OutCallbacks 输出完成回调数组
- * @param OutTokenReg 输出外部令牌注销句柄
- * @return 状态成功从 Running 转换至 Completed 返回 true
+ * @brief 构造统一的中文结果已消费错误信息
+ * @return 标准 FGameError
  */
-bool FGameCoroStateBase::TransitionToCompletedUnderLock(
-    TArray<FCompletionCallback>& OutCallbacks,
-    FCancellationTokenRegistration& OutTokenReg
-) {
-    EGameCoroStatus Expected = EGameCoroStatus::Running;
-    if (!Status.compare_exchange_strong(Expected, EGameCoroStatus::Completed, std::memory_order_acq_rel)) {
-        return false;
-    }
-    OutCallbacks = MoveTemp(CompletionCallbacks);
-    OutTokenReg = MoveTemp(ExternalTokenReg);
-    return true;
+FGameError FGameCoroStateBase::MakeResultConsumedError() {
+    return FGameError(
+        Game::ModuleId::Core,
+        Game::CommonErrorCodes::InvalidState,
+        TEXT("【Async】协程返回值已被 TakeResult() 提取消费，不可重复读取。"),
+        EGameErrorSeverity::Error
+    );
 }
 
 /**
@@ -317,21 +356,4 @@ void FGameCoroStateBase::DispatchCompletionOutOfLock(
             Callback(FinalStatus);
         }
     }
-}
-
-/**
- * @brief 将协程状态原子标记为已完成并出锁派发所有完成回调
- * @return 首次进入终态返回 true
- */
-bool FGameCoroStateBase::MarkCompletedProtected() {
-    TArray<FCompletionCallback> LocalCallbacks;
-    FCancellationTokenRegistration LocalReg;
-    {
-        FScopeLock Lock(&StateLock);
-        if (!TransitionToCompletedUnderLock(LocalCallbacks, LocalReg)) {
-            return false;
-        }
-    }
-    DispatchCompletionOutOfLock(EGameCoroStatus::Completed, MoveTemp(LocalCallbacks), MoveTemp(LocalReg));
-    return true;
 }

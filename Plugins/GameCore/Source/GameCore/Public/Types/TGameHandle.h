@@ -6,6 +6,9 @@
 #pragma once
 
 #include "CoreMinimal.h"
+
+#include <compare>
+
 #include "Types/GameHashUtils.h"
 
 /**

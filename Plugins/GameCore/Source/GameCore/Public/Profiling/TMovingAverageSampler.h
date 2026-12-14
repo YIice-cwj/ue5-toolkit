@@ -91,14 +91,6 @@ public:
     }
 
     /**
-     * @brief 获取滑动窗口容量上限
-     * @return 窗口大小
-     */
-    [[nodiscard]] static constexpr int32 GetCapacity() noexcept {
-        return WindowSize;
-    }
-
-    /**
      * @brief 重置统计器状态
      */
     void Reset() noexcept {
@@ -107,6 +99,14 @@ public:
         RunningSum = 0.0;
         MinSample = 0.0;
         MaxSample = 0.0;
+    }
+
+    /**
+     * @brief 获取滑动窗口容量上限
+     * @return 窗口大小
+     */
+    [[nodiscard]] static constexpr int32 GetCapacity() noexcept {
+        return WindowSize;
     }
 
 private:

@@ -7,7 +7,7 @@
 
 ## 30 秒速览
 
-- **事件总线**：`FListenerHub::Subscribe<T>` 按 `FName` 注册并在事件不存在时自动创建；`Emit<T>` 以 64 位类型指纹 + `sizeof` 双校验后广播。
+- **事件总线**：`FListenerHub::Subscribe<T>` 按 `FName` 注册并在事件不存在时自动创建；`Emit<T>` 以 64 位类型指纹 + `sizeof` 双校验后广播，并支持按 `WorldContextObject` 进行 PIE 多世界隔离。
 - **零锁回调**：`Emit` 仅在拷贝 Copy-on-Write 回调快照的瞬态持读锁，出锁后遍历，回调全程零锁，可在回调内再次 `Subscribe` / `Emit`。
 - **值观察**：`FValueObserver<T>` 提供 `Set` / `Update` / `Get`、可选初始值回放与 Owner 弱引用生命周期绑定。
 - **订阅守卫**：`FObserverSubscription` 析构即退订，业务方必须持有 `TSharedRef`；临时对象会立即退订。
@@ -17,7 +17,7 @@
 
 | 接口 | 用途 | 关键约束 |
 | :--- | :--- | :--- |
-| `FListenerHub::Get` | 获取事件总线单例 | 函数局部静态单例，C++11 线程安全初始化 |
+| `FListenerHub::Get` / `GetShared` | 获取事件总线实例或共享引用 | 支持进程级全局与 `UWorld` 隔离实例；销毁期 World 回退全局总线 |
 | `FListenerHub::Subscribe<T>` | 按事件名注册回调 | 事件自动创建；空名 / 空回调 / 类型冲突返回空守卫 |
 | `FListenerHub::Emit<T>` | 同步广播事件载荷 | 事件不存在或载荷指纹不匹配返回 `false`；回调全程零锁 |
 | `FListenerHub::Reset` | 清空全部事件通道与监听器 | 使全部既有订阅失效 |
@@ -33,7 +33,10 @@
 ```cpp
 class GAMECORE_API FListenerHub {
 public:
-    static FListenerHub& Get();
+    [[nodiscard]] static TSharedRef<FListenerHub> GetShared(const UObject* WorldContextObject = nullptr);
+    static FListenerHub& Get(const UObject* WorldContextObject = nullptr);
+    static void InitializeWorldCleanup();
+    static void Shutdown();
 
     template<typename T>
     TSharedRef<FObserverSubscription> Subscribe(
@@ -54,17 +57,18 @@ public:
 
 | 方法 | 参数 | 返回 / 说明 |
 | :--- | :--- | :--- |
-| `Get` | 无 | 函数局部静态单例引用，C++11 线程安全初始化 |
+| `GetShared` / `Get` | 可选 `WorldContextObject` | 返回进程级全局总线或按有效 `UWorld` 隔离的 PIE 独立总线；销毁期 World 安全回退至全局总线 |
+| `InitializeWorldCleanup` / `Shutdown` | 无 | 注册世界销毁回收委托 / 模块卸载时清理全部世界隔离总线并重置全局总线 |
 | `Subscribe<T>` | 事件名、`TFunction<void(const T&)>` 回调 | RAII 订阅守卫；事件自动创建，类型冲突返回空守卫 |
 | `Emit<T>` | 事件名、载荷 | 事件存在且载荷双指纹匹配完成广播返回 `true`，否则 `false` |
 | `Reset` | 无 | 清空全部事件通道与监听器，供单测、PIE 重置与模块清理 |
 | `Num` / `IsEmpty` | 无 | 当前活跃事件通道数量 / 是否为空 |
 | `Contains` / `HasListeners` / `NumListeners` | 事件名 | 通道存在性 / 是否有活跃监听者 / 监听者数量 |
 
-- **线程**：线程安全；事件表以 `FRWLock` 保护，回调在 `Emit` 调用线程同步执行。
-- **生命周期**：`Subscribe` 返回的守卫必须由业务方持有，析构即按唯一 `SubscriptionId` 注销；`Reset` 会使全部既有订阅失效。
+- **线程**：线程安全；内部 `FHubState` 持有共享事件表与 `FRWLock`，即使最后一个监听者在 `Emit` 回调内释放最后一份 `FListenerHub` 引用也不会引发空悬，回调在 `Emit` 调用线程同步执行。
+- **生命周期**：`Subscribe` 返回的守卫必须由业务方持有，析构即按唯一 `SubscriptionId` 注销并在最后一个监听者退订后自动回收空事件通道；`Reset` 会使全部既有订阅失效。
 - **失败语义**：`EventName.IsNone()` 或传入空 `TFunction` 时 `Subscribe` 返回空守卫；已存在同名事件但载荷类型指纹或 `sizeof` 不一致时，`Subscribe` 记录 Error 日志并返回空守卫；`Emit` 对事件名无效、事件未创建或载荷类型不匹配返回 `false`。
-- **类型安全**：载荷类型以 `Game::Core::GetTypeFingerprint<T>()`（编译器类型签名 + CityHash64）计算 64 位稳定哈希，跨 DLL/dylib 一致而非依赖 RTTI；叠加 `sizeof` 双指纹校验。
+- **类型安全**：统一按 `std::remove_cvref_t<T>` 归一化事件通道，载荷类型以 `Game::Core::GetTypeFingerprint<std::remove_cvref_t<T>>()`（编译器类型签名 + CityHash64）计算 64 位稳定哈希，跨 DLL/dylib 一致而非依赖 RTTI；叠加 `sizeof` 双指纹校验。
 - **重入**：使用 Copy-on-Write 回调快照，回调内新增或退订的监听自下一轮 `Emit` 起生效。
 
 ### 最小示例
@@ -84,7 +88,7 @@ FListenerHub::Get().Emit(TEXT("Combat.Hit"), FVector(100.0f, 0.0f, 0.0f));
 ```cpp
 class GAMECORE_API FObserverBase {
 public:
-    explicit FObserverBase(const FName& InObserverName);
+    explicit FObserverBase(const FName& InObserverName, bool bInBindConfigSwitch = true);
 
     [[nodiscard]] FName GetObserverName() const noexcept;
     void SetEnabled(bool bInEnabled);
@@ -99,9 +103,16 @@ public:
     using ConstReference = const T&;
     using FListener = TFunction<void(ConstReference)>;
 
-    explicit FValueObserver(const FName& ObserverName, ConstReference InitialValue = ValueType{});
+    explicit FValueObserver(
+        const FName& ObserverName,
+        ConstReference InitialValue = ValueType{},
+        bool bInBindConfigSwitch = true
+    );
 
     void Set(ConstReference InValue);
+    void Set(ValueType&& InValue);
+    bool SetIfChanged(ConstReference InValue);
+    bool SetIfChanged(ValueType&& InValue);
     void Update(TFunctionRef<void(ValueType&)> Mutator);
     [[nodiscard]] ValueType Get() const;
 
@@ -117,8 +128,8 @@ public:
 
 | 方法 | 参数 | 返回 / 说明 |
 | :--- | :--- | :--- |
-| 构造函数 | 观察者名称、可选初始值 | 注册开关配置键 `Listener.{Name}.Enabled` |
-| `Set` | 新值常量引用 | 更新当前值并广播；禁用时静默跳过 |
+| 构造函数 | 观察者名称、可选初始值、开关绑定标记 | 默认注册开关配置键 `Listener.{Name}.Enabled`；短期实例可传 `bInBindConfigSwitch = false` |
+| `Set` / `SetIfChanged` | 新值常量引用或右值 | 更新当前值并广播（`SetIfChanged` 仅在值变化时提交）；禁用时静默跳过 |
 | `Update` | 修改值副本的闭包 | 先 `Get` 副本、闭包变换后 `Set`；非原子读-改-写 |
 | `Get` | 无 | 当前值的深拷贝副本 |
 | `Subscribe` | 回调（可选 `UObject* Owner`） | RAII 订阅守卫 |
@@ -184,13 +195,11 @@ TSharedRef<FObserverSubscription> Subscription = Observer.Subscribe(
 Subscription->Reset(); // 立即退订
 ```
 
-## 4. 全局通知派发器 `FNotificationDispatcher`
+## 4. 通知派发器 `FNotificationDispatcher`
 
 ```cpp
 class GAMECORE_API FNotificationDispatcher {
 public:
-    static FNotificationDispatcher& Get();
-
     [[nodiscard]] bool Enqueue(TFunction<void()> InNotification);
     void Drain();
 };
@@ -198,23 +207,23 @@ public:
 
 | 方法 | 参数 | 返回 / 说明 |
 | :--- | :--- | :--- |
-| `Get` | 无 | 进程级唯一调度器引用 |
 | `Enqueue` | 锁外执行的通知闭包 | 当前线程当选为 Drainer 返回 `true` |
 | `Drain` | 无 | 由当选 Drainer 按 FIFO 顺序执行通知 |
 
-- **线程**：任意线程可 `Enqueue`；同一时刻仅一个线程当选 Drainer，回调执行期间完全无锁。
-- **生命周期**：通知闭包在队列中存活至被执行；`Drain` 返回后本批通知已全部执行。
+- **线程**：实例内部以队列与 Drainer 状态保护，任意线程可 `Enqueue`；同一时刻仅一个线程当选 Drainer，回调执行期间完全无锁。
+- **生命周期**：每个 `FConfigRegistry` / `FObserverState<T>` 按宿主独立持有（也可由调用方自行实例化），避免全局单点串行化竞争；`Drain` 返回后本批通知已全部执行。
 - **失败语义**：`Enqueue` 传入空闭包返回 `false`；已有其他 Drainer 在排空时同样返回 `false`，此时调用者不得再调用 `Drain`；重入产生的次级通知追加到队尾，由当前 Drainer 顺次排空。
 - **使用铁律**：必须在完全释放源状态锁后再调用 `Drain()`，否则会在持锁状态下执行用户代码。
 
 ### 最小示例
 
 ```cpp
+FNotificationDispatcher Dispatcher;
 bool bMustDrain = false;
 {
     FWriteScopeLock Lock(StateLock);
     State = NewState;
-    bMustDrain = FNotificationDispatcher::Get().Enqueue(
+    bMustDrain = Dispatcher.Enqueue(
         [Snapshot = CopyListeners, NewState]() {
             for (auto& Listener : Snapshot) {
                 Listener(NewState);
@@ -222,7 +231,7 @@ bool bMustDrain = false;
         });
 }
 if (bMustDrain) {
-    FNotificationDispatcher::Get().Drain();
+    Dispatcher.Drain();
 }
 ```
 

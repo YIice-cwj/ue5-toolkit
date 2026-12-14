@@ -1,9 +1,11 @@
 /**
  * @file FObserverSubscription.cpp
- * @brief RAII 订阅守卫非模板实现（模板实现见 FValueObserver.h / FListenerHub.h）
+ * @brief RAII 订阅守卫非模板实现
  */
 
 #include "Listener/FObserverSubscription.h"
+
+#include "Listener/FObserverStateBase.h"
 
 /**
  * @brief 析构函数：自动注销订阅并释放关联引用
@@ -20,7 +22,6 @@ FObserverSubscription::FObserverSubscription(FObserverSubscription&& Other) noex
     : StateWeak(MoveTemp(Other.StateWeak)),
       SubscriptionId(Other.SubscriptionId) {
     Other.SubscriptionId = 0;
-    Other.StateWeak.Reset();
 }
 
 /**
@@ -34,7 +35,6 @@ FObserverSubscription& FObserverSubscription::operator=(FObserverSubscription&& 
         StateWeak = MoveTemp(Other.StateWeak);
         SubscriptionId = Other.SubscriptionId;
         Other.SubscriptionId = 0;
-        Other.StateWeak.Reset();
     }
     return *this;
 }
@@ -54,12 +54,11 @@ void FObserverSubscription::Reset() {
 }
 
 /**
- * @brief 初始化订阅守卫（关联目标状态与订阅 ID）
+ * @brief 初始化订阅守卫（关联目标状态与订阅 ID，仅限刚构造的空守卫调用）
  * @param InState 观察者状态强引用
  * @param InSubscriptionId 唯一订阅 ID
  */
 void FObserverSubscription::Initialize(const TSharedRef<FObserverStateBase>& InState, uint64 InSubscriptionId) {
-    Reset();
     StateWeak = InState;
     SubscriptionId = InSubscriptionId;
 }

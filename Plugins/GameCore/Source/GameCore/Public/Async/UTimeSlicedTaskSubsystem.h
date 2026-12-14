@@ -94,6 +94,19 @@ public:
     );
 
     /**
+     * @brief 注册无特定宿主绑定的全局定长批量迭代任务（按帧预算逐项推进，全部完成后触发收尾回调）
+     * @param TotalCount 迭代总项数（<=0 时立即执行 OnComplete 并返回空句柄）
+     * @param PerItemWork 单项处理闭包（接收索引 [0, TotalCount-1]）
+     * @param OnComplete 全部项完成后的可选收尾回调
+     * @return 任务控制句柄
+     */
+    [[nodiscard]] FTimeSlicedTaskHandle EnqueueBatch(
+        int32 TotalCount,
+        FBatchIterationCallback PerItemWork,
+        FBatchCompleteCallback OnComplete = nullptr
+    );
+
+    /**
      * @brief 清空所有排队与正在执行的切片任务
      */
     void ClearAllTasks();
@@ -103,21 +116,6 @@ public:
      * @return 队列与执行中任务总数
      */
     [[nodiscard]] int32 GetPendingTaskCount() const noexcept;
-
-public:
-    /**
-     * @brief 获取时间切片子系统引用（上下文无效时触发断言）
-     * @param WorldContextObject 世界上下文对象
-     * @return 子系统引用
-     */
-    [[nodiscard]] static UTimeSlicedTaskSubsystem& Get(const UObject* WorldContextObject);
-
-    /**
-     * @brief 安全获取时间切片子系统指针（上下文无效返回 nullptr）
-     * @param WorldContextObject 世界上下文对象
-     * @return 子系统指针
-     */
-    [[nodiscard]] static UTimeSlicedTaskSubsystem* GetPtr(const UObject* WorldContextObject);
 
     /**
      * @brief 获取底层帧预算时间切片调度内核可变引用
@@ -134,6 +132,20 @@ public:
     [[nodiscard]] const FTimeSliceScheduler& GetScheduler() const noexcept {
         return Scheduler;
     }
+
+    /**
+     * @brief 获取时间切片子系统引用（上下文无效时触发断言）
+     * @param WorldContextObject 世界上下文对象
+     * @return 子系统引用
+     */
+    [[nodiscard]] static UTimeSlicedTaskSubsystem& Get(const UObject* WorldContextObject);
+
+    /**
+     * @brief 安全获取时间切片子系统指针（上下文无效返回 nullptr）
+     * @param WorldContextObject 世界上下文对象
+     * @return 子系统指针
+     */
+    [[nodiscard]] static UTimeSlicedTaskSubsystem* GetPtr(const UObject* WorldContextObject);
 
 private:
     FTimeSliceScheduler Scheduler;

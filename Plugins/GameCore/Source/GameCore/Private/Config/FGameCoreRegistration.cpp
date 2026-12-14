@@ -5,10 +5,11 @@
 
 #include "Config/FGameCoreRegistration.h"
 
+#include "Engine/GameInstance.h"
+
 #include "Cache/FCachePolicy.h"
 #include "Config/FConfigRegistry.h"
 #include "Config/GameCompileSwitches.h"
-#include "Engine/GameInstance.h"
 #include "Logging/GameCoreLog.h"
 
 namespace {
@@ -46,10 +47,10 @@ void FGameCoreRegistration::RegisterAll(UGameInstance* InGameInstance) {
 
 /**
  * @brief 注销注册项（统一接口签名；配置项为进程级/会话级幂等资源，无需破坏性注销）
- * @param InGameInstance 当前 GameInstance
+ * @param UnusedGameInstance 当前 GameInstance（保留接口签名）
  */
-void FGameCoreRegistration::UnregisterAll(UGameInstance* InGameInstance) {
-    (void)InGameInstance;
+void FGameCoreRegistration::UnregisterAll(UGameInstance* UnusedGameInstance) {
+    (void)UnusedGameInstance;
     GAMECORE_LOG(LogGameCoreConfig, Verbose, TEXT("【核心注册】收到 UnregisterAll 会话注销通知（全局配置项保持幂等常驻）。"));
 }
 

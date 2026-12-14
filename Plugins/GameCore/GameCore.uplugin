@@ -12,7 +12,7 @@
         {
             "Name": "GameCore",
             "Type": "Runtime",
-            "LoadingPhase": "Default"
+            "LoadingPhase": "PreDefault"
         }
     ]
 }

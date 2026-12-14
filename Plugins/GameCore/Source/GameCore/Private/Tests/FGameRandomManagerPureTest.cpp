@@ -129,6 +129,26 @@ bool FGameRandomManagerPureTest::RunTest([[maybe_unused]] const FString& Paramet
     Manager.ClearAllStreams();
     TestEqual(TEXT("全部清理后通道数为 0"), Manager.GetStreamCount(), 0);
 
+    {
+        FBufferArchive BadMagicArchive;
+        uint32 WrongMagic = 0x12345678u;
+        uint32 Ver = FGameRandomManager::ArchiveVersion;
+        int32 Cnt = 0;
+        BadMagicArchive << WrongMagic << Ver << Cnt;
+        FMemoryReader BadMagicReader(BadMagicArchive);
+        FGameRandomManager Target;
+        TestFalse(TEXT("ImportStreams 拒绝非法 Magic"), Target.ImportStreams(BadMagicReader));
+
+        FBufferArchive EmptyKeyArchive;
+        uint32 GoodMagic = FGameRandomManager::ArchiveMagic;
+        int32 OneCnt = 1;
+        FString EmptyStr;
+        uint64 DummyState = 1ULL;
+        EmptyKeyArchive << GoodMagic << Ver << OneCnt << EmptyStr << DummyState;
+        FMemoryReader EmptyKeyReader(EmptyKeyArchive);
+        TestFalse(TEXT("ImportStreams 拒绝空通道名称"), Target.ImportStreams(EmptyKeyReader));
+    }
+
     return true;
 }
 

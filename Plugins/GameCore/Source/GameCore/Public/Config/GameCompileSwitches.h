@@ -8,7 +8,7 @@
  * - namespace Game::Config 常量全部由宏派生（`(GAME_ENABLE_X != 0)`），严禁手工另写值；
  *   C++ 代码中的功能分支统一优先使用 `if constexpr (Game::Config::bX)` 进行控制；
  * - 参与 C++ 表达式的宏必须前置 `#ifndef` 默认定义（未定义宏在 `#if` 中按 0，在表达式中报错）；
- * - 本文件保持极小且禁止被公共头 include（仅 .cpp 与物理隔离点使用），控制重编译面。
+ * - 本文件保持极小，仅限 `.cpp` 与显式隔离头（`GameCoreLog.h`、`FScopedCpuTimer.h`、`GameLogMacros.h`）引用，严格控制重编译面。
  */
 
 #pragma once

@@ -5,14 +5,7 @@
 
 #include "Listener/FNotificationDispatcher.h"
 
-/**
- * @brief 获取进程级默认共享调度器
- * @return 默认调度器引用
- */
-FNotificationDispatcher& FNotificationDispatcher::Get() {
-    static FNotificationDispatcher Instance;
-    return Instance;
-}
+#include "Misc/ScopeLock.h"
 
 /**
  * @brief 将通知追加到 FIFO 队列并选举唯一 Drainer
@@ -36,25 +29,12 @@ bool FNotificationDispatcher::Enqueue(TFunction<void()> InNotification) {
  * @brief 由当选 Drainer 按 FIFO 顺序逐条执行通知，重入与并发生产仅追加队列
  */
 void FNotificationDispatcher::Drain() {
-    struct FDrainGuard {
-        FNotificationDispatcher* Self = nullptr;
-        bool bCleanExit = false;
-
-        ~FDrainGuard() {
-            if (!bCleanExit) {
-                FScopeLock Lock(&Self->QueueMutex);
-                Self->bDispatching = false;
-            }
-        }
-    } Guard{this};
-
     for (;;) {
         TFunction<void()> Notification;
         {
             FScopeLock Lock(&QueueMutex);
             if (Notifications.IsEmpty()) {
                 bDispatching = false;
-                Guard.bCleanExit = true;
                 return;
             }
             Notification = MoveTemp(Notifications.First());

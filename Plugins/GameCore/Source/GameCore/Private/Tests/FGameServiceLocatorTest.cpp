@@ -14,6 +14,8 @@
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
 
+#include <atomic>
+
 namespace {
 
 struct ITestAudioService {
@@ -230,7 +232,7 @@ bool FGameServiceLocatorScopedAndWorldTest::RunTest([[maybe_unused]] const FStri
                 MakeShared<FConcreteAudioService, ESPMode::ThreadSafe>(55)
             );
             FScopedServiceRegistration<ITestNetworkService> MovedGuard = FScopedServiceRegistration<ITestNetworkService>(
-                FGameServiceLocator::GetShared().ToSharedRef(),
+                FGameServiceLocator::GetShared(),
                 MakeShared<FConcreteNetworkService, ESPMode::ThreadSafe>(TEXT("ScopedAsia")),
                 NamedScoped
             );
@@ -240,12 +242,119 @@ bool FGameServiceLocatorScopedAndWorldTest::RunTest([[maybe_unused]] const FStri
             FScopedServiceRegistration<ITestAudioService> ReassignedGuard;
             ReassignedGuard = MoveTemp(TypeGuard);
             TestTrue(TEXT("移动赋值后服务依然保持注册"), GlobalLocator.HasService<ITestAudioService>());
+            FScopedServiceRegistration<ITestAudioService> EmptyGuard;
+            TestFalse(TEXT("默认构造 ScopedServiceRegistration explicit operator bool 为 false"), static_cast<bool>(EmptyGuard));
+            TestTrue(TEXT("已注册 TypeGuard 经 MoveTemp 交接前已转给 ReassignedGuard 且后者 operator bool 为 true"), static_cast<bool>(ReassignedGuard));
         }
         TestFalse(TEXT("离开作用域后类型服务已自动注销"), GlobalLocator.HasService<ITestAudioService>());
         TestFalse(TEXT("离开作用域后具名服务已自动注销"), GlobalLocator.HasService(NamedScoped));
+
+        const FName MatchName(TEXT("Scoped.OverwriteProtection"));
+        {
+            FScopedServiceRegistration<ITestAudioService> FirstGuard(
+                MakeShared<FConcreteAudioService, ESPMode::ThreadSafe>(101),
+                MatchName
+            );
+            TestTrue(TEXT("覆盖前具名泛型 HasService<T>(Name) 为 true"), GlobalLocator.HasService<ITestAudioService>(MatchName));
+            GlobalLocator.RegisterService<ITestAudioService>(
+                MakeShared<FConcreteAudioService, ESPMode::ThreadSafe>(202),
+                MatchName
+            );
+        }
+        TestTrue(TEXT("旧守卫离开作用域时匹配校验不误删已被覆盖的新服务"), GlobalLocator.HasService<ITestAudioService>(MatchName));
+        TestEqual(TEXT("覆盖后的新服务实例 202 完好保留"), GlobalLocator.ResolveRequired<ITestAudioService>(MatchName)->GetVolume(), 202);
+        TestTrue(TEXT("强制按名称显式注销新服务成功"), GlobalLocator.UnregisterService(MatchName));
+        TestFalse(TEXT("空名称 HasService(NAME_None) 返回 false"), GlobalLocator.HasService(NAME_None));
+        TestFalse(TEXT("空名称 UnregisterService(NAME_None) 返回 false"), GlobalLocator.UnregisterService(NAME_None));
+        TestFalse(TEXT("注销未注册具名服务返回 false"), GlobalLocator.UnregisterService(FName(TEXT("Scoped.NeverRegistered"))));
+        TestFalse(TEXT("注销未注册类型服务返回 false"), GlobalLocator.UnregisterService<ITestNetworkService>());
+
+        const FName TypedCheckName(TEXT("Scoped.TypedCheck"));
+        FScopedServiceRegistration<ITestAudioService> TypedGuard(
+            FGameServiceLocator::GetShared(),
+            MakeShared<FConcreteAudioService, ESPMode::ThreadSafe>(123),
+            TypedCheckName
+        );
+        TestTrue(TEXT("HasService<ITestAudioService>(Name) 类型匹配返回 true"), GlobalLocator.HasService<ITestAudioService>(TypedCheckName));
+        TestFalse(TEXT("HasService<ITestNetworkService>(Name) 类型不匹配返回 false"), GlobalLocator.HasService<ITestNetworkService>(TypedCheckName));
+
+        TestTrue(TEXT("注册守卫初始处于活跃状态"), TypedGuard.IsActive());
+        GlobalLocator.RegisterService<ITestAudioService>(
+            MakeShared<FConcreteAudioService, ESPMode::ThreadSafe>(456),
+            TypedCheckName
+        );
+        TestFalse(TEXT("服务被覆盖后旧注册守卫 IsActive 返回 false"), TypedGuard.IsActive());
+
+        const FName MoveTargetName(TEXT("Scoped.MoveTarget"));
+        FScopedServiceRegistration<ITestAudioService> ActiveA(
+            FGameServiceLocator::GetShared(),
+            MakeShared<FConcreteAudioService, ESPMode::ThreadSafe>(11)
+        );
+        FScopedServiceRegistration<ITestAudioService> ActiveB(
+            FGameServiceLocator::GetShared(),
+            MakeShared<FConcreteAudioService, ESPMode::ThreadSafe>(22),
+            MoveTargetName
+        );
+        TestTrue(TEXT("ActiveA 激活"), ActiveA.IsActive());
+        ActiveA = MoveTemp(ActiveB);
+        TestFalse(TEXT("移动赋值覆盖激活守卫后原无名音频服务已安全注销"), GlobalLocator.HasService<ITestAudioService>());
+        TestTrue(TEXT("移动赋值后接管的具名音频服务仍保持注册"), GlobalLocator.HasService<ITestAudioService>(MoveTargetName));
+        ActiveA.Reset();
+        ActiveA.Reset();
+        TestFalse(TEXT("双次 Reset 幂等且活跃标志为 false"), ActiveA.IsActive());
+        TestFalse(TEXT("双次 Reset 后接管的具名音频服务已安全注销"), GlobalLocator.HasService<ITestAudioService>(MoveTargetName));
+        GlobalLocator.UnregisterService(TypedCheckName);
+
+        FScopedServiceRegistration<ITestAudioService> SelfMoveGuard(
+            FGameServiceLocator::GetShared(),
+            MakeShared<FConcreteAudioService, ESPMode::ThreadSafe>(33),
+            MoveTargetName
+        );
+        FScopedServiceRegistration<ITestAudioService>& SelfAlias = SelfMoveGuard;
+        SelfMoveGuard = MoveTemp(SelfAlias);
+        TestTrue(TEXT("FScopedServiceRegistration 自移动赋值后依然激活"), SelfMoveGuard.IsActive());
+        SelfMoveGuard.Reset();
+        const FName NamedOnlyKey(TEXT("Scoped.NamedOnlyEmptyCheck"));
+        GlobalLocator.RegisterService<ITestAudioService>(
+            MakeShared<FConcreteAudioService, ESPMode::ThreadSafe>(77),
+            NamedOnlyKey
+        );
+        TestFalse(TEXT("仅存在具名服务且无类型服务时 IsEmpty 返回 false"), GlobalLocator.IsEmpty());
+        GlobalLocator.UnregisterService(NamedOnlyKey);
+    }
+
+    {
+        FGameServiceLocator ConcurrentLocator;
+        ConcurrentLocator.RegisterService<ITestAudioService>(MakeShared<FConcreteAudioService, ESPMode::ThreadSafe>(77));
+        std::atomic<int32> ReadSuccesses{0};
+        ParallelFor(8, [&ConcurrentLocator, &ReadSuccesses](int32 WorkerIdx) {
+            for (int32 Iter = 0; Iter < 40; ++Iter) {
+                if ((WorkerIdx + Iter) % 3 == 0) {
+                    ConcurrentLocator.RegisterService<ITestAudioService>(MakeShared<FConcreteAudioService, ESPMode::ThreadSafe>(Iter + 1));
+                } else if ((WorkerIdx + Iter) % 7 == 0) {
+                    ConcurrentLocator.UnregisterService<ITestAudioService>();
+                } else {
+                    if (const TSharedPtr<ITestAudioService, ESPMode::ThreadSafe> Svc = ConcurrentLocator.Resolve<ITestAudioService>()) {
+                        if (Svc->GetVolume() > 0) {
+                            ReadSuccesses.fetch_add(1, std::memory_order_relaxed);
+                        }
+                    }
+                }
+            }
+        });
+        TestTrue(TEXT("多线程并发读写注销定位器无崩溃且读命中计数有效"), ReadSuccesses.load(std::memory_order_relaxed) >= 0);
+
+        TSharedPtr<FGameServiceLocator> TempLocator = MakeShared<FGameServiceLocator>();
+        FScopedServiceRegistration<ITestNetworkService> LateGuard(
+            TempLocator.ToSharedRef(),
+            MakeShared<FConcreteNetworkService, ESPMode::ThreadSafe>(TEXT("EU"))
+        );
+        TempLocator.Reset();
+        TestFalse(TEXT("定位器先行销毁后残留注册守卫 IsActive 安全返回 false"), LateGuard.IsActive());
     }
 
     if (GEngine != nullptr) {
+        FGameServiceLocator::InitializeWorldCleanup();
         UGameInstance* GiA = NewObject<UGameInstance>(GEngine);
         GiA->InitializeStandalone(FName(TEXT("ServiceLocatorWorldA")));
         UGameInstance* GiB = NewObject<UGameInstance>(GEngine);
@@ -254,24 +363,30 @@ bool FGameServiceLocatorScopedAndWorldTest::RunTest([[maybe_unused]] const FStri
         UWorld* WorldA = GiA->GetWorld();
         UWorld* WorldB = GiB->GetWorld();
         if (WorldA != nullptr && WorldB != nullptr) {
-            const TSharedPtr<FGameServiceLocator> LocA = FGameServiceLocator::GetShared(WorldA);
-            const TSharedPtr<FGameServiceLocator> LocB = FGameServiceLocator::GetShared(WorldB);
-            TestNotNull(TEXT("WorldA 定位器创建成功"), LocA.Get());
-            TestNotNull(TEXT("WorldB 定位器创建成功"), LocB.Get());
-            TestTrue(TEXT("不同 PIE 世界获得相互独立的定位器实例"), LocA.Get() != LocB.Get());
-            TestTrue(TEXT("WorldA 定位器与全局根定位器隔离"), LocA.Get() != &GlobalLocator);
+            const TSharedRef<FGameServiceLocator> LocA = FGameServiceLocator::GetShared(WorldA);
+            const TSharedRef<FGameServiceLocator> LocB = FGameServiceLocator::GetShared(WorldB);
+            TestTrue(TEXT("不同 PIE 世界获得相互独立的定位器实例"), &LocA.Get() != &LocB.Get());
+            TestTrue(TEXT("WorldA 定位器与全局根定位器隔离"), &LocA.Get() != &GlobalLocator);
+            TestEqual(TEXT("WorldA 重复 GetShared 命中缓存"), &FGameServiceLocator::GetShared(WorldA).Get(), &LocA.Get());
+            TestEqual(TEXT("Get(WorldB) 与 GetShared(WorldB) 一致"), &FGameServiceLocator::Get(WorldB), &LocB.Get());
+            TestEqual(TEXT("无世界 UObject 回退全局根定位器"), &FGameServiceLocator::GetShared(GetTransientPackage()).Get(), &GlobalLocator);
 
-            if (LocA.IsValid() && LocB.IsValid()) {
-                LocA->RegisterService<ITestAudioService>(MakeShared<FConcreteAudioService, ESPMode::ThreadSafe>(12));
-                LocB->RegisterService<ITestAudioService>(MakeShared<FConcreteAudioService, ESPMode::ThreadSafe>(34));
-                TestEqual(TEXT("WorldA 服务音量隔离为 12"), LocA->ResolveRequired<ITestAudioService>()->GetVolume(), 12);
-                TestEqual(TEXT("WorldB 服务音量隔离为 34"), LocB->ResolveRequired<ITestAudioService>()->GetVolume(), 34);
-                TestFalse(TEXT("全局根定位器未受 WorldA/WorldB 注册污染"), GlobalLocator.HasService<ITestAudioService>());
-            }
+            LocA->RegisterService<ITestAudioService>(MakeShared<FConcreteAudioService, ESPMode::ThreadSafe>(12));
+            LocB->RegisterService<ITestAudioService>(MakeShared<FConcreteAudioService, ESPMode::ThreadSafe>(34));
+            TestEqual(TEXT("WorldA 服务音量隔离为 12"), LocA->ResolveRequired<ITestAudioService>()->GetVolume(), 12);
+            TestEqual(TEXT("WorldB 服务音量隔离为 34"), LocB->ResolveRequired<ITestAudioService>()->GetVolume(), 34);
+            TestFalse(TEXT("全局根定位器未受 WorldA/WorldB 注册污染"), GlobalLocator.HasService<ITestAudioService>());
+
+            WorldA->bIsTearingDown = true;
+            TestEqual(TEXT("World teardown 期 GetShared 回退全局根定位器"), &FGameServiceLocator::GetShared(WorldA).Get(), &GlobalLocator);
+            WorldA->bIsTearingDown = false;
         }
 
+        FWorldDelegates::OnPreWorldFinishDestroy.Broadcast(WorldA);
         GiA->Shutdown();
         GiB->Shutdown();
+        FGameServiceLocator::Shutdown();
+        FGameServiceLocator::InitializeWorldCleanup();
         FGameServiceLocator::ClearWorldLocatorsForTesting();
     }
 

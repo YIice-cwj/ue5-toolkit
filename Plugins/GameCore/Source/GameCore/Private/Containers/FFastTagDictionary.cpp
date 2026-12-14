@@ -9,46 +9,6 @@
 #include "Misc/ScopeRWLock.h"
 
 /**
- * @brief 获取全局单例字典实例
- * @return 字典单例引用
- */
-FFastTagDictionary& FFastTagDictionary::Get() {
-    static FFastTagDictionary Instance;
-    return Instance;
-}
-
-/**
- * @brief 在已持有写锁的前提下注册或查询指定标签名称的位索引
- * @param TagName 标签名称
- * @return 分配的位索引 [0, 63]，注册满或非法名称返回 INDEX_NONE
- */
-int32 FFastTagDictionary::RegisterOrFindTagUnderWriteLock(FName TagName) {
-    if (TagName.IsNone()) {
-        return INDEX_NONE;
-    }
-
-    if (const int32* ExistingIndex = TagNameToIndexMap.Find(TagName)) {
-        return *ExistingIndex;
-    }
-
-    if (RegisteredTagNames.Num() >= MaxTagCount) {
-        GAMECORE_LOG(
-            LogGameCoreContainers,
-            Warning,
-            TEXT("【Containers】FFastTagDictionary 注册标签失败：已达最大容量上限 (%d)，无法注册 '%s'。"),
-            MaxTagCount,
-            *TagName.ToString()
-        );
-        return INDEX_NONE;
-    }
-
-    const int32 NewIndex = RegisteredTagNames.Num();
-    RegisteredTagNames.Add(TagName);
-    TagNameToIndexMap.Add(TagName, NewIndex);
-    return NewIndex;
-}
-
-/**
  * @brief 注册或查询指定标签名称的位索引（先读锁快速命中，未命中再升级写锁注册）
  * @param TagName 标签名称
  * @return 分配的位索引 [0, 63]，注册满或非法名称返回 INDEX_NONE
@@ -178,6 +138,48 @@ int32 FFastTagDictionary::Num() const {
  */
 void FFastTagDictionary::Reset() {
     FWriteScopeLock WriteLock(RwLock);
+    GAMECORE_LOG(LogGameCoreContainers, Verbose, TEXT("【Containers】FFastTagDictionary 已重置（清理 %d 个已注册标签）。"), RegisteredTagNames.Num());
     RegisteredTagNames.Reset();
     TagNameToIndexMap.Reset();
+}
+
+/**
+ * @brief 获取全局单例字典实例
+ * @return 字典单例引用
+ */
+FFastTagDictionary& FFastTagDictionary::Get() {
+    static FFastTagDictionary Instance;
+    return Instance;
+}
+
+/**
+ * @brief 在已持有写锁的前提下注册或查询指定标签名称的位索引
+ * @param TagName 标签名称
+ * @return 分配的位索引 [0, 63]，注册满或非法名称返回 INDEX_NONE
+ */
+int32 FFastTagDictionary::RegisterOrFindTagUnderWriteLock(FName TagName) {
+    if (TagName.IsNone()) {
+        return INDEX_NONE;
+    }
+
+    if (const int32* ExistingIndex = TagNameToIndexMap.Find(TagName)) {
+        return *ExistingIndex;
+    }
+
+    if (RegisteredTagNames.Num() >= MaxTagCount) {
+        GAMECORE_LOG(
+            LogGameCoreContainers,
+            Warning,
+            TEXT("【Containers】FFastTagDictionary 注册标签失败：已达最大容量上限 (%d)，无法注册 '%s'。"),
+            MaxTagCount,
+            *TagName.ToString()
+        );
+        return INDEX_NONE;
+    }
+
+    const int32 NewIndex = RegisteredTagNames.Num();
+    RegisteredTagNames.Add(TagName);
+    TagNameToIndexMap.Add(TagName, NewIndex);
+    GAMECORE_LOG(LogGameCoreContainers, Verbose, TEXT("【Containers】FFastTagDictionary 注册标签 '%s' -> 位索引 %d。"), *TagName.ToString(), NewIndex);
+    return NewIndex;
 }

@@ -287,6 +287,94 @@ bool FLinearArenaMultiChunkAndConcurrencyTest::RunTest([[maybe_unused]] const FS
 
     TestEqual(TEXT("8 个工作线程各持独立 Arena 高频并发分配全量成功"), ConcurrentSuccessCount.load(), WorkerCount);
 
+    {
+        FLinearArena ReuseArena(1024);
+        void* Block1 = ReuseArena.Allocate(700);
+        void* Block2 = ReuseArena.Allocate(700);
+        void* Block3 = ReuseArena.Allocate(2048);
+        TestNotNull(TEXT("首次分配块 1 成功"), Block1);
+        TestNotNull(TEXT("扩容分配块 2 成功"), Block2);
+        TestNotNull(TEXT("超大扩容块 3 成功"), Block3);
+        const size_t PeakCapacity = ReuseArena.GetTotalCapacityBytes();
+        TestTrue(TEXT("扩容后总容量超过 3KB"), PeakCapacity >= 3072);
+
+        ReuseArena.Reset();
+        void* ReusedBig = ReuseArena.Allocate(1800);
+        TestNotNull(TEXT("Reset 后越过中间小块复用尾部大块成功"), ReusedBig);
+
+        ReuseArena.Reset();
+        void* MidSplit = ReuseArena.Allocate(1600);
+        TestNotNull(TEXT("在空闲大块链中插入中等块保留尾部链表节点"), MidSplit);
+
+        ReuseArena.Shrink();
+        TestTrue(TEXT("Shrink 后释放当前块之后的冗余扩展块"), ReuseArena.GetTotalCapacityBytes() <= PeakCapacity);
+
+        int32 ArrayDtorCount = 0;
+        FDestructorProbe* Probes = ReuseArena.NewArray<FDestructorProbe>(4, &ArrayDtorCount, 7);
+        TestNotNull(TEXT("NewArray<FDestructorProbe> 分配成功"), Probes);
+        ReuseArena.Reset();
+        TestEqual(TEXT("NewArray 非平凡析构链精确执行 4 次"), ArrayDtorCount, 4);
+
+        FLinearArena MovedArena(MoveTemp(ReuseArena));
+        TestNotNull(TEXT("移动构造目标 Arena 正常分配"), MovedArena.Allocate(64));
+        FLinearArena MoveAssignedArena(1024);
+        MoveAssignedArena = MoveTemp(MovedArena);
+        TestNotNull(TEXT("移动赋值目标 Arena 正常分配"), MoveAssignedArena.Allocate(64));
+
+        TestNull(TEXT("AlignedSize 逼近 SIZE_MAX 溢出边界时 Allocate 返回 nullptr"), MoveAssignedArena.Allocate(SIZE_MAX - 16, 16));
+        TestNull(TEXT("AllocateArray 乘法溢出边界返回 nullptr"), MoveAssignedArena.AllocateArray<int32>(SIZE_MAX));
+
+        MoveAssignedArena.ReleaseAllChunks();
+        TestEqual(TEXT("B-09 ReleaseAllChunks 后保留容量彻底归零"), MoveAssignedArena.GetTotalCapacityBytes(), static_cast<size_t>(0));
+        {
+            FLinearArena::FScopeMarker EmptyHeadMarker = MoveAssignedArena.CreateScopeMarker();
+            void* ReallocAfterRelease = MoveAssignedArena.Allocate(128, 16);
+            TestNotNull(TEXT("B-09 释放全块并建立 Marker 后按需重新分配成功"), ReallocAfterRelease);
+        }
+        TestEqual(TEXT("B-09 空头 Marker 回退后已分配字节精确归 0 且保留复用块"), MoveAssignedArena.GetTotalAllocatedBytes(), static_cast<size_t>(0));
+        TestTrue(TEXT("B-09 Marker 回退保留新块供后续复用"), MoveAssignedArena.GetTotalCapacityBytes() >= 1024);
+
+        TArray<FString> DtorOrderLog;
+        struct FChildProbe {
+            TArray<FString>* Log = nullptr;
+            ~FChildProbe() {
+                Log->Add(TEXT("Child"));
+            }
+        };
+        struct FParentProbe {
+            TArray<FString>* Log = nullptr;
+            explicit FParentProbe(FLinearArena& InArena, TArray<FString>* InLog) : Log(InLog) {
+                FChildProbe* Child = InArena.New<FChildProbe>();
+                Child->Log = InLog;
+            }
+            ~FParentProbe() {
+                Log->Add(TEXT("Parent"));
+            }
+        };
+        {
+            FLinearArena OrderArena(1024);
+            FLinearArena::FScopeMarker OrderMarker = OrderArena.CreateScopeMarker();
+            FParentProbe* Parent = OrderArena.New<FParentProbe>(OrderArena, &DtorOrderLog);
+            TestNotNull(TEXT("B-09 构造内嵌再分配父对象成功"), Parent);
+        }
+        TestEqual(TEXT("B-09 嵌套构造析构共触发 2 次"), DtorOrderLog.Num(), 2);
+        if (DtorOrderLog.Num() == 2) {
+            TestEqual(TEXT("B-09 析构链先析构后完成构造的 Parent"), DtorOrderLog[0], FString(TEXT("Parent")));
+            TestEqual(TEXT("B-09 析构链后析构先完成构造的 Child"), DtorOrderLog[1], FString(TEXT("Child")));
+        }
+
+        FLinearArena SpliceArena(1024);
+        (void)SpliceArena.Allocate(900);
+        (void)SpliceArena.Allocate(900);
+        (void)SpliceArena.Allocate(2400);
+        SpliceArena.Reset();
+        (void)SpliceArena.Allocate(900);
+        void* PulledForwardBig = SpliceArena.Allocate(2000);
+        TestNotNull(TEXT("B-09 越过小块前移复用大块成功"), PulledForwardBig);
+        SpliceArena.Shrink();
+        TestTrue(TEXT("B-09 前移块后 Shrink 可回收旧被跳过小块"), SpliceArena.GetTotalCapacityBytes() >= 3000);
+    }
+
     return true;
 }
 

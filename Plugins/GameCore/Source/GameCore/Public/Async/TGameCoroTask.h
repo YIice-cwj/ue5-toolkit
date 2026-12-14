@@ -67,7 +67,7 @@ public:
     }
 
     /**
-     * @brief 获取协程执行结果拷贝（仅当 T 为 void 或可拷贝构造时启用；Completed 返回 Success，Cancelled 返回 Cancelled 错误码）
+     * @brief 获取协程执行结果拷贝（仅当 T 为 void 或可拷贝构造时启用；若已被 TakeResult 消费则返回 InvalidState 错误）
      * @return TGameResult<T> 结果对象
      */
     [[nodiscard]] TGameResult<T> GetResult() const
@@ -76,7 +76,7 @@ public:
     }
 
     /**
-     * @brief 以移动语义提取协程执行结果（支持 TUniquePtr 等仅移动返回类型）
+     * @brief 以移动语义提取协程执行结果（支持 TUniquePtr 等仅移动返回类型；重复提取返回 InvalidState 错误）
      * @return TGameResult<T> 结果对象
      */
     [[nodiscard]] TGameResult<T> TakeResult()

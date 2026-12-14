@@ -4,14 +4,16 @@
  */
 
 #include "Listener/FValueObserver.h"
-#include "Listener/FListenerHub.h"
 #include "Config/FConfigRegistry.h"
 
 #if WITH_AUTOMATION_TESTS
 
 #include "Async/Async.h"
+#include "Async/FGameThreadTaskRunner.h"
+#include "Async/TaskGraphInterfaces.h"
 #include "Engine/GameInstance.h"
 #include "Misc/AutomationTest.h"
+#include "Tests/EnsureScope.h"
 #include "UObject/StrongObjectPtr.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGameValueObserverReplayTest, "Game.Core.Listener.Observer.ReplayAndToggle",
@@ -285,6 +287,85 @@ bool FGameObserverBaseConcurrentDestroyTest::RunTest([[maybe_unused]] const FStr
     FConfigRegistry::Get().SetConfig<bool>(EnableKey, true);
 
     TestTrue(TEXT("并发配置开关写入至少执行了若干轮且零崩溃"), ToggleCount.load(std::memory_order_acquire) > 0);
+
+    {
+        static const FName SelfDestroyName(TEXT("UnitTest.Observer.SelfDestroyInCallback"));
+        TUniquePtr<FValueObserver<int32>> ObserverPtr = MakeUnique<FValueObserver<int32>>(SelfDestroyName, 1);
+        int32 ObservedVal = 0;
+        const TSharedRef<FObserverSubscription> Sub = ObserverPtr->Subscribe([&ObserverPtr, &ObservedVal](const int32& NewVal) {
+            ObservedVal = NewVal;
+            ObserverPtr.Reset();
+        });
+        TestTrue(TEXT("右值 SetIfChanged 触发回调期间自毁 Observer 本身不发生 UAF"), ObserverPtr->SetIfChanged(99));
+        TestEqual(TEXT("回调收到右值 99"), ObservedVal, 99);
+        TestFalse(TEXT("自毁后原观察器指针已重置"), ObserverPtr.IsValid());
+
+        FValueObserver<FString> MoveObserver(FName(TEXT("UnitTest.Observer.MoveValue")), TEXT("Init"));
+        TestEqual(TEXT("GetObserverName 返回构造函数传入名称"), MoveObserver.GetObserverName(), FName(TEXT("UnitTest.Observer.MoveValue")));
+        const TSharedRef<FObserverSubscription> ActiveSub = MoveObserver.Subscribe([](const FString&) {});
+        TestTrue(TEXT("有效订阅守卫 explicit operator bool 为 true"), static_cast<bool>(ActiveSub.Get()));
+        ActiveSub->Reset();
+        TestFalse(TEXT("退订后订阅守卫 explicit operator bool 为 false"), static_cast<bool>(ActiveSub.Get()));
+        const uint32 VersionBefore = MoveObserver.GetVersion();
+        FString MovedPayload(TEXT("MovedNew"));
+        TestTrue(TEXT("右值 SetIfChanged 变更成功"), MoveObserver.SetIfChanged(MoveTemp(MovedPayload)));
+        TestEqual(TEXT("有效 SetIfChanged 后版本号递增 1"), MoveObserver.GetVersion(), VersionBefore + 1);
+        TestFalse(TEXT("相等字符串右值 SetIfChanged 返回 false"), MoveObserver.SetIfChanged(FString(TEXT("MovedNew"))));
+        TestEqual(TEXT("无变化 SetIfChanged 后版本号保持不变"), MoveObserver.GetVersion(), VersionBefore + 1);
+        MoveObserver.Set(FString(TEXT("ForceOverwrite")));
+        TestEqual(TEXT("右值 Set 覆盖后值正确"), MoveObserver.Get(), FString(TEXT("ForceOverwrite")));
+        TestEqual(TEXT("右值 Set 覆盖后版本号再递增 1"), MoveObserver.GetVersion(), VersionBefore + 2);
+    }
+
+    {
+        {
+            FEnsureScope NamelessEnsure;
+            FValueObserver<int32> NamelessObs(NAME_None, 99);
+            TestEqual(TEXT("NAME_None 命名构造触发一次 ensure 告警"), NamelessEnsure.GetCount(), 1);
+            TestEqual(TEXT("NAME_None 命名构造观察者保留初始值 99"), NamelessObs.Get(), 99);
+        }
+
+        FValueObserver<int32> FifoObserver(FName(TEXT("UnitTest.Observer.MixedThreadFifo")), 0, false);
+        const int32 NoChange = 0;
+        TestFalse(TEXT("左值 SetIfChanged 相等时返回 false"), FifoObserver.SetIfChanged(NoChange));
+        const int32 FirstNew = 10;
+        TestTrue(TEXT("左值 SetIfChanged 变更时返回 true"), FifoObserver.SetIfChanged(FirstNew));
+
+        FConfigRegistry::Get().SetConfig<bool>(FName(TEXT("UnitTest.Observer.MixedThreadFifo.Enabled")), false);
+        TestTrue(TEXT("bBindConfigSwitch=false 时观察者忽略同名配置开关变化仍保持启用"), FifoObserver.IsEnabled());
+
+        TArray<int32> ReceivedOrder;
+        const TSharedRef<FObserverSubscription> Sub = FifoObserver.Subscribe(
+            [&ReceivedOrder](const int32& Val) {
+                ReceivedOrder.Add(Val);
+            }
+        );
+
+        TFuture<void> WorkerFuture = Async(EAsyncExecution::ThreadPool, [&FifoObserver]() {
+            FifoObserver.Set(1);
+        });
+        WorkerFuture.Wait();
+        FifoObserver.Set(2);
+
+        FGameThreadTaskRunner::FlushInFlightTasks(2.0);
+        FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+
+        TestEqual(TEXT("混线程 FIFO 严格投递两次变更"), ReceivedOrder.Num(), 2);
+        if (ReceivedOrder.Num() == 2) {
+            TestEqual(TEXT("后台先提交的 Set(1) 先到达监听器"), ReceivedOrder[0], 1);
+            TestEqual(TEXT("主线程后提交的 Set(2) 后到达监听器"), ReceivedOrder[1], 2);
+        }
+
+        const TSharedRef<FObserverSubscription> SubB = FifoObserver.Subscribe([](const int32&) {});
+        FObserverSubscription MovedGuard = MoveTemp(*SubB);
+        TestTrue(TEXT("移动后外层 FObserverSubscription 守卫处于激活态"), MovedGuard.IsActive());
+        FObserverSubscription AnotherGuard = MoveTemp(*Sub);
+        MovedGuard = MoveTemp(AnotherGuard);
+        TestTrue(TEXT("移动赋值覆盖激活守卫后新守卫激活且原订阅已退订"), MovedGuard.IsActive());
+        MovedGuard.Reset();
+        TestFalse(TEXT("Reset 后移动赋值守卫非激活"), MovedGuard.IsActive());
+    }
+
     return true;
 }
 

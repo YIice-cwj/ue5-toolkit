@@ -55,7 +55,9 @@ public:
      */
     TCancelableScopeGuard& operator=(TCancelableScopeGuard&& Other) noexcept(
         std::is_nothrow_invocable_v<TFunc&> && std::is_nothrow_move_assignable_v<TFunc>
-    ) {
+    )
+        requires std::is_move_assignable_v<TFunc>
+    {
         if (this != &Other) {
             if (bActive) {
                 bActive = false;

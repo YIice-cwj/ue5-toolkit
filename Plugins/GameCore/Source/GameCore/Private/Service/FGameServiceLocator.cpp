@@ -5,45 +5,91 @@
 
 #include "Service/FGameServiceLocator.h"
 
-#include "Engine/Engine.h"
-#include "Engine/World.h"
-#include "UObject/ObjectKey.h"
+#include "Core/TWorldScopedRegistry.h"
 
 namespace {
 
-FRWLock GWorldLocatorLock;
-TMap<FObjectKey, TSharedRef<FGameServiceLocator>> GWorldLocators;
-FDelegateHandle GLocatorWorldDestroyHandle;
-
 /**
- * @brief 获取进程级全局根服务定位器共享引用
- * @return 全局根定位器共享引用
+ * @brief FGameServiceLocator 专用 PIE 世界隔离策略适配器
  */
-TSharedRef<FGameServiceLocator> GetGlobalLocatorShared() {
-    static TSharedRef<FGameServiceLocator> GlobalInstance = MakeShared<FGameServiceLocator>();
-    return GlobalInstance;
-}
-
-/**
- * @brief 确保世界销毁清理委托已在主线程注册（幂等安全）
- */
-void EnsureLocatorWorldDestroyDelegateLocked() {
-    if (!GLocatorWorldDestroyHandle.IsValid() && IsInGameThread()) {
-        GLocatorWorldDestroyHandle = FWorldDelegates::OnPreWorldFinishDestroy.AddLambda([](UWorld* DyingWorld) {
-            TSharedPtr<FGameServiceLocator> RetiredLocator;
-            {
-                FWriteScopeLock CleanupLock(GWorldLocatorLock);
-                if (TSharedRef<FGameServiceLocator>* Found = GWorldLocators.Find(FObjectKey(DyingWorld))) {
-                    RetiredLocator = *Found;
-                    GWorldLocators.Remove(FObjectKey(DyingWorld));
-                }
-            }
-            if (RetiredLocator.IsValid()) {
-                RetiredLocator->Reset();
-                GAMECORE_LOG(LogGameCore, Verbose, TEXT("【服务定位器】世界销毁自动回收对应 PIE 隔离服务定位器。"));
-            }
-        });
+struct FGameServiceLocatorWorldTraits {
+    /**
+     * @brief 新建世界服务定位器时无需继承全局服务映射
+     * @param NewInstance 新建世界服务定位器
+     * @param GlobalInstance 全局根服务定位器
+     */
+    static void OnWorldInstanceCreated(
+        [[maybe_unused]] FGameServiceLocator& NewInstance,
+        [[maybe_unused]] const FGameServiceLocator& GlobalInstance
+    ) {
     }
+
+    /**
+     * @brief 回收世界服务定位器时显式清空全部已注册服务
+     * @param RetiredInstance 待回收定位器实例
+     */
+    static void OnWorldInstanceRetired(FGameServiceLocator& RetiredInstance) {
+        RetiredInstance.Reset();
+    }
+
+    /**
+     * @brief 模块关停时显式清空全局根服务定位器
+     * @param GlobalInstance 全局根服务定位器
+     */
+    static void OnGlobalShutdown(FGameServiceLocator& GlobalInstance) {
+        GlobalInstance.Reset();
+    }
+
+    /**
+     * @brief 记录 PIE 服务定位器创建日志
+     * @param WorldName 世界名称
+     */
+    static void LogWorldCreated(const FString& WorldName) {
+        GAMECORE_LOG(LogGameCoreService, Verbose, TEXT("【服务定位器】为世界 [%s] 创建独立 PIE 服务定位器。"), *WorldName);
+    }
+
+    /**
+     * @brief 记录 PIE 服务定位器销毁回收日志
+     * @param WorldName 世界名称
+     */
+    static void LogWorldDestroyed(const FString& WorldName) {
+        GAMECORE_LOG(LogGameCoreService, Verbose, TEXT("【服务定位器】世界 [%s] 销毁，自动回收对应 PIE 隔离服务定位器。"), *WorldName);
+    }
+
+    /**
+     * @brief 记录上下文不可用时回退至全局根定位器的追踪日志
+     * @param WorldContextObject 调用方传入的上下文指针
+     */
+    static void LogWorldFallback(const UObject* WorldContextObject) {
+        GAMECORE_LOG(
+            LogGameCoreService,
+            Verbose,
+            TEXT("【服务定位器】上下文对象 [%s] 未关联活跃世界或世界正在销毁，回退至全局根服务定位器。"),
+            *GetNameSafe(WorldContextObject)
+        );
+    }
+
+    /**
+     * @brief 记录模块关停清理数量日志
+     * @param WorldCount 本次释放的世界隔离实例数量
+     */
+    static void LogShutdown(int32 WorldCount) {
+        GAMECORE_LOG(
+            LogGameCoreService,
+            Verbose,
+            TEXT("【服务定位器】模块卸载清理完成：释放世界定位器 %d 个。"),
+            WorldCount
+        );
+    }
+};
+
+/**
+ * @brief 获取进程级 PIE 世界服务定位器管理器单例
+ * @return 管理器引用
+ */
+Game::Core::Private::TWorldScopedRegistry<FGameServiceLocator, FGameServiceLocatorWorldTraits>& GetWorldScopedServiceLocator() {
+    static Game::Core::Private::TWorldScopedRegistry<FGameServiceLocator, FGameServiceLocatorWorldTraits> Manager;
+    return Manager;
 }
 
 }  // namespace
@@ -53,99 +99,6 @@ void EnsureLocatorWorldDestroyDelegateLocked() {
  */
 FGameServiceLocator::~FGameServiceLocator() {
     Reset();
-}
-
-/**
- * @brief 获取服务定位器共享指针（支持 World 上下文隔离）
- * @param WorldContextObject 关联的世界上下文对象（为空时返回全局根定位器）
- * @return 服务定位器强引用共享指针
- */
-TSharedPtr<FGameServiceLocator> FGameServiceLocator::GetShared(const UObject* WorldContextObject) {
-    if (WorldContextObject == nullptr) {
-        return GetGlobalLocatorShared();
-    }
-
-    const UWorld* World = GEngine ? GEngine->GetWorldFromContextObject(WorldContextObject, EGetWorldErrorMode::ReturnNull) : nullptr;
-    if (World == nullptr) {
-        return GetGlobalLocatorShared();
-    }
-
-    const FObjectKey WorldKey(World);
-    {
-        FReadScopeLock ReadLock(GWorldLocatorLock);
-        if (const TSharedRef<FGameServiceLocator>* Found = GWorldLocators.Find(WorldKey)) {
-            return *Found;
-        }
-    }
-
-    const TSharedRef<FGameServiceLocator> NewLocator = MakeShared<FGameServiceLocator>();
-    {
-        FWriteScopeLock WriteLock(GWorldLocatorLock);
-        if (const TSharedRef<FGameServiceLocator>* Found = GWorldLocators.Find(WorldKey)) {
-            return *Found;
-        }
-        EnsureLocatorWorldDestroyDelegateLocked();
-        GWorldLocators.Add(WorldKey, NewLocator);
-    }
-
-    GAMECORE_LOG(LogGameCore, Verbose, TEXT("【服务定位器】为世界 [%s] 创建独立 PIE 服务定位器。"), *World->GetName());
-    return NewLocator;
-}
-
-/**
- * @brief 获取全局或世界隔离的服务定位器引用
- * @param WorldContextObject 关联的世界上下文对象（为空时返回全局根定位器）
- * @return 服务定位器引用
- */
-FGameServiceLocator& FGameServiceLocator::Get(const UObject* WorldContextObject) {
-    return *GetShared(WorldContextObject);
-}
-
-/**
- * @brief 模块启动时在主线程初始化世界销毁清理委托
- */
-void FGameServiceLocator::InitializeWorldCleanup() {
-    FWriteScopeLock WriteLock(GWorldLocatorLock);
-    EnsureLocatorWorldDestroyDelegateLocked();
-}
-
-#if WITH_AUTOMATION_TESTS
-/**
- * @brief 清空所有已缓存的 World 隔离服务定位器（专供自动化测试清理）
- */
-void FGameServiceLocator::ClearWorldLocatorsForTesting() {
-    TMap<FObjectKey, TSharedRef<FGameServiceLocator>> RetiredLocators;
-    {
-        FWriteScopeLock WriteLock(GWorldLocatorLock);
-        RetiredLocators = MoveTemp(GWorldLocators);
-        GWorldLocators.Empty();
-    }
-}
-#endif
-
-/**
- * @brief 模块卸载清理：解绑世界销毁全局委托、释放全部 World 定位器并重置全局根定位器
- */
-void FGameServiceLocator::Shutdown() {
-    FDelegateHandle HandleToRemove;
-    TMap<FObjectKey, TSharedRef<FGameServiceLocator>> RetiredLocators;
-    {
-        FWriteScopeLock WriteLock(GWorldLocatorLock);
-        HandleToRemove = GLocatorWorldDestroyHandle;
-        GLocatorWorldDestroyHandle.Reset();
-        RetiredLocators = MoveTemp(GWorldLocators);
-        GWorldLocators.Empty();
-    }
-    if (HandleToRemove.IsValid()) {
-        FWorldDelegates::OnPreWorldFinishDestroy.Remove(HandleToRemove);
-    }
-    GetGlobalLocatorShared()->Reset();
-    GAMECORE_LOG(
-        LogGameCore,
-        Verbose,
-        TEXT("【服务定位器】模块卸载清理完成：释放世界定位器 %d 个。"),
-        RetiredLocators.Num()
-    );
 }
 
 /**
@@ -177,7 +130,7 @@ bool FGameServiceLocator::UnregisterService(FName ServiceName) {
         bRemoved = NamedServices.RemoveAndCopyValue(ServiceName, RetiredEntry);
     }
     if (bRemoved) {
-        GAMECORE_LOG(LogGameCore, Verbose, TEXT("【服务定位器】注销具名服务：服务名=[%s]。"), *ServiceName.ToString());
+        GAMECORE_LOG(LogGameCoreService, Verbose, TEXT("【服务定位器】注销具名服务：服务名=[%s]。"), *ServiceName.ToString());
     }
     return bRemoved;
 }
@@ -192,12 +145,10 @@ void FGameServiceLocator::Reset() {
         FWriteScopeLock WriteLock(Lock);
         RetiredTypeServices = MoveTemp(TypeServices);
         RetiredNamedServices = MoveTemp(NamedServices);
-        TypeServices.Reset();
-        NamedServices.Reset();
     }
     const int32 TotalCleared = RetiredTypeServices.Num() + RetiredNamedServices.Num();
     if (TotalCleared > 0) {
-        GAMECORE_LOG(LogGameCore, Verbose, TEXT("【服务定位器】已重置清空 %d 个注册服务。"), TotalCleared);
+        GAMECORE_LOG(LogGameCoreService, Verbose, TEXT("【服务定位器】已重置清空 %d 个注册服务。"), TotalCleared);
     }
 }
 
@@ -228,4 +179,84 @@ int32 FGameServiceLocator::GetNamedServiceNames(TArray<FName>& OutNames) const {
     FReadScopeLock ReadLock(Lock);
     NamedServices.GenerateKeyArray(OutNames);
     return OutNames.Num();
+}
+
+/**
+ * @brief 仅当当前已注册的具名服务类型指纹与实例均与期望匹配时执行注销
+ * @param ServiceName 具名服务标识
+ * @param ExpectedTypeId 期望的抽象接口类型指纹
+ * @param ExpectedInstance 期望匹配的服务实例弱引用
+ * @return 匹配并成功注销返回 true
+ */
+bool FGameServiceLocator::UnregisterServiceIfMatches(
+    FName ServiceName,
+    uint64 ExpectedTypeId,
+    const TWeakPtr<void, ESPMode::ThreadSafe>& ExpectedInstance
+) {
+    if (ServiceName.IsNone()) {
+        return false;
+    }
+    const TSharedPtr<void, ESPMode::ThreadSafe> Expected = ExpectedInstance.Pin();
+    if (!Expected.IsValid()) {
+        return false;
+    }
+    FNamedServiceEntry RetiredEntry;
+    bool bRemoved = false;
+    {
+        FWriteScopeLock WriteLock(Lock);
+        const FSetElementId FoundId = NamedServices.FindId(ServiceName);
+        if (FoundId.IsValidId()) {
+            FNamedServiceEntry& Current = NamedServices.Get(FoundId).Value;
+            if (Current.TypeId == ExpectedTypeId && Current.Instance.Get() == Expected.Get()) {
+                RetiredEntry = MoveTemp(Current);
+                NamedServices.Remove(FoundId);
+                bRemoved = true;
+            }
+        }
+    }
+    if (bRemoved) {
+        GAMECORE_LOG(LogGameCoreService, Verbose, TEXT("【服务定位器】按实例匹配注销具名服务：服务名=[%s]。"), *ServiceName.ToString());
+    }
+    return bRemoved;
+}
+
+/**
+ * @brief 获取服务定位器共享引用（支持 World 上下文隔离）
+ * @param WorldContextObject 关联的世界上下文对象（为空或对应世界正在销毁时返回全局根定位器）
+ * @return 服务定位器共享引用
+ */
+TSharedRef<FGameServiceLocator> FGameServiceLocator::GetShared(const UObject* WorldContextObject) {
+    return GetWorldScopedServiceLocator().GetShared(WorldContextObject);
+}
+
+/**
+ * @brief 获取全局或世界隔离的服务定位器引用
+ * @param WorldContextObject 关联的世界上下文对象（为空时返回全局根定位器）
+ * @return 服务定位器引用
+ */
+FGameServiceLocator& FGameServiceLocator::Get(const UObject* WorldContextObject) {
+    return *GetShared(WorldContextObject);
+}
+
+/**
+ * @brief 模块启动时在主线程初始化世界销毁清理委托
+ */
+void FGameServiceLocator::InitializeWorldCleanup() {
+    GetWorldScopedServiceLocator().InitializeWorldCleanup();
+}
+
+#if WITH_AUTOMATION_TESTS
+/**
+ * @brief 清空所有已缓存的 World 隔离服务定位器（专供自动化测试清理）
+ */
+void FGameServiceLocator::ClearWorldLocatorsForTesting() {
+    GetWorldScopedServiceLocator().ClearWorldInstancesForTesting();
+}
+#endif
+
+/**
+ * @brief 模块卸载清理：解绑世界销毁全局委托、释放全部 World 定位器并重置全局根定位器
+ */
+void FGameServiceLocator::Shutdown() {
+    GetWorldScopedServiceLocator().Shutdown();
 }

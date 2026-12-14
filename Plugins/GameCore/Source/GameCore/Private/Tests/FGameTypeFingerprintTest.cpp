@@ -1,10 +1,11 @@
 /**
  * @file FGameTypeFingerprintTest.cpp
- * @brief编译期类型指纹与通用哈希/字符串工具单元测试
+ * @brief 编译期类型指纹与通用哈希/字符串工具单元测试
  */
 
 #include "Types/FGameTypeFingerprint.h"
 #include "Types/GameHashUtils.h"
+#include "Types/GameIdParseUtils.h"
 
 #if WITH_AUTOMATION_TESTS
 
@@ -69,6 +70,12 @@ bool FFGameTypeFingerprintConstevalTest::RunTest([[maybe_unused]] const FString&
     constexpr uint64 Hash3 = Game::Hash::HashAnsi64("GameCoreHash2", 13);
     TestEqual(TEXT("HashAnsi64 编译期与运行期结果确定一致"), Hash1, Hash2);
     TestNotEqual(TEXT("不同字符串生成不同 64 位哈希"), Hash1, Hash3);
+
+    const char* RuntimeAnsi = "GameCoreRuntimeAnsi";
+    const size_t RuntimeLen = Game::Hash::StrLenAnsi(RuntimeAnsi);
+    const uint64 RuntimeHash = Game::Hash::HashAnsi64(RuntimeAnsi, RuntimeLen);
+    TestEqual(TEXT("运行期 StrLenAnsi 返回精确长度 19"), RuntimeLen, static_cast<size_t>(19));
+    TestTrue(TEXT("运行期 HashAnsi64 返回非零散列值"), RuntimeHash != 0ULL);
 
     const uint32 Folded = Game::Hash::Hash64To32(0x123456789ABCDEF0ULL);
     TestTrue(TEXT("Hash64To32 折叠非零哈希输出"), Folded != 0u);

@@ -5,9 +5,10 @@
 
 #include "Cache/FCachePolicy.h"
 
+#include "Misc/StringBuilder.h"
+
 #include "Config/FConfigRegistry.h"
 #include "Logging/GameCoreLog.h"
-#include "Misc/StringBuilder.h"
 
 namespace {
 
@@ -101,12 +102,22 @@ FCachePolicy FCachePolicy::Resolve(const FName& Domain) {
     Policy.LazyMinRows = FMath::Max<int64>(0, RawLazyMinRows);
     Policy.LruMinRows = FMath::Max<int64>(0, RawLruMinRows);
     Policy.LruCapacity = FMath::Clamp(RawCapacity, MinLruCapacity, MaxLruCapacity);
+    GAMECORE_LOG(
+        LogGameCoreCache,
+        Verbose,
+        TEXT("【缓存策略】域 [%s] 策略解析完成：Strategy=%d，LazyMinRows=%lld，LruMinRows=%lld，LruCapacity=%lld"),
+        *Domain.ToString(),
+        static_cast<int32>(Policy.Strategy),
+        Policy.LazyMinRows,
+        Policy.LruMinRows,
+        Policy.LruCapacity
+    );
     return Policy;
 }
 
 /**
  * @brief 向全局 FConfigRegistry 幂等注册指定业务域的缓存策略默认键（Cache.{Domain}.*）
- * @param Domain 缓存业务域名称（为 NAME_None 时输出告警并忽略）
+ * @param Domain 缓存业务域名称（NAME_None 时记录告警并忽略）
  */
 void FCachePolicy::RegisterDomainDefaults(const FName& Domain) {
     if (Domain.IsNone()) {

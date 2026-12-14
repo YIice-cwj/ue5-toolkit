@@ -157,7 +157,7 @@ bool FGameResultFailureAndHomogeneousTest::RunTest([[maybe_unused]] const FStrin
     TestEqual(TEXT("两参数 Failure 错误文案正确"), ConvenienceErr2.GetError().Message, FString(TEXT("BadParam")));
 
     const TGameResult<int32> ConvenienceErr4 = TGameResult<int32>::Failure(
-        Game::ModuleId::Data, 401, EGameErrorSeverity::Critical, TEXT("CritData"));
+        Game::ModuleId::Data, 401, TEXT("CritData"), EGameErrorSeverity::Critical);
     TestEqual(TEXT("四参数 Failure 模块 ID 正确"), ConvenienceErr4.GetError().ModuleId, Game::ModuleId::Data);
     TestEqual(TEXT("四参数 Failure 错误码正确"), ConvenienceErr4.GetError().ErrorCode, 401);
     TestEqual(TEXT("四参数 Failure 级别正确"), ConvenienceErr4.GetError().Severity, EGameErrorSeverity::Critical);
@@ -290,6 +290,140 @@ bool FGameResultMonadicOperatorsTest::RunTest([[maybe_unused]] const FString& Pa
             TEXT("TGameResult<void> 左值 OrElse 成功态原样返回"),
             TGameResult<void>::Success().OrElse([](const FGameError&) {
                 return TGameResult<void>::Failure(599, TEXT("Unused"));
+            }).IsSuccess()
+        );
+    }
+
+    {
+        struct FConstAccessPayload {
+            int32 Code = 0;
+        };
+        const TGameResult<FConstAccessPayload, FString> ConstPayload =
+            TGameResult<FConstAccessPayload, FString>::Success(FConstAccessPayload{707});
+        TestEqual(TEXT("const operator* 读取值正确"), (*ConstPayload).Code, 707);
+        TestEqual(TEXT("const operator-> 读取成员正确"), ConstPayload->Code, 707);
+
+        const TGameResult<int32, FString> ConstOk = TGameResult<int32, FString>::Success(10);
+        const TGameResult<int32, int32> ConstMappedOkErr = ConstOk.MapError([](const FString& E) {
+            return E.Len();
+        });
+        TestTrue(TEXT("左值成功态 MapError 透传成功值"), ConstMappedOkErr.IsSuccess());
+        TestEqual(TEXT("左值成功态 MapError 值不变"), ConstMappedOkErr.GetValue(), 10);
+
+        TGameResult<int32, FString> RValOk = TGameResult<int32, FString>::Success(11);
+        const TGameResult<int32, int32> RValMappedErr = MoveTemp(RValOk).MapError([](FString&& E) {
+            return E.Len();
+        });
+        TestTrue(TEXT("右值成功态 MapError 透传成功值"), RValMappedErr.IsSuccess());
+        TestEqual(TEXT("右值成功态 MapError 值不变"), RValMappedErr.GetValue(), 11);
+
+        const TGameResult<int32, int32> RValFailMapped = TGameResult<int32, FString>::Failure(TEXT("Err"))
+            .MapError([](FString&& E) { return E.Len(); });
+        TestTrue(TEXT("右值失败态 MapError 保留失败态"), RValFailMapped.IsFailure());
+        TestEqual(TEXT("右值失败态 MapError 转换值正确"), RValFailMapped.GetError(), 3);
+
+        const TGameResult<void, FString> RValVoidOk = TGameResult<int32, FString>::Success(12)
+            .Map([](int32&&) {});
+        TestTrue(TEXT("右值成功态 Map(void) 成功"), RValVoidOk.IsSuccess());
+
+        const TGameResult<void, FString> RValVoidFail = TGameResult<int32, FString>::Failure(TEXT("VoidMapErr"))
+            .Map([](int32&&) {});
+        TestTrue(TEXT("右值失败态 Map(void) 失败"), RValVoidFail.IsFailure());
+        TestEqual(TEXT("右值失败态 Map(void) 错误一致"), RValVoidFail.GetError(), FString(TEXT("VoidMapErr")));
+
+        const TGameResult<int32, FString> RValOrElseOk = TGameResult<int32, FString>::Success(25)
+            .OrElse([](FString&&) { return TGameResult<int32, FString>::Success(0); });
+        TestEqual(TEXT("右值成功态 OrElse 原样保留"), RValOrElseOk.GetValue(), 25);
+
+        const TGameResult<int32, FString> RValOrElseFail = TGameResult<int32, FString>::Failure(TEXT("Rec"))
+            .OrElse([](FString&&) { return TGameResult<int32, FString>::Success(88); });
+        TestEqual(TEXT("右值失败态 OrElse 恢复成功"), RValOrElseFail.GetValue(), 88);
+
+        const TGameResult<void> VoidOk = TGameResult<void>::Success();
+        TestTrue(TEXT("void 成功态 operator bool 为 true"), static_cast<bool>(VoidOk));
+        const TGameResult<void> VoidCritFail = TGameResult<void>::Failure(
+            Game::ModuleId::Net,
+            504,
+            TEXT("GatewayTimeout"),
+            EGameErrorSeverity::Critical
+        );
+        TestFalse(TEXT("void 失败态 operator bool 为 false"), static_cast<bool>(VoidCritFail));
+        TestEqual(TEXT("void 四参数 Failure 模块一致"), VoidCritFail.GetError().ModuleId, Game::ModuleId::Net);
+
+        TGameResult<void, FString> VoidErrExtract = TGameResult<void, FString>::Failure(TEXT("ExtractMe"));
+        TestEqual(TEXT("void ExtractError 提取正确"), VoidErrExtract.ExtractError(), FString(TEXT("ExtractMe")));
+
+        TestEqual(
+            TEXT("void 右值 AndThen 成功"),
+            TGameResult<void, FString>::Success().AndThen([]() {
+                return TGameResult<int32, FString>::Success(321);
+            }).GetValue(),
+            321
+        );
+        TestEqual(
+            TEXT("void 右值 AndThen 失败透传"),
+            TGameResult<void, FString>::Failure(TEXT("VAndFail")).AndThen([]() {
+                return TGameResult<int32, FString>::Success(1);
+            }).GetError(),
+            FString(TEXT("VAndFail"))
+        );
+
+        TestTrue(
+            TEXT("void 左值 Map->void 成功"),
+            VoidOk.Map([]() {}).IsSuccess()
+        );
+        TestEqual(
+            TEXT("void 左值 Map->void 失败透传"),
+            TGameResult<void, FString>::Failure(TEXT("VMV")).Map([]() {}).GetError(),
+            FString(TEXT("VMV"))
+        );
+        TestTrue(
+            TEXT("void 右值 Map->void 成功"),
+            TGameResult<void, FString>::Success().Map([]() {}).IsSuccess()
+        );
+        TestEqual(
+            TEXT("void 右值 Map->void 失败透传"),
+            TGameResult<void, FString>::Failure(TEXT("RVMV")).Map([]() {}).GetError(),
+            FString(TEXT("RVMV"))
+        );
+        TestEqual(
+            TEXT("void 右值 Map->int32 成功"),
+            TGameResult<void, FString>::Success().Map([]() { return 654; }).GetValue(),
+            654
+        );
+        TestEqual(
+            TEXT("void 右值 Map->int32 失败透传"),
+            TGameResult<void, FString>::Failure(TEXT("RVMI")).Map([]() { return 1; }).GetError(),
+            FString(TEXT("RVMI"))
+        );
+        TestTrue(
+            TEXT("void 左值 MapError 成功透传"),
+            VoidOk.MapError([](const FGameError& E) { return E.ErrorCode; }).IsSuccess()
+        );
+        TestEqual(
+            TEXT("void 左值 MapError 失败转换"),
+            VoidCritFail.MapError([](const FGameError& E) { return E.ErrorCode; }).GetError(),
+            504
+        );
+        TestTrue(
+            TEXT("void 右值 MapError 成功透传"),
+            TGameResult<void>::Success().MapError([](FGameError&& E) { return E.ErrorCode; }).IsSuccess()
+        );
+        TestEqual(
+            TEXT("void 右值 MapError 失败转换"),
+            TGameResult<void>::Failure(701, TEXT("RME")).MapError([](FGameError&& E) { return E.ErrorCode; }).GetError(),
+            701
+        );
+        TestTrue(
+            TEXT("void 右值 OrElse 成功原样返回"),
+            TGameResult<void>::Success().OrElse([](FGameError&&) {
+                return TGameResult<void>::Failure(999, TEXT("Unused"));
+            }).IsSuccess()
+        );
+        TestTrue(
+            TEXT("void 右值 OrElse 失败恢复成功"),
+            TGameResult<void>::Failure(702, TEXT("Recoverable")).OrElse([](FGameError&&) {
+                return TGameResult<void>::Success();
             }).IsSuccess()
         );
     }

@@ -16,18 +16,6 @@ public:
     using FThrottledTickCallback = TFunction<void(float DeltaTime)>;
     using FOwnerValidator = TFunction<bool()>;
 
-private:
-    struct FThrottledEntry {
-        uint64 HandleId = 0ULL;
-        FOwnerValidator OwnerValidator;
-        FThrottledTickCallback Callback;
-        float Interval = 0.0f;
-        float StaggerAccumulator = 0.0f;
-        float CallbackElapsed = 0.0f;
-        bool bPendingRemoval = false;
-    };
-
-public:
     FThrottledTickScheduler() = default;
     ~FThrottledTickScheduler() = default;
 
@@ -48,7 +36,7 @@ public:
      * @param Callback 心跳回调闭包
      * @return 分配的句柄 ID
      */
-    uint64 RegisterIntervalTick(
+    [[nodiscard]] uint64 RegisterIntervalTick(
         float IntervalSeconds,
         FThrottledTickCallback Callback
     );
@@ -60,20 +48,20 @@ public:
      * @param Callback 心跳回调闭包
      * @return 分配的句柄 ID（0 代表失败）
      */
-    uint64 RegisterIntervalTick(
+    [[nodiscard]] uint64 RegisterIntervalTick(
         FOwnerValidator InValidator,
         float IntervalSeconds,
         FThrottledTickCallback Callback
     );
 
     /**
-     * @brief 针对 UE5 UObject 弱引用的重载注册接口
+     * @brief 针对 UE5 UObject 弱引用的重载注册接口（宿主为空或已销毁时直接拒绝）
      * @param Owner 宿主对象弱引用
      * @param IntervalSeconds 间隔秒数
      * @param Callback 心跳回调闭包
-     * @return 分配的句柄 ID
+     * @return 分配的句柄 ID（宿主无效返回 0）
      */
-    uint64 RegisterIntervalTick(
+    [[nodiscard]] uint64 RegisterIntervalTick(
         TWeakObjectPtr<UObject> Owner,
         float IntervalSeconds,
         FThrottledTickCallback Callback
@@ -126,6 +114,16 @@ public:
     [[nodiscard]] static float RateToIntervalSeconds(EThrottledRate Rate);
 
 private:
+    struct FThrottledEntry {
+        uint64 HandleId = 0ULL;
+        FOwnerValidator OwnerValidator;
+        FThrottledTickCallback Callback;
+        float Interval = 0.0f;
+        float StaggerAccumulator = 0.0f;
+        float CallbackElapsed = 0.0f;
+        bool bPendingRemoval = false;
+    };
+
     /**
      * @brief 推进单条心跳任务并在到期时触发回调
      * @param Entry 目标心跳条目

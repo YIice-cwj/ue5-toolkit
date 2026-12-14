@@ -89,6 +89,21 @@ FTimeSlicedTaskHandle UTimeSlicedTaskSubsystem::EnqueueBatch(
 }
 
 /**
+ * @brief 注册无特定宿主绑定的全局定长批量迭代切片任务
+ * @param TotalCount 待处理的总元素数量
+ * @param PerItemWork 单元素处理闭包（入参为当前元素索引）
+ * @param OnComplete 全部批次执行完毕后的完成回调
+ * @return 可操作句柄
+ */
+FTimeSlicedTaskHandle UTimeSlicedTaskSubsystem::EnqueueBatch(
+    int32 TotalCount,
+    FBatchIterationCallback PerItemWork,
+    FBatchCompleteCallback OnComplete) {
+    const uint64 Id = Scheduler.EnqueueBatch(TotalCount, MoveTemp(PerItemWork), MoveTemp(OnComplete));
+    return (Id != 0ULL) ? FTimeSlicedTaskHandle(this, Id) : FTimeSlicedTaskHandle();
+}
+
+/**
  * @brief 清空当前排队中的全部任务并标记当前运行中任务已取消
  */
 void UTimeSlicedTaskSubsystem::ClearAllTasks() {

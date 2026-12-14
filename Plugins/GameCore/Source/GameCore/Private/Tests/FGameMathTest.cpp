@@ -251,6 +251,81 @@ bool FGameMathExpDecayTest::RunTest([[maybe_unused]] const FString& Parameters) 
     TestTrue(TEXT("ExpDecayQuat 零半衰期分支输出单位归一化四元数"), NormInstant.IsNormalized());
     TestTrue(TEXT("ExpDecayQuat 常规步进分支输出单位归一化四元数"), NormStep.IsNormalized());
 
+    const float PosInf = std::numeric_limits<float>::infinity();
+    TestEqual(
+        TEXT("SignedYawDeltaDegrees 对 NaN 起点方向返回 0.0f"),
+        FGameMath::SignedYawDeltaDegrees(FVector(NanDecay, 0.0, 0.0), FVector::ForwardVector),
+        0.0f
+    );
+    TestEqual(
+        TEXT("SignedYawDeltaDegrees 对 +Inf 终点方向返回 0.0f"),
+        FGameMath::SignedYawDeltaDegrees(FVector::ForwardVector, FVector(PosInf, 0.0, 0.0)),
+        0.0f
+    );
+
+    const FGameMath::FSpringFloatState SaturatedFloat = FGameMath::CriticalSpringDampFloat(
+        {10.0f, 50.0f},
+        200.0f,
+        1e-4f,
+        10.0f
+    );
+    TestTrue(TEXT("超大指数衰减步长下 CriticalSpringDampFloat 返回有限目标值无 NaN"), FMath::IsFinite(SaturatedFloat.Value) && FMath::IsFinite(SaturatedFloat.Velocity));
+    TestNearlyEqual(TEXT("超大衰减步长精确收敛至目标值 200"), SaturatedFloat.Value, 200.0f, 1e-4f);
+
+    const FGameMath::FSpringVectorState SaturatedVec = FGameMath::CriticalSpringDampVector(
+        {VecInitial, FVector(10.0, 20.0, 30.0)},
+        VecTarget,
+        1e-4f,
+        10.0f
+    );
+    TestTrue(TEXT("超大指数衰减步长下 CriticalSpringDampVector 无 NaN 并收敛至目标"), !SaturatedVec.Value.ContainsNaN() && SaturatedVec.Value.Equals(VecTarget, 1e-4));
+
+    {
+        const double PosInfD = std::numeric_limits<double>::infinity();
+        const double NegInfD = -std::numeric_limits<double>::infinity();
+        const FVector InfVec(PosInfD, 0.0, 0.0);
+        const FQuat InfQuat(PosInfD, 0.0, 0.0, 1.0);
+
+        TestFalse(TEXT("IsInVisionCone 对 +Inf 位移向量返回 false"), FGameMath::IsInVisionCone(InfVec, FVector::ForwardVector, 100.0f, 45.0f));
+        TestTrue(TEXT("IsInVisionCone 极近原点 (DistSq <= UE_DOUBLE_SMALL_NUMBER) 返回 true"), FGameMath::IsInVisionCone(FVector::ZeroVector, FVector::ForwardVector, 100.0f, 10.0f));
+        TestTrue(TEXT("IsInVisionCone HalfAngle >= 180 返回 true"), FGameMath::IsInVisionCone(FVector(-50.0, 0.0, 0.0), FVector::ForwardVector, 100.0f, 180.0f));
+
+        const FGameMath::FSpringVectorState InfVecTargetResult = FGameMath::CriticalSpringDampVector(
+            {InfVec, FVector::ZeroVector},
+            VecTarget,
+            0.1f,
+            0.016f
+        );
+        TestTrue(TEXT("CriticalSpringDampVector +Inf 起点被安全清洗到有限目标"), InfVecTargetResult.Value.Equals(VecTarget, 1e-4));
+
+        const FGameMath::FSpringFloatState InfSmoothResult = FGameMath::CriticalSpringDampFloat(
+            SpringInit,
+            100.0f,
+            std::numeric_limits<float>::infinity(),
+            0.016f
+        );
+        TestTrue(TEXT("CriticalSpringDampFloat +Inf SmoothTime 回退有限"), FMath::IsFinite(InfSmoothResult.Value));
+
+        TestTrue(
+            TEXT("ExpDecayVector +Inf 目标回退零向量"),
+            FGameMath::ExpDecayVector(VecInitial, FVector(NegInfD, 0.0, 0.0), 0.1f, 0.016f).Equals(FVector::ZeroVector, 1e-4)
+        );
+        TestTrue(
+            TEXT("ExpDecayQuat +Inf 目标回退单位四元数"),
+            FGameMath::ExpDecayQuat(QuatA, InfQuat, 0.1f, 0.016f).Equals(FQuat::Identity, 1e-4)
+        );
+        TestEqual(
+            TEXT("ExpDecayFloat +Inf HalfLifeSeconds 保持原值不衰减"),
+            FGameMath::ExpDecayFloat(15.0f, 100.0f, std::numeric_limits<float>::infinity(), 0.016f),
+            15.0f
+        );
+        TestEqual(
+            TEXT("ExpDecayFloat 极大 Exponent >= 40 精确瞬时收敛到目标"),
+            FGameMath::ExpDecayFloat(15.0f, 100.0f, 0.001f, 1.0f),
+            100.0f
+        );
+    }
+
     return true;
 }
 

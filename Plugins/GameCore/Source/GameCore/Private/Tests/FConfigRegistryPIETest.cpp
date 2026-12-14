@@ -4,6 +4,7 @@
  */
 
 #include "Config/FConfigRegistry.h"
+#include "Config/FGameCoreRegistration.h"
 
 #if WITH_AUTOMATION_TESTS
 
@@ -11,6 +12,7 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
+#include "UObject/UObjectGlobals.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FConfigRegistryPIEIsolationTest,
@@ -19,7 +21,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 )
 
 /**
- * @brief 验证多 World 上下文下配置相互独立隔离、继承全局默认与全局单例免污染
+ * @brief 验证多 World 上下文下配置相互独立隔离、继承全局默认、世界销毁委托回收与全局单例恢复
  * @param Parameters 自动化测试参数
  * @return 全部断言通过返回 true
  */
@@ -64,10 +66,30 @@ bool FConfigRegistryPIEIsolationTest::RunTest([[maybe_unused]] const FString& Pa
     TestEqual(TEXT("世界 B 读取本地覆盖值 9.9"), RegistryB.GetConfig<float>(TestKey, 0.0f), 9.9f);
     TestEqual(TEXT("全局单例未受污染仍为 1.0"), RegistryGlobal.GetConfig<float>(TestKey, 0.0f), 1.0f);
 
+    FGameCoreRegistration::RegisterAll(GameInstanceA);
+    FGameCoreRegistration::UnregisterAll(GameInstanceA);
+
+    WorldA->bIsTearingDown = true;
+    TestTrue(
+        TEXT("世界销毁期 bIsTearingDown 时 GetShared 安全回退至全局根注册表"),
+        FConfigRegistry::GetShared(WorldA) == FConfigRegistry::GetShared(nullptr)
+    );
+    WorldA->bIsTearingDown = false;
+    FWorldDelegates::OnPreWorldFinishDestroy.Broadcast(WorldA);
     GameInstanceA->Shutdown();
     GameInstanceB->Shutdown();
     FConfigRegistry::Shutdown();
-    TestTrue(TEXT("Shutdown 后再次 Get(主世界) 可安全重建委托与隔离注册表"), FConfigRegistry::GetShared(nullptr).IsValid());
+    FConfigRegistry::InitializeWorldCleanup();
+    FGameCoreRegistration::RegisterAll();
+    TestEqual(
+        TEXT("Shutdown 后再次 GetShared(nullptr) 与 Get() 指向同一重建全局注册表"),
+        &FConfigRegistry::GetShared(nullptr).Get(),
+        &FConfigRegistry::Get()
+    );
+    TestTrue(
+        TEXT("恢复核心注册后 Env.IsEditor 重新存在"),
+        FConfigRegistry::Get().IsRegistered(FName(TEXT("Env.IsEditor")))
+    );
     FConfigRegistry::ClearWorldRegistriesForTesting();
 
     return true;

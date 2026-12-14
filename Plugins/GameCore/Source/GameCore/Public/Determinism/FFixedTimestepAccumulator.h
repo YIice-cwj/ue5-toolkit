@@ -68,6 +68,12 @@ public:
     void SetMaxSubsteps(int32 InMaxSubsteps);
 
     /**
+     * @brief 获取当前允许的单帧最大输入增量保护上限（秒）
+     * @return 最大帧时间保护阈值（秒）
+     */
+    [[nodiscard]] double GetMaxDeltaTime() const noexcept;
+
+    /**
      * @brief 检查当前未消费的累计时间是否满足至少触发一次固定子步
      * @return 存在待执行子步返回 true
      */

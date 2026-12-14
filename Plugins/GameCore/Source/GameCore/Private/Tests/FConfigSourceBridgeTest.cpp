@@ -161,6 +161,45 @@ bool FGameConfigSourceBridgeParseAndInjectTest::RunTest([[maybe_unused]] const F
         FConfigRegistry::ClearWorldRegistriesForTesting();
     }
 
+    {
+        TestEqual(
+            TEXT("命令行双横杠前缀 --Config.* 解析成功"),
+            FConfigSourceBridge::ApplyCommandLineOverrides(TEXT("--Config.int32:UnitTest.Bridge.DblDash=42 -OtherFlag=1"), TEXT("--Config.")),
+            1
+        );
+        TestEqual(TEXT("双横杠注入值一致"), Registry.GetConfig<int32>(FName(TEXT("UnitTest.Bridge.DblDash")), 0), 42);
+        TestEqual(TEXT("空命令行返回 0"), FConfigSourceBridge::ApplyCommandLineOverrides(nullptr, TEXT("Config.")), 0);
+        TestEqual(TEXT("仅横杠前缀返回 0"), FConfigSourceBridge::ApplyCommandLineOverrides(TEXT("-x=1"), TEXT("--")), 0);
+        TestFalse(TEXT("未知类型标签 ApplySingleEntry 安全失败"), FConfigSourceBridge::ApplySingleEntry(TEXT("unknowntype:UnitTest.BadKey"), TEXT("1")));
+        TestFalse(TEXT("非法格式 key 为空返回 false"), FConfigSourceBridge::ApplySingleEntry(TEXT("int32:"), TEXT("1")));
+
+        const FName StrictBoolKey(TEXT("UnitTest.Bridge.StrictBool"));
+        Registry.RegisterConfig<bool>(StrictBoolKey, true);
+        TestFalse(TEXT("非法布尔字面量 NotABool 绝不静默覆写为 false"), FConfigSourceBridge::ApplySingleEntry(TEXT("bool:UnitTest.Bridge.StrictBool"), TEXT("NotABool")));
+        TestTrue(TEXT("非法布尔被拒绝后原值 true 完好无损"), Registry.GetConfig<bool>(StrictBoolKey, false));
+        TestTrue(TEXT("yes/no/on/off 布尔字面量均被严格接收"), FConfigSourceBridge::ApplySingleEntry(TEXT("bool:UnitTest.Bridge.StrictBool"), TEXT("no")));
+        TestFalse(TEXT("写入 no 后读回 false"), Registry.GetConfig<bool>(StrictBoolKey, true));
+        TestTrue(TEXT("on 写入 true"), FConfigSourceBridge::ApplySingleEntry(TEXT("bool:UnitTest.Bridge.StrictBool"), TEXT("on")));
+        TestTrue(TEXT("off 写入 false"), FConfigSourceBridge::ApplySingleEntry(TEXT("bool:UnitTest.Bridge.StrictBool"), TEXT("off")) && !Registry.GetConfig<bool>(StrictBoolKey, true));
+        TestTrue(TEXT("1/0 严格布尔接收"), FConfigSourceBridge::ApplySingleEntry(TEXT("bool:UnitTest.Bridge.StrictBool"), TEXT("1")) && Registry.GetConfig<bool>(StrictBoolKey, false));
+        TestFalse(TEXT("非法小数 12.5 写入 int32 被拒绝"), FConfigSourceBridge::ApplySingleEntry(TEXT("int32:UnitTest.Bridge.BadDecimal"), TEXT("12.5")));
+        TestFalse(TEXT("尾随垃圾 12abc 写入 int32 被拒绝"), FConfigSourceBridge::ApplySingleEntry(TEXT("int32:UnitTest.Bridge.BadTrail"), TEXT("12abc")));
+        TestFalse(TEXT("NaN 写入 float 被拒绝"), FConfigSourceBridge::ApplySingleEntry(TEXT("float:UnitTest.Bridge.BadNaN"), TEXT("NaN")));
+        TestFalse(TEXT("Inf 写入 double 被拒绝"), FConfigSourceBridge::ApplySingleEntry(TEXT("double:UnitTest.Bridge.BadInf"), TEXT("Inf")));
+        TestFalse(TEXT("尾部垃圾 1.5x 写入 double 被拒绝"), FConfigSourceBridge::ApplySingleEntry(TEXT("double:UnitTest.Bridge.BadTrailD"), TEXT("1.5x")));
+        TestFalse(TEXT("空类型前缀 :Key 被拒绝"), FConfigSourceBridge::ApplySingleEntry(TEXT(":UnitTest.Bridge.NoTag"), TEXT("1")));
+        TestFalse(TEXT("保留键名 None 被拒绝"), FConfigSourceBridge::ApplySingleEntry(TEXT("int32:None"), TEXT("1")));
+        TestFalse(TEXT("已注册整数字段显式传错型前缀被拒绝"), FConfigSourceBridge::ApplySingleEntry(TEXT("float:UnitTest.Bridge.RegInt"), TEXT("2.5")));
+        TestTrue(TEXT("别名 int/FString/FName/FVector/FRotator/FGameplayTag 全部可用"),
+            FConfigSourceBridge::ApplySingleEntry(TEXT("int:UnitTest.Bridge.AliasInt"), TEXT("7"))
+            && FConfigSourceBridge::ApplySingleEntry(TEXT("FString:UnitTest.Bridge.AliasStr"), TEXT("Abc"))
+            && FConfigSourceBridge::ApplySingleEntry(TEXT("FName:UnitTest.Bridge.AliasName"), TEXT("Nm"))
+            && FConfigSourceBridge::ApplySingleEntry(TEXT("FVector:UnitTest.Bridge.AliasVec"), TEXT("X=1 Y=2 Z=3"))
+            && FConfigSourceBridge::ApplySingleEntry(TEXT("FRotator:UnitTest.Bridge.AliasRot"), TEXT("P=1 Y=2 R=3"))
+            && FConfigSourceBridge::ApplySingleEntry(TEXT("FGameplayTag:UnitTest.Bridge.AliasTag"), TEXT("Game.Core.UnitTest.BridgeTag")));
+        TestEqual(TEXT("缺少 '=' 的命令行参数安全跳过"), FConfigSourceBridge::ApplyCommandLineOverrides(TEXT("-Config.NoEqualsFlag")), 0);
+    }
+
     return true;
 }
 

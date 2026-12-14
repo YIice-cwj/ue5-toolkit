@@ -39,11 +39,8 @@ float FPseudoRandomDistribution::GetNextRollProbability() const noexcept {
     if (NominalProbability >= 1.0f) {
         return 1.0f;
     }
-    const int32 ClampedStreak = FMath::Clamp(FailureStreak, 0, MaxFailureStreak);
-    const int64 NextAttempt = static_cast<int64>(ClampedStreak) + 1LL;
     const double EffectiveConstant = EnsureConstantUpToDate();
-    const double RawChance = EffectiveConstant * static_cast<double>(NextAttempt);
-    return static_cast<float>(FMath::Clamp(RawChance, 0.0, 1.0));
+    return static_cast<float>(ComputeStepChance(EffectiveConstant));
 }
 
 /**
@@ -53,17 +50,18 @@ float FPseudoRandomDistribution::GetNextRollProbability() const noexcept {
  */
 bool FPseudoRandomDistribution::Roll(FGameRandomStream& Stream) noexcept {
     if (!FMath::IsFinite(NominalProbability) || NominalProbability <= 0.0f) {
+        IncrementConstant = 0.0f;
         return false;
     }
     if (NominalProbability >= 1.0f) {
+        IncrementConstant = 1.0f;
         FailureStreak = 0;
         return true;
     }
 
     const double EffectiveConstant = EnsureConstantUpToDate();
     IncrementConstant = static_cast<float>(EffectiveConstant);
-    const int32 ClampedStreak = FMath::Clamp(FailureStreak, 0, MaxFailureStreak);
-    const double CurrentChance = FMath::Clamp(EffectiveConstant * static_cast<double>(static_cast<int64>(ClampedStreak) + 1LL), 0.0, 1.0);
+    const double CurrentChance = ComputeStepChance(EffectiveConstant);
     if (Stream.RollChanceDouble(CurrentChance)) {
         FailureStreak = 0;
         return true;
@@ -73,30 +71,6 @@ bool FPseudoRandomDistribution::Roll(FGameRandomStream& Stream) noexcept {
         ++FailureStreak;
     }
     return false;
-}
-
-/**
- * @brief 当外部序列化或编辑器修改 NominalProbability 时自动刷新内部双精度常数缓存
- * @return 最新的有效双精度步长常数 C
- */
-double FPseudoRandomDistribution::EnsureConstantUpToDate() const noexcept {
-    const float SafeNominal = FMath::IsFinite(NominalProbability)
-        ? FMath::Clamp(NominalProbability, 0.0f, 1.0f)
-        : 0.0f;
-    if (CachedNominalProbability != SafeNominal || (SafeNominal > 0.0f && PreciseIncrementConstant <= 0.0)) {
-        PreciseIncrementConstant = CalculatePreciseConstantForProbability(static_cast<double>(SafeNominal));
-        CachedNominalProbability = SafeNominal;
-    }
-    return PreciseIncrementConstant;
-}
-
-/**
- * @brief 通过双精度二分逼近求解给定标称概率对应的 PRD 步长常数 C（单精度接口）
- * @param Probability 标称概率 [0.0f, 1.0f]
- * @return 精确匹配的步长常数 C
- */
-float FPseudoRandomDistribution::CalculateConstantForProbability(float Probability) noexcept {
-    return static_cast<float>(CalculatePreciseConstantForProbability(static_cast<double>(Probability)));
 }
 
 /**
@@ -114,8 +88,8 @@ double FPseudoRandomDistribution::CalculatePreciseConstantForProbability(double 
 
     const double TargetP = Probability;
     double Low = 0.0;
-    double High = TargetP;
-    double Mid = TargetP;
+    double High = FMath::Min(1.0, 2.0 * TargetP * TargetP);
+    double Mid = 0.5 * (Low + High);
 
     for (int32 Iteration = 0; Iteration < 60; ++Iteration) {
         Mid = 0.5 * (Low + High);
@@ -134,17 +108,37 @@ double FPseudoRandomDistribution::CalculatePreciseConstantForProbability(double 
 }
 
 /**
+ * @brief 当外部序列化或编辑器修改 NominalProbability 时自动刷新内部双精度常数缓存
+ * @return 最新的有效双精度步长常数 C
+ */
+double FPseudoRandomDistribution::EnsureConstantUpToDate() const noexcept {
+    const float SafeNominal = FMath::IsFinite(NominalProbability)
+        ? FMath::Clamp(NominalProbability, 0.0f, 1.0f)
+        : 0.0f;
+    if (CachedNominalProbability != SafeNominal || (SafeNominal > 0.0f && PreciseIncrementConstant <= 0.0)) {
+        PreciseIncrementConstant = CalculatePreciseConstantForProbability(static_cast<double>(SafeNominal));
+        CachedNominalProbability = SafeNominal;
+    }
+    return PreciseIncrementConstant;
+}
+
+/**
+ * @brief 评估给定步长常数 C 下的理论宏观有效触发概率（极小常数走 O(1) 渐近展开，消除 int32 溢出与主线程卡顿）
+ * @param ConstantC 步长常数 C
+ * @return 理论有效触发概率
+ */
+double FPseudoRandomDistribution::ComputeStepChance(double EffectiveConstant) const noexcept {
+    const int32 ClampedStreak = FMath::Clamp(FailureStreak, 0, MaxFailureStreak);
+    const int32 NextAttempt = ClampedStreak + 1;
+    return FMath::Clamp(EffectiveConstant * static_cast<double>(NextAttempt), 0.0, 1.0);
+}
+
+/**
  * @brief 评估给定步长常数 C 下的理论宏观有效触发概率（极小常数走 O(1) 渐近展开，消除 int32 溢出与主线程卡顿）
  * @param ConstantC 步长常数 C
  * @return 理论有效触发概率
  */
 double FPseudoRandomDistribution::EvaluateEffectiveProbability(double ConstantC) noexcept {
-    if (!FMath::IsFinite(ConstantC) || ConstantC <= 0.0) {
-        return 0.0;
-    }
-    if (ConstantC >= 1.0) {
-        return 1.0;
-    }
     if (ConstantC <= 1e-6) {
         const double HalfPiOverC = (UE_DOUBLE_PI * 0.5) / ConstantC;
         const double HalfPiTimesC = (UE_DOUBLE_PI * 0.5) * ConstantC;

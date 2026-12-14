@@ -7,7 +7,11 @@
 
 #include "CoreMinimal.h"
 #include "Containers/StringView.h"
+
+#include <compare>
+
 #include "Types/GameHashUtils.h"
+#include "Types/GameIdParseUtils.h"
 
 /**
  * @brief 64 位本地自增唯一标识符
@@ -17,11 +21,6 @@
  * - FGameLocalId：专司进程内、单机与客户端运行时会话（纯 64 位无锁原子递增，零时间戳/节点开销）。
  */
 struct GAMECORE_API FGameLocalId {
-    /**
-     * @brief 64 位原始数字标识
-     */
-    uint64 Value = 0ULL;
-
     constexpr FGameLocalId() noexcept = default;
 
     /**
@@ -44,7 +43,7 @@ struct GAMECORE_API FGameLocalId {
      * @brief 布尔显式类型转换操作符
      * @return 有效返回 true
      */
-    constexpr explicit operator bool() const noexcept {
+    [[nodiscard]] constexpr explicit operator bool() const noexcept {
         return IsValid();
     }
 
@@ -73,12 +72,26 @@ struct GAMECORE_API FGameLocalId {
     }
 
     /**
+     * @brief 相等性比较操作符
+     * @param Other 待比较本地 ID
+     * @return 原始值相等返回 true
+     */
+    [[nodiscard]] constexpr bool operator==(const FGameLocalId& Other) const noexcept = default;
+
+    /**
+     * @brief 三路比较操作符
+     * @param Other 待比较本地 ID
+     * @return 原始 64 位无符号值比较结果
+     */
+    [[nodiscard]] constexpr auto operator<=>(const FGameLocalId& Other) const noexcept = default;
+
+    /**
      * @brief 从字符串（十进制或 0x 前缀十六进制）解析本地唯一 ID
      * @param InStr 待解析字符串切片
      * @param OutId 传出标识符引用
      * @return 解析成功返回 true
      */
-    static bool FromString(FStringView InStr, FGameLocalId& OutId) noexcept {
+    [[nodiscard]] static bool FromString(FStringView InStr, FGameLocalId& OutId) noexcept {
         uint64 Parsed = 0;
         if (Game::Private::ParseUInt64FromView(InStr, Parsed)) {
             OutId = FGameLocalId(Parsed);
@@ -86,9 +99,6 @@ struct GAMECORE_API FGameLocalId {
         }
         return false;
     }
-
-    [[nodiscard]] constexpr bool operator==(const FGameLocalId& Other) const noexcept = default;
-    [[nodiscard]] constexpr auto operator<=>(const FGameLocalId& Other) const noexcept = default;
 
     /**
      * @brief 雪崩散列计算函数（彻底消除连续自增序列在 TMap / TSet 中的哈希聚集）
@@ -125,10 +135,16 @@ struct GAMECORE_API FGameLocalId {
      * @param Buffer 字符串缓冲区
      * @return 成功解析返回 true
      */
-    friend bool LexFromString(FGameLocalId& OutId, const TCHAR* Buffer) {
+    friend bool LexFromString(FGameLocalId& OutId, const TCHAR* Buffer) noexcept {
         if (Buffer == nullptr) {
             return false;
         }
         return FromString(FStringView(Buffer), OutId);
     }
+
+private:
+    /**
+     * @brief 64 位原始数字标识
+     */
+    uint64 Value = 0ULL;
 };

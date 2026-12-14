@@ -10,6 +10,7 @@ DEFINE_LOG_CATEGORY(LogGameCoreAsync);
 DEFINE_LOG_CATEGORY(LogGameCoreConfig);
 DEFINE_LOG_CATEGORY(LogGameCoreCache);
 DEFINE_LOG_CATEGORY(LogGameCoreListener);
+DEFINE_LOG_CATEGORY(LogGameCoreService);
 DEFINE_LOG_CATEGORY(LogGameCoreState);
 DEFINE_LOG_CATEGORY(LogGameCoreDeterminism);
 DEFINE_LOG_CATEGORY(LogGameCoreRandom);

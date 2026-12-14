@@ -8,6 +8,8 @@
 #if WITH_AUTOMATION_TESTS
 
 #include "Misc/AutomationTest.h"
+#include "Serialization/MemoryReader.h"
+#include "Serialization/MemoryWriter.h"
 
 namespace {
 
@@ -28,6 +30,12 @@ enum class ETestMask8Bits : uint8 {
 enum class ETestMask16Bits : uint16 {
     Low = 1,
     High = 15,
+};
+
+enum class ETestSignedMask32Bits : int32 {
+    Negative = -1,
+    Bit0 = 0,
+    Bit2 = 2,
 };
 
 } // namespace
@@ -104,6 +112,36 @@ bool FTBitMaskOperationsAndNarrowTypesTest::RunTest([[maybe_unused]] const FStri
     TMap<TBitMask<ETestMask32Bits>, FString> Map;
     Map.Add(MaskA, TEXT("MaskA"));
     TestEqual(TEXT("TBitMask 作为 TMap 键可精确命中"), Map.FindChecked(MaskA), FString(TEXT("MaskA")));
+
+    TBitMask<ETestMask32Bits> OpMask(ETestMask32Bits::Visibility);
+    OpMask |= TBitMask<ETestMask32Bits>(ETestMask32Bits::Audio);
+    TestTrue(TEXT("operator|= 生效"), OpMask.Has(ETestMask32Bits::Visibility) && OpMask.Has(ETestMask32Bits::Audio));
+    OpMask &= TBitMask<ETestMask32Bits>(ETestMask32Bits::Audio);
+    TestFalse(TEXT("operator&= 剔除非交集位"), OpMask.Has(ETestMask32Bits::Visibility));
+    TestTrue(TEXT("operator&= 保留交集位"), OpMask.Has(ETestMask32Bits::Audio));
+    OpMask ^= TBitMask<ETestMask32Bits>(ETestMask32Bits::Audio);
+    TestTrue(TEXT("operator^= 异或归零"), OpMask.IsEmpty());
+
+    OpMask.Set(ETestMask32Bits::Combat);
+    const TBitMask<ETestMask32Bits> InvertedMask = ~OpMask;
+    TestFalse(TEXT("operator~ 取反清除原有位"), InvertedMask.Has(ETestMask32Bits::Combat));
+    TestTrue(TEXT("operator~ 取反置位未设位"), InvertedMask.Has(ETestMask32Bits::Visibility));
+    OpMask.Clear();
+    TestTrue(TEXT("0 参 Clear() 清空全部比特位"), OpMask.IsEmpty());
+
+    TBitMask<ETestSignedMask32Bits> SignedMask(ETestSignedMask32Bits::Negative);
+    TestTrue(TEXT("有符号底层负枚举索引安全忽略为空"), SignedMask.IsEmpty());
+    SignedMask.Set(ETestSignedMask32Bits::Bit2);
+    TestTrue(TEXT("有符号底层正常位 Bit2 有效"), SignedMask.Has(ETestSignedMask32Bits::Bit2));
+
+    TBitMask<ETestMask32Bits> SerializedMask = RawMask;
+    TArray<uint8> Bytes;
+    FMemoryWriter Writer(Bytes);
+    Writer << SerializedMask;
+    TBitMask<ETestMask32Bits> DeserializedMask;
+    FMemoryReader Reader(Bytes);
+    Reader << DeserializedMask;
+    TestEqual(TEXT("FArchive 序列化/反序列化保持掩码完全一致"), DeserializedMask, SerializedMask);
 
     return true;
 }

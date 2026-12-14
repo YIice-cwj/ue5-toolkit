@@ -1,6 +1,6 @@
 /**
  * @file TVersionedCache.h
- * @brief 三策略聚合缓存模板（Eager / Lazy / LRU）：不可变快照 + 索引节点池 + 引用计数兜底
+ * @brief 三策略聚合缓存模板（Eager / Lazy / LRU）：不可变条目值 + 索引节点池 + 引用计数锁外安全析构
  */
 
 #pragma once
@@ -22,6 +22,27 @@ public:
     using ValueType = T;
     using ValueTypePtr = TSharedPtr<const ValueType>;
 
+private:
+    struct FCacheEntry {
+        ValueTypePtr Value;
+        int32 LruNodeIndex = INDEX_NONE;
+    };
+
+    using EntryMap = TMap<FName, FCacheEntry>;
+
+    /**
+     * @brief 待析构旧状态（在锁内转移所有权，出锁后离开作用域自然析构，消除锁内析构延迟与自死锁）
+     */
+    struct FRetiredStorage {
+        TSet<FName> ValidKeys;
+        EntryMap Entries;
+        TMap<FName, uint64> KeyInvalidationEpochs;
+        TFunction<ValueType(FName Key)> BuildFn;
+    };
+
+    static constexpr int32 MaxBuildRetries = 8;
+
+public:
     /**
      * @brief 构造三策略缓存容器实例
      * @param Domain 缓存业务域名称（用于解析缓存策略）
@@ -100,28 +121,31 @@ public:
     [[nodiscard]] uint64 GetGeneration() const noexcept;
 
 private:
-    struct FCacheEntry {
-        ValueTypePtr Value;
-        int32 LruNodeIndex = INDEX_NONE;
-    };
-
-    using EntryMap = TMap<FName, FCacheEntry>;
-
-    /**
-     * @brief 待析构旧状态（在锁内转移所有权，出锁后离开作用域自然析构，消除锁内析构延迟与自死锁）
-     */
-    struct FRetiredStorage {
-        TSet<FName> ValidKeys;
-        EntryMap Entries;
-        TMap<FName, uint64> KeyInvalidationEpochs;
-        TFunction<ValueType(FName Key)> BuildFn;
-    };
-
     /**
      * @brief 在持有写锁的前提下转移现有存储所有权以供出锁析构，并重置底层状态
      * @return 待出锁析构的旧存储对象
      */
     FRetiredStorage RetireAllStorage();
+
+    /**
+     * @brief 在持有写锁的前提下写入惰性或 LRU 构建完成的条目，并将被淘汰条目的共享指针移交调用方锁外析构
+     * @param Key 目标缓存键
+     * @param Built 已构建完成的共享值指针
+     * @param OutRetiredValues 输出被 LRU 淘汰待出锁析构的值指针数组
+     */
+    void InsertBuiltEntryLocked(
+        FName Key,
+        const ValueTypePtr& Built,
+        TArray<ValueTypePtr>& OutRetiredValues
+    ) const;
+
+    /**
+     * @brief 按 Eager 策略在锁外批量预构建全量只读缓存条目映射
+     * @param Keys 已去重的有效键集合
+     * @param Fn 单条构建闭包
+     * @return 构建完成的只读条目映射
+     */
+    static EntryMap BuildEagerEntries(const TSet<FName>& Keys, const TFunction<ValueType(FName Key)>& Fn);
 
     /**
      * @brief 结合配置策略与主表总行数解析最终生效的缓存策略
@@ -131,11 +155,17 @@ private:
      */
     static ECacheStrategy ResolveEffectiveStrategy(const FCachePolicy& Policy, int32 RowCount);
 
-private:
-    static constexpr int32 MaxBuildRetries = 8;
+    /**
+     * @brief 获取缓存策略枚举的可读名称字面量
+     * @param Strategy 策略枚举（须为 Eager/Lazy/Lru）
+     * @return 策略名称静态字符串
+     */
+    static const TCHAR* StrategyToString(ECacheStrategy Strategy) noexcept;
 
+private:
     FName Domain;
     FCachePolicy Policy;
+    int32 CachedLruCapacity = static_cast<int32>(FCachePolicy::DefaultLruCapacity);
     ECacheStrategy EffectiveStrategy = ECacheStrategy::Eager;
     TFunction<ValueType(FName Key)> BuildFn;
 
@@ -164,7 +194,6 @@ void TVersionedCache<T>::Rebuild(const TArray<FName>& AllKeys, TFunction<ValueTy
     FCachePolicy NewPolicy = FCachePolicy::Resolve(Domain);
     const int32 ClampedCapacity = NewPolicy.GetClampedLruCapacity();
 
-    EntryMap BuiltEntries;
     TSet<FName> BuiltValidKeys;
     BuiltValidKeys.Reserve(AllKeys.Num());
     for (const FName& Key : AllKeys) {
@@ -173,12 +202,11 @@ void TVersionedCache<T>::Rebuild(const TArray<FName>& AllKeys, TFunction<ValueTy
         }
     }
 
-    const ECacheStrategy NewStrategy = ResolveEffectiveStrategy(NewPolicy, BuiltValidKeys.Num());
+    const int32 ValidKeyCount = BuiltValidKeys.Num();
+    const ECacheStrategy NewStrategy = ResolveEffectiveStrategy(NewPolicy, ValidKeyCount);
+    EntryMap BuiltEntries;
     if (NewStrategy == ECacheStrategy::Eager) {
-        BuiltEntries.Reserve(BuiltValidKeys.Num());
-        for (const FName& Key : BuiltValidKeys) {
-            BuiltEntries.Add(Key, FCacheEntry{MakeShared<const ValueType>(InBuildFn(Key)), INDEX_NONE});
-        }
+        BuiltEntries = BuildEagerEntries(BuiltValidKeys, InBuildFn);
     }
 
     FRetiredStorage Retired;
@@ -188,15 +216,16 @@ void TVersionedCache<T>::Rebuild(const TArray<FName>& AllKeys, TFunction<ValueTy
         Retired = RetireAllStorage();
         NewGeneration = ++Generation;
         Policy = NewPolicy;
-        BuildFn = MoveTemp(InBuildFn);
+        CachedLruCapacity = ClampedCapacity;
         EffectiveStrategy = NewStrategy;
         if (NewStrategy == ECacheStrategy::Eager) {
             Entries = MoveTemp(BuiltEntries);
         } else {
+            BuildFn = MoveTemp(InBuildFn);
             ValidKeys = MoveTemp(BuiltValidKeys);
-            const int32 ReserveCount = FMath::Min(ValidKeys.Num(), ClampedCapacity);
-            Entries.Reserve(ReserveCount);
             if (NewStrategy == ECacheStrategy::Lru) {
+                const int32 ReserveCount = FMath::Min(ValidKeyCount, ClampedCapacity);
+                Entries.Reserve(ReserveCount);
                 LruPool.Reserve(ReserveCount);
             }
         }
@@ -205,10 +234,11 @@ void TVersionedCache<T>::Rebuild(const TArray<FName>& AllKeys, TFunction<ValueTy
     GAMECORE_LOG(
         LogGameCoreCache,
         Verbose,
-        TEXT("【版本缓存】域 [%s] 完成 Rebuild：生效策略=%d，有效键数=%d，代次=%llu"),
+        TEXT("【版本缓存】域 [%s] 完成 Rebuild：生效策略=%s，有效键数=%d，LRU上限=%d，代次=%llu"),
         *Domain.ToString(),
-        static_cast<int32>(NewStrategy),
-        AllKeys.Num(),
+        StrategyToString(NewStrategy),
+        ValidKeyCount,
+        ClampedCapacity,
         NewGeneration
     );
 }
@@ -232,7 +262,7 @@ typename TVersionedCache<T>::ValueTypePtr TVersionedCache<T>::FindShared(FName K
                 }
                 return Found->Value;
             }
-            if (EffectiveStrategy == ECacheStrategy::Eager || !ValidKeys.Contains(Key) || !BuildFn) {
+            if (EffectiveStrategy == ECacheStrategy::Eager || !ValidKeys.Contains(Key)) {
                 return ValueTypePtr();
             }
             ObservedKeyEpoch = KeyInvalidationEpochs.FindRef(Key);
@@ -240,50 +270,49 @@ typename TVersionedCache<T>::ValueTypePtr TVersionedCache<T>::FindShared(FName K
         }
 
         const ValueTypePtr Built = MakeShared<const ValueType>(LocalBuildFn(Key));
-
+        TArray<ValueTypePtr> RetiredValues;
+        ValueTypePtr ResolvedValue;
+        bool bShouldRetry = false;
         {
             FWriteScopeLock WriteLock(CacheLock);
             if (Generation != ObservedGeneration || KeyInvalidationEpochs.FindRef(Key) != ObservedKeyEpoch) {
-                continue;
-            }
-            if (const FCacheEntry* Found = Entries.Find(Key)) {
+                bShouldRetry = true;
+            } else if (const FCacheEntry* Found = Entries.Find(Key)) {
                 if (EffectiveStrategy == ECacheStrategy::Lru) {
                     LruPool.TouchByIndex(Found->LruNodeIndex);
                 }
-                return Found->Value;
+                ResolvedValue = Found->Value;
+            } else {
+                InsertBuiltEntryLocked(Key, Built, RetiredValues);
+                ResolvedValue = Built;
             }
-            if (EffectiveStrategy == ECacheStrategy::Eager || !ValidKeys.Contains(Key)) {
-                return ValueTypePtr();
-            }
-
-            int32 NodeIndex = INDEX_NONE;
-            if (EffectiveStrategy == ECacheStrategy::Lru) {
-                const int32 SafeCapacity = Policy.GetClampedLruCapacity();
-                while (Entries.Num() >= SafeCapacity) {
-                    const FName VictimKey = LruPool.EvictTail();
-                    if (VictimKey.IsNone()) {
-                        break;
-                    }
-                    Entries.Remove(VictimKey);
-                }
-                NodeIndex = LruPool.PushHead(Key);
-            }
-            Entries.Add(Key, FCacheEntry{Built, NodeIndex});
-            return Built;
+        }
+        if (!bShouldRetry) {
+            return ResolvedValue;
         }
     }
 
+    GAMECORE_LOG(
+        LogGameCoreCache,
+        Warning,
+        TEXT("【版本缓存】域 [%s] 键 [%s] 惰性构建重试 %d 次后仍因并发失效未能落库。"),
+        *Domain.ToString(),
+        *Key.ToString(),
+        MaxBuildRetries
+    );
     return ValueTypePtr();
 }
 
 template<typename T>
 void TVersionedCache<T>::Reset() {
     FRetiredStorage Retired;
+    uint64 NewGeneration = 0;
     {
         FWriteScopeLock WriteLock(CacheLock);
         Retired = RetireAllStorage();
-        ++Generation;
+        NewGeneration = ++Generation;
     }
+    GAMECORE_LOG(LogGameCoreCache, Verbose, TEXT("【版本缓存】域 [%s] 已重置清空，当前代次=%llu。"), *Domain.ToString(), NewGeneration);
 }
 
 template<typename T>
@@ -298,9 +327,9 @@ bool TVersionedCache<T>::Invalidate(FName Key) {
         if (FCacheEntry RemovedEntry; Entries.RemoveAndCopyValue(Key, RemovedEntry)) {
             RetiredValue = MoveTemp(RemovedEntry.Value);
             bRemoved = true;
-        }
-        if (EffectiveStrategy == ECacheStrategy::Lru) {
-            LruPool.Remove(Key);
+            if (EffectiveStrategy == ECacheStrategy::Lru) {
+                LruPool.Remove(Key);
+            }
         }
         if (EffectiveStrategy != ECacheStrategy::Eager && ValidKeys.Contains(Key)) {
             ++KeyInvalidationEpochs.FindOrAdd(Key);
@@ -355,6 +384,41 @@ typename TVersionedCache<T>::FRetiredStorage TVersionedCache<T>::RetireAllStorag
 }
 
 template<typename T>
+void TVersionedCache<T>::InsertBuiltEntryLocked(
+    FName Key,
+    const ValueTypePtr& Built,
+    TArray<ValueTypePtr>& OutRetiredValues
+) const {
+    int32 NodeIndex = INDEX_NONE;
+    if (EffectiveStrategy == ECacheStrategy::Lru) {
+        while (Entries.Num() >= CachedLruCapacity) {
+            const FName VictimKey = LruPool.EvictTail();
+            check(!VictimKey.IsNone());
+            if (FCacheEntry EvictedEntry; Entries.RemoveAndCopyValue(VictimKey, EvictedEntry)) {
+                if (EvictedEntry.Value.IsValid()) {
+                    OutRetiredValues.Add(MoveTemp(EvictedEntry.Value));
+                }
+            }
+        }
+        NodeIndex = LruPool.PushHead(Key);
+    }
+    Entries.Add(Key, FCacheEntry{Built, NodeIndex});
+}
+
+template<typename T>
+typename TVersionedCache<T>::EntryMap TVersionedCache<T>::BuildEagerEntries(
+    const TSet<FName>& Keys,
+    const TFunction<ValueType(FName Key)>& Fn
+) {
+    EntryMap BuiltEntries;
+    BuiltEntries.Reserve(Keys.Num());
+    for (const FName& Key : Keys) {
+        BuiltEntries.Add(Key, FCacheEntry{MakeShared<const ValueType>(Fn(Key)), INDEX_NONE});
+    }
+    return BuiltEntries;
+}
+
+template<typename T>
 ECacheStrategy TVersionedCache<T>::ResolveEffectiveStrategy(const FCachePolicy& Policy, int32 RowCount) {
     if (Policy.Strategy != ECacheStrategy::Automatic) {
         return Policy.Strategy;
@@ -367,4 +431,15 @@ ECacheStrategy TVersionedCache<T>::ResolveEffectiveStrategy(const FCachePolicy& 
         return ECacheStrategy::Lazy;
     }
     return ECacheStrategy::Eager;
+}
+
+template<typename T>
+const TCHAR* TVersionedCache<T>::StrategyToString(ECacheStrategy Strategy) noexcept {
+    if (Strategy == ECacheStrategy::Eager) {
+        return TEXT("Eager");
+    }
+    if (Strategy == ECacheStrategy::Lazy) {
+        return TEXT("Lazy");
+    }
+    return TEXT("Lru");
 }

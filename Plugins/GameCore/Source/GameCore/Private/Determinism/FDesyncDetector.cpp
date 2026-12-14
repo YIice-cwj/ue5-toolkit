@@ -51,9 +51,7 @@ bool FDesyncDetector::VerifyRemoteChecksum(uint64 Frame, uint64 RemoteChecksum, 
         OutReport.LocalChecksum,
         RemoteChecksum
     );
-    if (OnDesyncDetectedDelegate.IsBound()) {
-        OnDesyncDetectedDelegate.Execute(OutReport);
-    }
+    OnDesyncDetectedDelegate.ExecuteIfBound(OutReport);
     return false;
 }
 
@@ -62,10 +60,15 @@ bool FDesyncDetector::VerifyRemoteChecksum(uint64 Frame, uint64 RemoteChecksum, 
  * @param MaxValidFrame 保留的最大有效帧序号（严格大于此帧号的记录将被置为无效）
  */
 void FDesyncDetector::InvalidateAfterFrame(uint64 MaxValidFrame) noexcept {
+    uint32 InvalidatedCount = 0;
     for (uint32 Index = 0; Index < HistoryCapacity; ++Index) {
         if (History[Index].bValid && History[Index].Frame > MaxValidFrame) {
             History[Index].bValid = false;
+            ++InvalidatedCount;
         }
+    }
+    if (InvalidatedCount > 0) {
+        GAMECORE_LOG(LogGameCoreDeterminism, Verbose, TEXT("【Determinism】FDesyncDetector::InvalidateAfterFrame 清理 %u 个未来校验槽位（MaxValidFrame=%llu）。"), InvalidatedCount, MaxValidFrame);
     }
 }
 
@@ -76,6 +79,7 @@ void FDesyncDetector::Reset() noexcept {
     for (uint32 Index = 0; Index < HistoryCapacity; ++Index) {
         History[Index].bValid = false;
     }
+    GAMECORE_LOG(LogGameCoreDeterminism, Verbose, TEXT("【Determinism】FDesyncDetector::Reset 已清空全部分叉校验历史。"));
 }
 
 /**

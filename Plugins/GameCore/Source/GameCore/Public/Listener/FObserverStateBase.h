@@ -7,8 +7,10 @@
 
 #include "CoreMinimal.h"
 
+class FObserverSubscription;
+
 /**
- * @brief 观察者状态非模板基类：仅承担导出与订阅移除契约
+ * @brief 观察者状态非模板基类：承担导出、订阅移除契约与 RAII 订阅守卫工厂创建
  */
 class GAMECORE_API FObserverStateBase {
 public:
@@ -24,4 +26,15 @@ public:
      * @param SubscriptionId 订阅 ID
      */
     virtual void RemoveListener(uint64 SubscriptionId) = 0;
+
+    /**
+     * @brief 为指定观察者状态实例与订阅 ID 构造并绑定 RAII 订阅守卫（替代跨模块友元授权）
+     * @param InState 观察者状态基类共享引用
+     * @param InSubscriptionId 分配的唯一订阅 ID
+     * @return 已完成绑定的 RAII 订阅守卫共享引用
+     */
+    [[nodiscard]] static TSharedRef<FObserverSubscription> CreateSubscription(
+        const TSharedRef<FObserverStateBase>& InState,
+        uint64 InSubscriptionId
+    );
 };

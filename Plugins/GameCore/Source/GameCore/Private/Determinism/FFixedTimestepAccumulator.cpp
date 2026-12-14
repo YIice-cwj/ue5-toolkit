@@ -38,11 +38,13 @@ int32 FFixedTimestepAccumulator::Advance(
         return 0;
     }
 
-    const double ClampedDelta = FMath::Clamp(InDeltaSeconds, 0.0, MaxDeltaTime);
+    double ClampedDelta = InDeltaSeconds;
     if (InDeltaSeconds > MaxDeltaTime) {
-        GAMECORE_LOG(
+        ClampedDelta = MaxDeltaTime;
+        GAMECORE_LOG_THROTTLE(
             LogGameCoreDeterminism,
             Warning,
+            2.0,
             TEXT("【Determinism】FFixedTimestepAccumulator 单帧增量 %.4f s 超出保护上限 %.4f s，已截断。"),
             InDeltaSeconds,
             MaxDeltaTime
@@ -58,9 +60,10 @@ int32 FFixedTimestepAccumulator::Advance(
     }
 
     if (AccumulatedTime >= FixedDeltaTime) {
-        GAMECORE_LOG(
+        GAMECORE_LOG_THROTTLE(
             LogGameCoreDeterminism,
             Warning,
+            2.0,
             TEXT("【Determinism】FFixedTimestepAccumulator 触发防螺旋死锁截断：单帧上限 %d 步已满，已丢弃积压余量 %.4f s。"),
             MaxSubsteps,
             AccumulatedTime
@@ -76,9 +79,6 @@ int32 FFixedTimestepAccumulator::Advance(
  * @return [0.0, 1.0] 范围内的未消费时间比例，用于渲染时在上一逻辑步与当前逻辑步之间插值
  */
 double FFixedTimestepAccumulator::GetInterpolationAlpha() const noexcept {
-    if (FixedDeltaTime <= 0.0) {
-        return 0.0;
-    }
     return FMath::Clamp(AccumulatedTime / FixedDeltaTime, 0.0, 1.0);
 }
 
@@ -118,11 +118,19 @@ void FFixedTimestepAccumulator::SetMaxSubsteps(int32 InMaxSubsteps) {
 }
 
 /**
+ * @brief 获取当前允许的单帧最大输入增量保护上限（秒）
+ * @return 最大帧时间保护阈值（秒）
+ */
+double FFixedTimestepAccumulator::GetMaxDeltaTime() const noexcept {
+    return MaxDeltaTime;
+}
+
+/**
  * @brief 检查当前未消费的累计时间是否满足至少触发一次固定子步
  * @return 存在待执行子步返回 true
  */
 bool FFixedTimestepAccumulator::HasPendingSubstep() const noexcept {
-    return FixedDeltaTime > 0.0 && AccumulatedTime >= FixedDeltaTime;
+    return AccumulatedTime >= FixedDeltaTime;
 }
 
 /**

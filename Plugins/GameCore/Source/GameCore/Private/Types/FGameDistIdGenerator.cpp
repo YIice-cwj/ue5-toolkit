@@ -50,11 +50,22 @@ FGameDistIdGenerator::FGameDistIdGenerator(uint16 InNodeId, int64 InCustomEpoch)
  * @param InCustomEpoch 自定义基准纪元 Unix 毫秒时间戳
  */
 void FGameDistIdGenerator::Initialize(uint16 InNodeId, int64 InCustomEpoch) noexcept {
-    FScopeLock Lock(&GeneratorLock);
-    CustomEpoch = InCustomEpoch;
-    NodeId = SanitizeNodeId(InNodeId);
-    Sequence = 0;
-    LastTimestampDelta = -1;
+    const uint16 SanitizedNodeId = SanitizeNodeId(InNodeId);
+    {
+        FScopeLock Lock(&GeneratorLock);
+        CustomEpoch = InCustomEpoch;
+        NodeId = SanitizedNodeId;
+        Sequence = 0;
+        LastPhysicalDelta = -1;
+        LastTimestampDelta = -1;
+    }
+    GAMECORE_LOG(
+        LogGameCore,
+        Verbose,
+        TEXT("【分布式ID】生成器已重置配置：NodeId=%u，CustomEpoch=%lld ms。"),
+        SanitizedNodeId,
+        InCustomEpoch
+    );
 }
 
 /**
@@ -67,74 +78,56 @@ void FGameDistIdGenerator::SetClockSource(FClockSource InClockSource) {
 }
 
 /**
- * @brief 线程安全生成下一个全局单调递增唯一 ID（时钟停滞/回拨且单毫秒序号溢出时推进逻辑毫秒，绝不死锁）
+ * @brief 线程安全生成下一个全局单调递增唯一 ID（区分物理时钟回拨与高并发逻辑借时，全链路持锁零 I/O）
  * @return 分布式唯一 ID（若时间戳为负或超出 41 位上限返回无效 ID）
  */
 FGameDistId FGameDistIdGenerator::NextId() {
-    FScopeLock Lock(&GeneratorLock);
-
-    int64 CurrentDelta = GetCurrentTimeMs() - CustomEpoch;
-    if (CurrentDelta < LastTimestampDelta) {
-        const int64 DriftMs = LastTimestampDelta - CurrentDelta;
-        GAMECORE_LOG(
-            LogGameCore,
-            Warning,
-            TEXT("【分布式ID】检测到时钟回拨：回拨量=%lld ms，上次相对时间戳=%lld ms，当前=%lld ms"),
-            DriftMs,
-            LastTimestampDelta,
-            CurrentDelta
-        );
-        if (DriftMs <= 5) {
-            if (!CustomClockSource) {
-                const double DeadlineSeconds = FPlatformTime::Seconds() + static_cast<double>(DriftMs + 2) * 0.001;
-                while (CurrentDelta < LastTimestampDelta && FPlatformTime::Seconds() < DeadlineSeconds) {
-                    FPlatformProcess::Yield();
-                    CurrentDelta = GetCurrentTimeMs() - CustomEpoch;
-                }
-            } else {
-                for (int32 Spin = 0; Spin < MaxWaitSpins && CurrentDelta < LastTimestampDelta; ++Spin) {
-                    FPlatformProcess::Yield();
-                    CurrentDelta = GetCurrentTimeMs() - CustomEpoch;
-                }
-            }
-        }
-        if (CurrentDelta < LastTimestampDelta) {
-            CurrentDelta = LastTimestampDelta;
-        }
+    FGenerateDiagnostics Diagnostics;
+    FGameDistId ProducedId(0ULL);
+    {
+        FScopeLock Lock(&GeneratorLock);
+        ProducedId = GenerateNextIdLocked(Diagnostics);
     }
 
-    if (CurrentDelta < 0 || static_cast<uint64>(CurrentDelta) > FGameDistId::MaxTimestampDelta) {
+    if (Diagnostics.bLogRollback) {
+        GAMECORE_LOG_THROTTLE(
+            LogGameCore,
+            Warning,
+            1.0,
+            TEXT("【分布式ID】检测到物理时钟回拨：回拨量=%lld ms，上次物理时间戳=%lld ms，当前=%lld ms"),
+            Diagnostics.RollbackDriftMs,
+            Diagnostics.RollbackPrevPhysical,
+            Diagnostics.RollbackObserved
+        );
+    }
+    if (Diagnostics.bLogInvalidRange) {
         GAMECORE_LOG(
             LogGameCore,
             Error,
             TEXT("【分布式ID】相对时间戳 %lld ms 超出 41 位有效区间 [0, %llu]，生成无效 ID。"),
-            CurrentDelta,
+            Diagnostics.ErrorDelta,
             FGameDistId::MaxTimestampDelta
         );
-        return FGameDistId(0ULL);
+    }
+    if (Diagnostics.bLogOverflowExhausted) {
+        GAMECORE_LOG(
+            LogGameCore,
+            Error,
+            TEXT("【分布式ID】推进后相对时间戳 %lld ms 耗尽 41 位上限 %llu，生成无效 ID。"),
+            Diagnostics.ErrorDelta,
+            FGameDistId::MaxTimestampDelta
+        );
+    } else if (Diagnostics.bLogLogicalBorrow) {
+        GAMECORE_LOG_THROTTLE(
+            LogGameCore,
+            Warning,
+            1.0,
+            TEXT("【分布式ID】单毫秒序号耗尽且物理时钟未推进，已借用逻辑毫秒至 %lld ms。"),
+            Diagnostics.BorrowedDelta
+        );
     }
 
-    uint16 NextSequence = (CurrentDelta == 0 && NodeId == 0) ? 1U : 0U;
-    if (CurrentDelta == LastTimestampDelta) {
-        NextSequence = static_cast<uint16>((Sequence + 1U) & FGameDistId::MaxSequence);
-        if (NextSequence == 0) {
-            CurrentDelta = WaitUntilNextMillis(LastTimestampDelta);
-            if (static_cast<uint64>(CurrentDelta) > FGameDistId::MaxTimestampDelta) {
-                GAMECORE_LOG(
-                    LogGameCore,
-                    Error,
-                    TEXT("【分布式ID】推进后相对时间戳 %lld ms 耗尽 41 位上限 %llu，生成无效 ID。"),
-                    CurrentDelta,
-                    FGameDistId::MaxTimestampDelta
-                );
-                return FGameDistId(0ULL);
-            }
-        }
-    }
-
-    Sequence = NextSequence;
-    LastTimestampDelta = CurrentDelta;
-    return FGameDistId::FromParts(CurrentDelta, NodeId, Sequence);
+    return ProducedId;
 }
 
 /**
@@ -156,12 +149,53 @@ int64 FGameDistIdGenerator::GetCustomEpoch() const noexcept {
 }
 
 /**
- * @brief 获取全局默认单例生成器引用
- * @return 全局单例引用
+ * @brief 在已持有 GeneratorLock 的前提下完成时钟校验、回拨缓冲与发号推进
+ * @param OutDiagnostics 输出锁外日志诊断上下文
+ * @return 生成的分布式 ID（越界或耗尽返回无效 ID）
  */
-FGameDistIdGenerator& FGameDistIdGenerator::Get() {
-    static FGameDistIdGenerator Instance;
-    return Instance;
+FGameDistId FGameDistIdGenerator::GenerateNextIdLocked(FGenerateDiagnostics& OutDiagnostics) {
+    int64 ObservedDelta = GetCurrentTimeMs() - CustomEpoch;
+    if (LastPhysicalDelta >= 0 && ObservedDelta < LastPhysicalDelta) {
+        OutDiagnostics.RollbackDriftMs = LastPhysicalDelta - ObservedDelta;
+        OutDiagnostics.RollbackPrevPhysical = LastPhysicalDelta;
+        OutDiagnostics.RollbackObserved = ObservedDelta;
+        OutDiagnostics.bLogRollback = true;
+        if (OutDiagnostics.RollbackDriftMs <= MaxSmallRollbackMs && LastPhysicalDelta >= LastTimestampDelta) {
+            const double BudgetSeconds = static_cast<double>(OutDiagnostics.RollbackDriftMs + ClockWaitMarginMs) * 0.001;
+            ObservedDelta = WaitForClockUntil(LastPhysicalDelta, BudgetSeconds);
+        }
+    }
+    if (ObservedDelta >= 0 && static_cast<uint64>(ObservedDelta) <= FGameDistId::MaxTimestampDelta && ObservedDelta > LastPhysicalDelta) {
+        LastPhysicalDelta = ObservedDelta;
+    }
+
+    int64 CurrentDelta = (LastTimestampDelta >= 0 && ObservedDelta < LastTimestampDelta) ? LastTimestampDelta : ObservedDelta;
+    if (CurrentDelta < 0 || static_cast<uint64>(CurrentDelta) > FGameDistId::MaxTimestampDelta) {
+        OutDiagnostics.bLogInvalidRange = true;
+        OutDiagnostics.ErrorDelta = CurrentDelta;
+        return FGameDistId(0ULL);
+    }
+
+    uint16 NextSequence = (CurrentDelta == 0 && NodeId == 0) ? 1U : 0U;
+    if (CurrentDelta == LastTimestampDelta) {
+        NextSequence = static_cast<uint16>((Sequence + 1U) & FGameDistId::MaxSequence);
+        if (NextSequence == 0) {
+            CurrentDelta = WaitUntilNextMillis(LastTimestampDelta, OutDiagnostics.bLogLogicalBorrow);
+            OutDiagnostics.BorrowedDelta = CurrentDelta;
+            if (static_cast<uint64>(CurrentDelta) > FGameDistId::MaxTimestampDelta) {
+                OutDiagnostics.bLogOverflowExhausted = true;
+                OutDiagnostics.ErrorDelta = CurrentDelta;
+                return FGameDistId(0ULL);
+            }
+            if (!OutDiagnostics.bLogLogicalBorrow && CurrentDelta > LastPhysicalDelta) {
+                LastPhysicalDelta = CurrentDelta;
+            }
+        }
+    }
+
+    Sequence = NextSequence;
+    LastTimestampDelta = CurrentDelta;
+    return FGameDistId::FromParts(CurrentDelta, NodeId, Sequence);
 }
 
 /**
@@ -177,32 +211,48 @@ int64 FGameDistIdGenerator::GetCurrentTimeMs() const {
 }
 
 /**
- * @brief 等待推进至下一毫秒以解决序号溢出（若物理时钟在预算内未推进或处于测试停滞期则推进逻辑毫秒）
- * @param InLastTimestamp 上次发生溢出的时间戳相对值
- * @return 推进后的新时间戳相对值
+ * @brief 按有界预算轮询等待时钟推进至目标毫秒阈值（物理时钟与自定义时钟共用）
+ * @param TargetDelta 目标相对毫秒阈值
+ * @param RealClockBudgetSeconds 系统物理时钟等待时间上限（秒）
+ * @return 等待结束后的实际观测相对毫秒偏移
  */
-int64 FGameDistIdGenerator::WaitUntilNextMillis(int64 InLastTimestamp) const {
+int64 FGameDistIdGenerator::WaitForClockUntil(int64 TargetDelta, double RealClockBudgetSeconds) const {
     int64 Timestamp = GetCurrentTimeMs() - CustomEpoch;
     if (!CustomClockSource) {
-        const double DeadlineSeconds = FPlatformTime::Seconds() + 0.002;
-        while (Timestamp <= InLastTimestamp && FPlatformTime::Seconds() < DeadlineSeconds) {
+        const double DeadlineSeconds = FPlatformTime::Seconds() + RealClockBudgetSeconds;
+        while (Timestamp < TargetDelta && FPlatformTime::Seconds() < DeadlineSeconds) {
             FPlatformProcess::Yield();
             Timestamp = GetCurrentTimeMs() - CustomEpoch;
         }
-    } else {
-        for (int32 Spin = 0; Spin < MaxWaitSpins && Timestamp <= InLastTimestamp; ++Spin) {
-            FPlatformProcess::Yield();
-            Timestamp = GetCurrentTimeMs() - CustomEpoch;
-        }
+        return Timestamp;
     }
-    if (Timestamp <= InLastTimestamp) {
-        Timestamp = InLastTimestamp + 1LL;
-        GAMECORE_LOG(
-            LogGameCore,
-            Warning,
-            TEXT("【分布式ID】单毫秒序号耗尽且物理时钟未推进，已借用逻辑毫秒至 %lld ms。"),
-            Timestamp
-        );
+    for (int32 Spin = 0; Spin < MaxWaitSpins && Timestamp < TargetDelta; ++Spin) {
+        FPlatformProcess::Yield();
+        Timestamp = GetCurrentTimeMs() - CustomEpoch;
     }
     return Timestamp;
+}
+
+/**
+ * @brief 等待推进至下一毫秒以解决序号溢出（若物理时钟在预算内未推进或处于测试停滞期则推进逻辑毫秒）
+ * @param InLastTimestamp 上次发生溢出的时间戳相对值
+ * @param OutBorrowedLogical 是否发生了逻辑毫秒借用输出标记
+ * @return 推进后的新时间戳相对值
+ */
+int64 FGameDistIdGenerator::WaitUntilNextMillis(int64 InLastTimestamp, bool& OutBorrowedLogical) const {
+    int64 Timestamp = WaitForClockUntil(InLastTimestamp + 1LL, NextMillisWaitBudgetSeconds);
+    if (Timestamp <= InLastTimestamp) {
+        Timestamp = InLastTimestamp + 1LL;
+        OutBorrowedLogical = true;
+    }
+    return Timestamp;
+}
+
+/**
+ * @brief 获取全局默认单例生成器引用
+ * @return 全局单例引用
+ */
+FGameDistIdGenerator& FGameDistIdGenerator::Get() {
+    static FGameDistIdGenerator Instance;
+    return Instance;
 }

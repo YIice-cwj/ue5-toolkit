@@ -68,31 +68,20 @@ bool FGameRandomStreamDeterminismAndSamplingTest::RunTest([[maybe_unused]] const
     }
     TestTrue(TEXT("相邻种子经 SplitMix64 混合后产出不同序列"), bAnyDiffBetweenSeeds);
 
-    TArray<uint8> StateBytes;
-    {
-        FMemoryWriter Writer(StateBytes);
-        StreamA.SerializeState(Writer);
-    }
-    FGameRandomStream RestoredStream(999ULL);
-    {
-        FMemoryReader Reader(StateBytes);
-        RestoredStream.SerializeState(Reader);
-    }
-    for (int32 Index = 0; Index < 16; ++Index) {
-        TestEqual(TEXT("SerializeState 恢复后后续输出与原流完全一致"), RestoredStream.NextUInt32(), StreamA.NextUInt32());
-    }
-
     TArray<uint8> StreamOpBytes;
     {
         FMemoryWriter OpWriter(StreamOpBytes);
         OpWriter << StreamA;
     }
-    FGameRandomStream RestoredStreamViaOp2(888ULL);
+    FGameRandomStream RestoredStream(888ULL);
     {
         FMemoryReader OpReader(StreamOpBytes);
-        OpReader << RestoredStreamViaOp2;
+        OpReader << RestoredStream;
     }
-    TestEqual(TEXT("operator<< 流式反序列化状态一致"), RestoredStreamViaOp2.GetState(), StreamA.GetState());
+    TestEqual(TEXT("operator<< 流式反序列化状态一致"), RestoredStream.GetState(), StreamA.GetState());
+    for (int32 Index = 0; Index < 16; ++Index) {
+        TestEqual(TEXT("operator<< 恢复后后续输出与原流完全一致"), RestoredStream.NextUInt32(), StreamA.NextUInt32());
+    }
 
     TestEqual(TEXT("NextBoundedUInt32(0) 返回 0"), StreamA.NextBoundedUInt32(0u), 0u);
     TestEqual(TEXT("NextBoundedUInt32(1) 返回 0"), StreamA.NextBoundedUInt32(1u), 0u);
@@ -467,6 +456,13 @@ bool FRandomSubsystemIsolationAndArchiveTest::RunTest([[maybe_unused]] const FSt
         TestTrue(TEXT("蓝图接口 FRandRangeInChannel 返回值位于 [-5.0, 5.0]"), BpFloat >= -5.0f && BpFloat <= 5.0f);
     }
 
+    const URandomSubsystem& ConstSubsystem = Subsystem;
+    TestEqual(
+        TEXT("GetManager() const 与非 const 返回同一内部管理器"),
+        static_cast<const FGameRandomManager*>(&Subsystem.GetManager()),
+        &ConstSubsystem.GetManager()
+    );
+
     Subsystem.ClearAllStreams();
 
     return true;
@@ -524,6 +520,43 @@ bool FGameRandomPrecisionAndEdgeTest::RunTest([[maybe_unused]] const FString& Pa
         NominalProp->SetValue_InContainer(&TinyPrd, &DirectEditedProb);
         const float NextAfterEdit = TinyPrd.GetNextRollProbability();
         TestTrue(TEXT("直接改写 NominalProbability 后自动重算递增步长 C（约 0.3021）"), NextAfterEdit > 0.25f && NextAfterEdit < 0.35f);
+        TestTrue(TEXT("GetIncrementConstant 返回同步重算后的有效步长 C"), TinyPrd.GetIncrementConstant() > 0.25f && TinyPrd.GetIncrementConstant() < 0.35f);
+    }
+
+    {
+        TShuffleBag<FString> AliasBag;
+        AliasBag.Reserve(2);
+        const FString OrigPayload = TEXT("SelfAlias_ShuffleBag_LongPayload_Validation_0123456789ABCDEF");
+        AliasBag.Add(OrigPayload, 2);
+        AliasBag.Add(AliasBag.GetItems()[0], 4);
+        TestEqual(TEXT("B-11 自别名跨扩容 Add 后总条目数为 6"), AliasBag.Num(), 6);
+        for (const FString& Item : AliasBag.GetItems()) {
+            TestEqual(TEXT("B-11 自别名复制项无 UAF 且内容完整匹配"), Item, OrigPayload);
+        }
+        AliasBag.Add(OrigPayload, 0);
+        AliasBag.Add(OrigPayload, -1);
+        TestEqual(TEXT("Add 非正 Count 安全忽略"), AliasBag.Num(), 6);
+        AliasBag.Clear();
+        TestNull(TEXT("空 TShuffleBag TryDraw 返回 nullptr"), AliasBag.TryDraw(StreamA));
+
+        TWeightedPicker<int32> SubnormalPicker;
+        TestTrue(TEXT("极小 Subnormal 权重 1e-308 入池成功"), SubnormalPicker.AddEntry(101, 1e-308));
+        TestTrue(TEXT("极小 Subnormal 权重 2e-308 入池成功"), SubnormalPicker.AddEntry(202, 2e-308));
+        SubnormalPicker.Build();
+        const int32* SubPick = SubnormalPicker.TryPick(StreamA);
+        TestNotNull(TEXT("Subnormal 权重防 +Inf 溢出构造后抽取成功"), SubPick);
+        if (SubPick != nullptr) {
+            TestTrue(TEXT("Subnormal 权重抽中有效候选之一"), *SubPick == 101 || *SubPick == 202);
+        }
+
+        FPseudoRandomDistribution ZeroPrd(0.0f);
+        TestFalse(TEXT("Nominal <= 0 Roll 返回 false"), ZeroPrd.Roll(StreamA));
+        TestEqual(TEXT("Nominal <= 0 GetNextRollProbability 为 0.0"), ZeroPrd.GetNextRollProbability(), 0.0f);
+        FPseudoRandomDistribution AlwaysPrd(1.0f);
+        TestTrue(TEXT("Nominal >= 1 Roll 返回 true"), AlwaysPrd.Roll(StreamA));
+        TestEqual(TEXT("Nominal >= 1 GetNextRollProbability 为 1.0"), AlwaysPrd.GetNextRollProbability(), 1.0f);
+        FPseudoRandomDistribution NanPrd(NanVal);
+        TestFalse(TEXT("NaN 构造 PRD 钳制为 0 并返回 false"), NanPrd.Roll(StreamA));
     }
 
     return true;

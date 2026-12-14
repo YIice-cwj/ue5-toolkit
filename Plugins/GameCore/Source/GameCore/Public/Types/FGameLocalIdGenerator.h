@@ -27,9 +27,11 @@ public:
      */
     [[nodiscard]] static uint64 PeekCurrent() noexcept;
 
+#if WITH_AUTOMATION_TESTS
     /**
-     * @brief 重置序列生成器起始值（专供自动化测试与世界会话生命周期初始化）
+     * @brief 重置序列生成器起始值（专供自动化测试重置全局序列基线，禁止在多世界运行时调用）
      * @param InitialValue 起始重置值（必须 > 0，传入 0 时自动收敛为 1）
      */
     static void ResetForTesting(uint64 InitialValue = 1ULL) noexcept;
+#endif
 };

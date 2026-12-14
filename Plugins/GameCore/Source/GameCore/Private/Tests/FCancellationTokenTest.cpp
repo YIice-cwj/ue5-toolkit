@@ -83,6 +83,7 @@ bool FCancellationTokenCallbackDispatchTest::RunTest([[maybe_unused]] const FStr
         TestTrue(TEXT("RegB 注册后处于有效状态"), RegB.IsRegistered());
         RegB.Unregister();
         TestFalse(TEXT("RegB Unregister 后不再处于注册状态"), RegB.IsRegistered());
+        TestFalse(TEXT("主动 Unregister 后 explicit operator bool 为 false"), static_cast<bool>(RegB));
     }
 
     TestEqual(TEXT("触发前 CallbackA 未执行"), CallbackACallCount, 0);
@@ -98,6 +99,13 @@ bool FCancellationTokenCallbackDispatchTest::RunTest([[maybe_unused]] const FStr
         ++LateCallbackCallCount;
     });
     TestEqual(TEXT("已取消状态下注册的回调立即同步执行"), LateCallbackCallCount, 1);
+    TestFalse(TEXT("已取消状态立即执行的空注册 explicit operator bool 为 false"), static_cast<bool>(RegLate));
+
+    FCancellationTokenSource ActiveSrc;
+    FCancellationTokenRegistration LiveReg = ActiveSrc.GetToken().Register([]() {});
+    TestTrue(TEXT("有效激活注册句柄 explicit operator bool 为 true"), static_cast<bool>(LiveReg));
+    LiveReg.Unregister();
+    TestFalse(TEXT("Unregister 后 explicit operator bool 为 false"), static_cast<bool>(LiveReg));
 
     return true;
 }
@@ -250,6 +258,41 @@ bool FCancellationTokenConcurrentStressTest::RunTest([[maybe_unused]] const FStr
 
     SourceB.Cancel();
     TestEqual(TEXT("全部退订的回调在 Cancel 后触发计数严格为 0"), ExecutedCallbackCountB.load(), 0);
+
+    {
+        FCancellationTokenSource MoveCts;
+        const FCancellationToken MoveToken = MoveCts.GetToken();
+        int32 MoveCalls = 0;
+
+        TestFalse(TEXT("Register(nullptr) 返回非注册句柄"), MoveToken.Register(nullptr).IsRegistered());
+        MoveCts.GetToken().Register([]() {}).Unregister();
+
+        FCancellationTokenRegistration Reg1 = MoveToken.Register([&MoveCalls]() {
+            ++MoveCalls;
+        });
+        FCancellationTokenRegistration Reg2 = MoveTemp(Reg1);
+        TestFalse(TEXT("移动构造后原句柄 IsRegistered 为 false"), Reg1.IsRegistered());
+        TestTrue(TEXT("移动构造后新句柄 IsRegistered 为 true"), Reg2.IsRegistered());
+
+        FCancellationTokenRegistration Reg3 = MoveToken.Register([&MoveCalls]() {
+            MoveCalls += 10;
+        });
+        Reg3 = MoveTemp(Reg2);
+        Reg3 = MoveTemp(Reg3);
+        TestTrue(TEXT("移动赋值并自移动后 Reg3 保持活跃"), Reg3.IsRegistered());
+        MoveCts.Cancel();
+        TestEqual(TEXT("移动赋值先注销旧回调、保留移动过来的唯一回调"), MoveCalls, 1);
+
+        TConstArrayView<FCancellationToken> EmptyTokens;
+        TSharedRef<FCancellationTokenSource> EmptyLinked = FCancellationTokenSource::CreateLinkedTokenSource(EmptyTokens);
+        TestFalse(TEXT("空令牌视图派生的联合源初始未取消"), EmptyLinked->IsCancellationRequested());
+
+        TSharedRef<FCancellationTokenSource> PreCancelledLinked =
+            FCancellationTokenSource::CreateLinkedTokenSource(MoveToken, FCancellationToken::None());
+        TestTrue(TEXT("含已取消令牌的联合源创建即触发取消"), PreCancelledLinked->IsCancellationRequested());
+
+        TestFalse(TEXT("不可取消 None 令牌注册回调返回未注册句柄"), FCancellationToken::None().Register([]() {}).IsRegistered());
+    }
 
     return true;
 }

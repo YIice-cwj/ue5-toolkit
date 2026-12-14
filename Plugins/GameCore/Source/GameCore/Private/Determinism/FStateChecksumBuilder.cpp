@@ -52,6 +52,64 @@ static constexpr double GMaxSafeInt64Double = 9223372036854774784.0;
     return static_cast<uint64>(FMath::RoundToInt64(Clamped));
 }
 
+/**
+ * @brief 分块流式字节混入累加器（跨块边界保持与整块 AddBytes 严格位一致，零堆分配）
+ */
+struct FByteStreamHasher {
+    uint64& HashState;
+    uint64 PendingWord = 0ULL;
+    size_t PendingBytes = 0;
+
+    /**
+     * @brief 向流式哈希器喂入一段连续字节切片
+     * @param Data 字节流首地址
+     * @param Size 字节长度
+     */
+    void Feed(const uint8* Data, size_t Size) noexcept {
+        size_t Offset = 0;
+        if (PendingBytes > 0) {
+            while (PendingBytes < sizeof(uint64) && Offset < Size) {
+                PendingWord |= static_cast<uint64>(Data[Offset]) << (PendingBytes * 8U);
+                ++PendingBytes;
+                ++Offset;
+            }
+            if (PendingBytes == sizeof(uint64)) {
+                HashState = Mix64(HashState ^ (PendingWord * 0x9E3779B97F4A7C15ULL));
+                PendingWord = 0ULL;
+                PendingBytes = 0;
+            }
+        }
+
+        while (Offset + sizeof(uint64) <= Size) {
+            uint64 Word = 0ULL;
+            FMemory::Memcpy(&Word, Data + Offset, sizeof(uint64));
+#if !PLATFORM_LITTLE_ENDIAN
+            Word = BYTESWAP_ORDER64(Word);
+#endif
+            HashState = Mix64(HashState ^ (Word * 0x9E3779B97F4A7C15ULL));
+            Offset += sizeof(uint64);
+        }
+
+        while (Offset < Size) {
+            PendingWord |= static_cast<uint64>(Data[Offset]) << (PendingBytes * 8U);
+            ++PendingBytes;
+            ++Offset;
+        }
+    }
+
+    /**
+     * @brief 冲刷末尾不足 8 字节的尾帧（附带长度折叠防止扩展碰撞）
+     */
+    void Finish() noexcept {
+        if (PendingBytes > 0) {
+            const uint64 TailWord = PendingWord ^ (static_cast<uint64>(PendingBytes) << 56U);
+            HashState = Mix64(HashState ^ (TailWord * 0x100000001b3ULL));
+            PendingWord = 0ULL;
+            PendingBytes = 0;
+        }
+    }
+};
+
 }  // namespace
 
 /**
@@ -117,18 +175,26 @@ void FStateChecksumBuilder::AddString(FStringView Str) noexcept {
         return;
     }
 
-    constexpr int32 StackBufferBytes = 256;
-    if (Utf8ByteLen <= StackBufferBytes) {
-        UTF8CHAR StackBuffer[StackBufferBytes];
-        FPlatformString::Convert(StackBuffer, Utf8ByteLen, Str.GetData(), Str.Len());
-        AddBytes(StackBuffer, static_cast<size_t>(Utf8ByteLen));
-        return;
-    }
+    constexpr int32 MaxChunkChars = 64;
+    constexpr int32 StackBufferBytes = 264;
+    UTF8CHAR StackBuffer[StackBufferBytes];
+    FByteStreamHasher StreamHasher{HashState};
 
-    TArray<UTF8CHAR> HeapBuffer;
-    HeapBuffer.SetNumUninitialized(Utf8ByteLen);
-    FPlatformString::Convert(HeapBuffer.GetData(), Utf8ByteLen, Str.GetData(), Str.Len());
-    AddBytes(HeapBuffer.GetData(), static_cast<size_t>(Utf8ByteLen));
+    int32 CharOffset = 0;
+    const int32 TotalChars = Str.Len();
+    while (CharOffset < TotalChars) {
+        int32 ChunkChars = FMath::Min(TotalChars - CharOffset, MaxChunkChars);
+        if (CharOffset + ChunkChars < TotalChars && StringConv::IsHighSurrogate(Str[CharOffset + ChunkChars - 1])) {
+            ++ChunkChars;
+        }
+        const int32 ChunkBytes = FPlatformString::ConvertedLength<UTF8CHAR>(Str.GetData() + CharOffset, ChunkChars);
+        if (ChunkBytes > 0) {
+            FPlatformString::Convert(StackBuffer, ChunkBytes, Str.GetData() + CharOffset, ChunkChars);
+            StreamHasher.Feed(reinterpret_cast<const uint8*>(StackBuffer), static_cast<size_t>(ChunkBytes));
+        }
+        CharOffset += ChunkChars;
+    }
+    StreamHasher.Finish();
 }
 
 /**
@@ -187,28 +253,9 @@ void FStateChecksumBuilder::AddBytes(const void* Data, size_t Size) noexcept {
         return;
     }
 
-    const uint8* BytePtr = static_cast<const uint8*>(Data);
-    size_t Offset = 0;
-
-    while (Offset + sizeof(uint64) <= Size) {
-        uint64 Word = 0ULL;
-        FMemory::Memcpy(&Word, BytePtr + Offset, sizeof(uint64));
-#if !PLATFORM_LITTLE_ENDIAN
-        Word = BYTESWAP_ORDER64(Word);
-#endif
-        HashState = Mix64(HashState ^ (Word * 0x9E3779B97F4A7C15ULL));
-        Offset += sizeof(uint64);
-    }
-
-    const size_t Remaining = Size - Offset;
-    if (Remaining > 0) {
-        uint64 TailWord = 0ULL;
-        for (size_t Index = 0; Index < Remaining; ++Index) {
-            TailWord |= static_cast<uint64>(BytePtr[Offset + Index]) << (Index * 8U);
-        }
-        TailWord ^= (static_cast<uint64>(Remaining) << 56U);
-        HashState = Mix64(HashState ^ (TailWord * 0x100000001b3ULL));
-    }
+    FByteStreamHasher StreamHasher{HashState};
+    StreamHasher.Feed(static_cast<const uint8*>(Data), Size);
+    StreamHasher.Finish();
 }
 
 /**

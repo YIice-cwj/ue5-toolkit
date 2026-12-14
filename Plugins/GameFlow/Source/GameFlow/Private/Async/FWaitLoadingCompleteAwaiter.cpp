@@ -97,7 +97,7 @@ struct FWaitLoadingCompleteAwaiter::FWaitLoadingState
      * @param bInSucceeded 是否为加载正常完成
      * @param Guard 挂起点协程帧安全守卫
      */
-    void Complete(bool bInSucceeded, TSharedRef<Game::Coro::FGameCoroSuspensionGuard, ESPMode::ThreadSafe> Guard) {
+    void Complete(bool bInSucceeded, TSharedRef<FGameCoroSuspensionGuard, ESPMode::ThreadSafe> Guard) {
         if (bCompleted.exchange(true, std::memory_order_acq_rel)) {
             return;
         }
@@ -234,7 +234,7 @@ bool FWaitLoadingCompleteAwaiter::await_ready() const noexcept {
 }
 
 void FWaitLoadingCompleteAwaiter::SuspendWithGuard(
-    TSharedRef<Game::Coro::FGameCoroSuspensionGuard, ESPMode::ThreadSafe> InGuard
+    TSharedRef<FGameCoroSuspensionGuard, ESPMode::ThreadSafe> InGuard
 ) {
     if (CancellationToken.IsCancellationRequested()) {
         bReadyResult = false;

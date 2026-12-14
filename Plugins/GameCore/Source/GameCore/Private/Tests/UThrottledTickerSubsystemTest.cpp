@@ -38,7 +38,6 @@ bool FThrottledTickerSubsystemLifecycleAndRatesTest::RunTest([[maybe_unused]] co
     int32 EveryFrameCount = 0;
     float LastEveryFrameDelta = 0.0f;
     FThrottledTickHandle FrameHandle = Subsystem->RegisterTick(
-        nullptr,
         EThrottledRate::EveryFrame,
         [&EveryFrameCount, &LastEveryFrameDelta](float DeltaTime) {
             ++EveryFrameCount;
@@ -57,7 +56,6 @@ bool FThrottledTickerSubsystemLifecycleAndRatesTest::RunTest([[maybe_unused]] co
     int32 ThrottledCount = 0;
     float LastThrottledDelta = 0.0f;
     FThrottledTickHandle ThrottledHandle = Subsystem->RegisterIntervalTick(
-        nullptr,
         0.1f,
         [&ThrottledCount, &LastThrottledDelta](float DeltaTime) {
             ++ThrottledCount;
@@ -145,7 +143,15 @@ bool FThrottledTickerSubsystemOwnerGuardTest::RunTest([[maybe_unused]] const FSt
         TestNull(TEXT("无世界对象 GetPtr 返回 nullptr"), UThrottledTickerSubsystem::GetPtr(GetTransientPackage()));
 
         UThrottledTickerSubsystem* GuardSub = NewObject<UThrottledTickerSubsystem>();
-        TestFalse(TEXT("空回调 RegisterTick 返回非活跃句柄"), GuardSub->RegisterTick(nullptr, EThrottledRate::Rate10Hz, nullptr).IsActive());
+        TestFalse(TEXT("空回调 RegisterTick 返回非活跃句柄"), GuardSub->RegisterTick(EThrottledRate::Rate10Hz, nullptr).IsActive());
+        TestFalse(
+            TEXT("显式空宿主 RegisterTick 即使回调有效也直接拒绝"),
+            GuardSub->RegisterTick(TWeakObjectPtr<UObject>(), EThrottledRate::Rate10Hz, [](float) {}).IsActive()
+        );
+        TestFalse(
+            TEXT("显式空宿主 RegisterIntervalTick 即使回调有效也直接拒绝"),
+            GuardSub->RegisterIntervalTick(TWeakObjectPtr<UObject>(), 0.1f, [](float) {}).IsActive()
+        );
         UGameInstance* DeadOwner = NewObject<UGameInstance>(GetTransientPackage());
         DeadOwner->MarkAsGarbage();
         TestFalse(TEXT("失效 Owner RegisterIntervalTick 返回非活跃句柄"), GuardSub->RegisterIntervalTick(DeadOwner, 0.1f, [](float) {}).IsActive());
@@ -166,7 +172,7 @@ bool FThrottledTickerSubsystemOwnerGuardTest::RunTest([[maybe_unused]] const FSt
         TestFalse(TEXT("IsTickActive(不存在ID) 返回 false"), Sched.IsTickActive(999999ULL));
 
         int32 DynamicTicks = 0;
-        FThrottledTickHandle RateHandle = GuardSub->RegisterTick(nullptr, EThrottledRate::Rate1Hz, [&DynamicTicks](float) {
+        FThrottledTickHandle RateHandle = GuardSub->RegisterTick(EThrottledRate::Rate1Hz, [&DynamicTicks](float) {
             ++DynamicTicks;
         });
         TestTrue(TEXT("SetRate 切换到 EveryFrame 成功"), RateHandle.SetRate(EThrottledRate::EveryFrame));
@@ -177,11 +183,11 @@ bool FThrottledTickerSubsystemOwnerGuardTest::RunTest([[maybe_unused]] const FSt
         FThrottledTickHandle PendingRemoveHandle;
         FThrottledTickHandle SelfClearHandle;
         int32 SiblingCalls = 0;
-        SiblingHandle = GuardSub->RegisterTick(nullptr, EThrottledRate::EveryFrame, [&SiblingCalls](float) {
+        SiblingHandle = GuardSub->RegisterTick(EThrottledRate::EveryFrame, [&SiblingCalls](float) {
             ++SiblingCalls;
         });
-        SelfClearHandle = GuardSub->RegisterTick(nullptr, EThrottledRate::EveryFrame, [&](float) {
-            PendingRemoveHandle = GuardSub->RegisterTick(nullptr, EThrottledRate::Rate10Hz, [](float) {});
+        SelfClearHandle = GuardSub->RegisterTick(EThrottledRate::EveryFrame, [&](float) {
+            PendingRemoveHandle = GuardSub->RegisterTick(EThrottledRate::Rate10Hz, [](float) {});
             TestTrue(TEXT("回调期间注销 PendingAdditions 中任务成功"), GuardSub->GetScheduler().UnregisterTick(PendingRemoveHandle.GetHandleId()));
             TestFalse(TEXT("已注销的 PendingAdditions 任务 IsTickActive 为 false"), PendingRemoveHandle.IsActive());
             GuardSub->ClearAll();
@@ -197,6 +203,13 @@ bool FThrottledTickerSubsystemOwnerGuardTest::RunTest([[maybe_unused]] const FSt
         if (UWorld* TestWorld = WorldGI->GetWorld()) {
             UThrottledTickerSubsystem& SubRef = UThrottledTickerSubsystem::Get(TestWorld);
             TestEqual(TEXT("Get(World) 返回与 GetPtr 一致"), &SubRef, UThrottledTickerSubsystem::GetPtr(TestWorld));
+            (void)SubRef.GetStatId();
+            FThrottledTickHandle WorldTickHandle = SubRef.RegisterTick(EThrottledRate::Rate1Hz, [](float) {});
+            TestEqual(TEXT("Deinitialize 前注册数至少为 1"), SubRef.GetRegisteredCount(), 1);
+            SubRef.Deinitialize();
+            TestEqual(TEXT("Deinitialize 清空全部心跳任务"), SubRef.GetRegisteredCount(), 0);
+            SubRef.MarkAsGarbage();
+            TestFalse(TEXT("子系统销毁后残留句柄 IsActive 返回 false"), WorldTickHandle.IsActive());
         }
         WorldGI->Shutdown();
     }

@@ -9,6 +9,7 @@
 #include "Async/FCancellationToken.h"
 #include "Async/GameCoroTypes.h"
 #include "HAL/CriticalSection.h"
+#include "Templates/Function.h"
 #include "Types/FGameError.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
@@ -97,6 +98,21 @@ public:
      */
     void AddCompletionCallback(FCompletionCallback InCallback);
 
+protected:
+    /**
+     * @brief 在 StateLock 保护下原子检查运行态、执行状态提交回调并切入 Completed，随后出锁派发完成回调（若遇取消竞态则自动转调 MarkCancelled）
+     * @param CommitUnderLock 持锁期间提交结果负载的回调
+     * @return 成功转换并完成 Completed 发布返回 true
+     */
+    bool CompleteTransition(TFunctionRef<void()> CommitUnderLock);
+
+    /**
+     * @brief 将 void 协程状态原子标记为已完成并出锁派发所有完成回调
+     * @return 首次进入终态返回 true
+     */
+    bool MarkCompletedProtected();
+
+public:
     /**
      * @brief 统一销毁协程帧并将状态置为已取消（先销毁帧再标终态，若需 GameThread 亲和且当前在后台线程则自动切回主线程执行）
      * @param InState 协程共享状态引用
@@ -119,18 +135,13 @@ public:
      */
     [[nodiscard]] static FGameError MakeNotCompletedError();
 
-protected:
     /**
-     * @brief 在已持有 StateLock 的前提下尝试将状态从 Running 转换至 Completed 并取出待派发回调与令牌注册
-     * @param OutCallbacks 输出完成回调数组
-     * @param OutTokenReg 输出外部令牌注销句柄
-     * @return 状态成功从 Running 转换至 Completed 返回 true
+     * @brief 构造统一的中文结果已消费错误信息（TakeResult() 提取后重复调用 GetResult/TakeResult 时返回）
+     * @return 标准 FGameError
      */
-    bool TransitionToCompletedUnderLock(
-        TArray<FCompletionCallback>& OutCallbacks,
-        FCancellationTokenRegistration& OutTokenReg
-    );
+    [[nodiscard]] static FGameError MakeResultConsumedError();
 
+protected:
     /**
      * @brief 在锁外注销外部令牌回调并派发终态回调列表
      * @param FinalStatus 最终生命周期状态
@@ -142,12 +153,6 @@ protected:
         TArray<FCompletionCallback> LocalCallbacks,
         FCancellationTokenRegistration LocalReg
     );
-
-    /**
-     * @brief 将协程状态原子标记为已完成并出锁派发所有完成回调
-     * @return 首次进入终态返回 true
-     */
-    bool MarkCompletedProtected();
 
 protected:
     mutable FCriticalSection StateLock;

@@ -34,13 +34,12 @@ public:
     using ElementType = T;
 
 private:
-    static constexpr uint32 IndexMask = Capacity - 1;
-    static constexpr size_t SlotAlignment = (alignof(T) > PLATFORM_CACHE_LINE_SIZE) ? alignof(T) : PLATFORM_CACHE_LINE_SIZE;
-
-    struct alignas(SlotAlignment) FSlot {
+    struct alignas((alignof(T) > PLATFORM_CACHE_LINE_SIZE) ? alignof(T) : PLATFORM_CACHE_LINE_SIZE) FSlot {
         TTypeCompatibleBytes<T> Storage;
         std::atomic<uint32> Sequence{0};
     };
+
+    static constexpr uint32 IndexMask = Capacity - 1;
 
 public:
     /**
@@ -96,7 +95,7 @@ public:
             return false;
         }
 
-        new (TargetSlot->Storage.GetTypedPtr()) T(Forward<Args>(InArgs)...);
+        ::new (TargetSlot->Storage.GetTypedPtr()) T(Forward<Args>(InArgs)...);
         TargetSlot->Sequence.store(Pos + 1, std::memory_order_release);
         return true;
     }
@@ -169,14 +168,6 @@ public:
         return Delta > 0 ? FMath::Min<uint32>(static_cast<uint32>(Delta), Capacity) : 0U;
     }
 
-    /**
-     * @brief 查询当前环形缓冲区的固定最大容量
-     * @return 缓冲区容量
-     */
-    [[nodiscard]] static constexpr uint32 GetCapacity() noexcept {
-        return Capacity;
-    }
-
 private:
     /**
      * @brief CAS 抢占生产队尾槽位
@@ -224,6 +215,15 @@ private:
                 Pos = Head.load(std::memory_order_relaxed);
             }
         }
+    }
+
+public:
+    /**
+     * @brief 查询当前环形缓冲区的固定最大容量
+     * @return 缓冲区容量
+     */
+    [[nodiscard]] static constexpr uint32 GetCapacity() noexcept {
+        return Capacity;
     }
 
 private:

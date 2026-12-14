@@ -1,4 +1,7 @@
-// Copyright Epic Games, Inc. All Rights Reserved.
+/**
+ * @file TScratchArray.h
+ * @brief 基于帧刮擦线性内存分配器构建的轻量级临时动态数组模板
+ */
 
 #pragma once
 
@@ -60,7 +63,7 @@ public:
     template <typename... ArgsType>
     T& Emplace(ArgsType&&... Args) {
         if (ElementCount + 1 <= ElementCapacity) {
-            T* NewItem = new (&Elements[ElementCount]) T(Forward<ArgsType>(Args)...);
+            T* NewItem = ::new (&Elements[ElementCount]) T(Forward<ArgsType>(Args)...);
             ++ElementCount;
             return *NewItem;
         }
@@ -69,7 +72,7 @@ public:
         T* NewElements = static_cast<T*>(Scratchpad.Allocate(sizeof(T) * NewCapacity, alignof(T)));
         checkf(NewElements != nullptr, TEXT("【Containers】TScratchArray 扩容分配刮擦内存失败。"));
 
-        T* NewItem = new (&NewElements[ElementCount]) T(Forward<ArgsType>(Args)...);
+        T* NewItem = ::new (&NewElements[ElementCount]) T(Forward<ArgsType>(Args)...);
         MoveElementsAndDestroyOld(NewElements);
         Elements = NewElements;
         ElementCapacity = NewCapacity;
@@ -169,8 +172,10 @@ public:
      * @brief 清空并析构当前所有元素
      */
     void Reset() {
-        for (int32 Index = ElementCount - 1; Index >= 0; --Index) {
-            Elements[Index].~T();
+        if constexpr (!std::is_trivially_destructible_v<T>) {
+            for (int32 Index = ElementCount - 1; Index >= 0; --Index) {
+                Elements[Index].~T();
+            }
         }
         ElementCount = 0;
     }
@@ -245,7 +250,7 @@ private:
             }
         } else {
             for (int32 Index = 0; Index < ElementCount; ++Index) {
-                new (&NewElements[Index]) T(MoveTemp(Elements[Index]));
+                ::new (&NewElements[Index]) T(MoveTemp(Elements[Index]));
                 Elements[Index].~T();
             }
         }

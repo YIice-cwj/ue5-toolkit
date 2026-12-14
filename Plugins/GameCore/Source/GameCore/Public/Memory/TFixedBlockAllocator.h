@@ -6,7 +6,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Logging/GameCoreLog.h"
+
 #include <new>
 
 /**
@@ -21,6 +21,7 @@ class TFixedBlockAllocator {
     static_assert(BlocksPerChunk > 0, "【Memory】TFixedBlockAllocator BlocksPerChunk 必须大于 0");
     static_assert(Alignment > 0 && (Alignment & (Alignment - 1)) == 0, "【Memory】TFixedBlockAllocator Alignment 必须为大于 0 的 2 的幂");
 
+private:
     struct FNode {
         FNode* Next = nullptr;
     };
@@ -37,6 +38,9 @@ class TFixedBlockAllocator {
 public:
     TFixedBlockAllocator() = default;
 
+    /**
+     * @brief 析构函数：释放全部内部分配的 Chunk 大块
+     */
     ~TFixedBlockAllocator() {
         Reset();
     }
@@ -44,6 +48,10 @@ public:
     TFixedBlockAllocator(const TFixedBlockAllocator&) = delete;
     TFixedBlockAllocator& operator=(const TFixedBlockAllocator&) = delete;
 
+    /**
+     * @brief 移动构造函数
+     * @param Other 被移动实例
+     */
     TFixedBlockAllocator(TFixedBlockAllocator&& Other) noexcept
         : FreeList(Other.FreeList)
         , ChunkList(Other.ChunkList)
@@ -55,6 +63,11 @@ public:
         Other.ChunkCount = 0;
     }
 
+    /**
+     * @brief 移动赋值操作符
+     * @param Other 被移动实例
+     * @return 自身引用
+     */
     TFixedBlockAllocator& operator=(TFixedBlockAllocator&& Other) noexcept {
         if (this != &Other) {
             Reset();
@@ -73,13 +86,11 @@ public:
 
     /**
      * @brief 分配一个固定尺寸的内存块
-     * @return 分配成功的内存首地址，若系统内存耗尽返回 nullptr
+     * @return 分配成功的内存首地址
      */
-    void* Allocate() {
+    [[nodiscard]] void* Allocate() {
         if (FreeList == nullptr) {
-            if (!AllocateNewChunk()) {
-                return nullptr;
-            }
+            AllocateNewChunk();
         }
 
         FNode* Node = FreeList;
@@ -99,24 +110,20 @@ public:
 
         checkf(AllocatedCount > 0, TEXT("【Memory】TFixedBlockAllocator::Deallocate 时活跃分配计数为 0（疑似重复释放）。"));
 
-        FNode* Node = new (Ptr) FNode();
+        FNode* Node = ::new (Ptr) FNode();
         Node->Next = FreeList;
         FreeList = Node;
-        if (AllocatedCount > 0) {
-            --AllocatedCount;
-        }
+        --AllocatedCount;
     }
 
     /**
      * @brief 预先开辟 Chunk 直至达到目标数量（消除热路径首次扩容抖动）
      * @param TargetChunkCount 目标 Chunk 总数
-     * @return 成功预热至目标数量返回 true，内存分配失败返回 false
+     * @return 成功预热至目标数量返回 true
      */
     bool ReserveChunks(size_t TargetChunkCount) {
         while (ChunkCount < TargetChunkCount) {
-            if (!AllocateNewChunk()) {
-                return false;
-            }
+            AllocateNewChunk();
         }
         return true;
     }
@@ -162,32 +169,13 @@ public:
         return ChunkCount * BlocksPerChunk;
     }
 
-    /**
-     * @brief 查询当前分配器对齐后的单个块尺寸
-     * @return 对齐后块字节数
-     */
-    [[nodiscard]] static constexpr size_t GetAlignedBlockSize() noexcept {
-        return AlignedBlockSize;
-    }
-
 private:
     /**
      * @brief 开辟并初始化一个新的 Chunk 大块，将其内部的块挂入空闲链表
-     * @return 成功开辟返回 true
      */
-    bool AllocateNewChunk() {
+    void AllocateNewChunk() {
         void* RawMemory = FMemory::Malloc(sizeof(FChunk), static_cast<uint32>(EffectiveAlignment));
-        if (RawMemory == nullptr) {
-            GAMECORE_LOG(
-                LogGameCoreMemory,
-                Error,
-                TEXT("【Memory】TFixedBlockAllocator 申请新 Chunk (%llu 字节) 失败：系统内存不足。"),
-                static_cast<uint64>(sizeof(FChunk))
-            );
-            return false;
-        }
-
-        FChunk* NewChunk = new (RawMemory) FChunk();
+        FChunk* NewChunk = ::new (RawMemory) FChunk;
         NewChunk->NextChunk = ChunkList;
         ChunkList = NewChunk;
         ++ChunkCount;
@@ -196,13 +184,20 @@ private:
         for (size_t ReverseStep = BlocksPerChunk; ReverseStep > 0; --ReverseStep) {
             const size_t BlockIndex = ReverseStep - 1;
             uint8* BlockPtr = &NewChunk->Data[BlockIndex * AlignedBlockSize];
-            FNode* Node = new (BlockPtr) FNode();
+            FNode* Node = ::new (BlockPtr) FNode();
             Node->Next = PreviousTail;
             PreviousTail = Node;
         }
         FreeList = PreviousTail;
+    }
 
-        return true;
+public:
+    /**
+     * @brief 查询当前分配器对齐后的单个块尺寸
+     * @return 对齐后块字节数
+     */
+    [[nodiscard]] static constexpr size_t GetAlignedBlockSize() noexcept {
+        return AlignedBlockSize;
     }
 
 private:

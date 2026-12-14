@@ -6,13 +6,19 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Async/FGameCoroStateBase.h"
 
 #include <atomic>
 #include <coroutine>
 
+class FGameCoroStateBase;
+
 /**
  * @brief 挂起点协程帧 RAII 托管守卫（确保 resume 与 destroy 严格互斥且仅执行一次，调度器清退时自动销毁帧防泄漏）
+ *
+ * 锁顺序与 ABBA 防死锁契约：
+ * 1. `LifecycleState` 原子状态机与 `FGameCoroStateBase::StateLock` 保持严格偏序隔离；
+ * 2. `RequestCancel()` 必须在释放 `StateLock` 后才调用 `AbortAndDestroyFrame()`，禁止持 `StateLock` 重入守卫状态机；
+ * 3. `ExecuteResumeOrAbort()` / `ExecuteAbortAndDestroy()` 先将 `LifecycleState` 原子切入终态 `Handled`，再调用 `State->UnregisterSuspensionGuard(this)` 获取 `StateLock`，从结构上杜绝 ABBA 锁环。
  */
 class GAMECORE_API FGameCoroSuspensionGuard : public TSharedFromThis<FGameCoroSuspensionGuard, ESPMode::ThreadSafe> {
 public:
@@ -35,7 +41,7 @@ public:
     FGameCoroSuspensionGuard& operator=(const FGameCoroSuspensionGuard&) = delete;
 
     /**
-     * @brief 唤醒前校验宿主存活与取消状态：同线程同步调用延迟至 NotifySuspendCompleted，跨线程目标线程等待挂起收尾后严格在本线程 resume
+     * @brief 唤醒前校验宿主存活与取消状态：同线程同步调用延迟至 NotifySuspendCompleted，跨线程目标线程退避等待挂起收尾后严格在本线程 resume
      * @return 成功恢复执行（或同线程延迟至 await_suspend 退出时恢复）返回 true，被拦截并自毁返回 false
      */
     bool ResumeOrAbort();
@@ -63,7 +69,7 @@ public:
      * @return 已执行 resume 或 abort/destroy 返回 true
      */
     [[nodiscard]] bool IsHandled() const noexcept {
-        return LifecycleState.load(std::memory_order_acquire) == static_cast<uint8>(ELifecycleState::Handled);
+        return LifecycleState.load(std::memory_order_acquire) == ELifecycleState::Handled;
     }
 
 private:
@@ -75,6 +81,7 @@ private:
         Handled = 4
     };
 
+private:
     /**
      * @brief 执行实际恢复或自毁
      * @return 成功恢复返回 true，取消或自毁返回 false
@@ -90,9 +97,5 @@ private:
     std::coroutine_handle<> CoroHandle;
     TSharedRef<FGameCoroStateBase, ESPMode::ThreadSafe> State;
     const uint32 SuspendingThreadId = 0;
-    std::atomic<uint8> LifecycleState{static_cast<uint8>(ELifecycleState::Suspending)};
+    std::atomic<ELifecycleState> LifecycleState{ELifecycleState::Suspending};
 };
-
-namespace Game::Coro {
-using FGameCoroSuspensionGuard = ::FGameCoroSuspensionGuard;
-}

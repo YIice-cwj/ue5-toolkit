@@ -1,27 +1,28 @@
 /**
  * @file FScopedCpuTimer.h
- * @brief 零开销 RAII CPU 微秒计时器（供时间切片调度器与底层算法微观性能评测）
+ * @brief 零开销 RAII CPU 微秒计时器（组合 FCpuStopwatch 并结合 FNullScopedCpuTimer 支持全构建兼容编译）
  */
 
 #pragma once
 
 #include "CoreMinimal.h"
 #include "Config/GameCompileSwitches.h"
-#include "HAL/PlatformTime.h"
+#include "Profiling/FCpuStopwatch.h"
+#include "Profiling/FNullScopedCpuTimer.h"
 
 /**
- * @brief 纯 RAII 高精度 CPU 作用域计时器
+ * @brief 纯 RAII 高精度 CPU 作用域计时器（支持作用域结束自动回调耗时微秒）
  */
 class FScopedCpuTimer {
 public:
     using FCompleteCallback = TFunction<void(double ElapsedMicroseconds)>;
 
+public:
     /**
      * @brief 默认构造函数（仅启动计时，不注册收尾回调）
      */
     FScopedCpuTimer() noexcept
-        : StartCycles(FPlatformTime::Cycles64())
-        , Callback(nullptr) {
+        : Callback(nullptr) {
     }
 
     /**
@@ -29,10 +30,12 @@ public:
      * @param InCallback 作用域析构时触发的耗时传出闭包（参数为微秒）
      */
     explicit FScopedCpuTimer(FCompleteCallback InCallback) noexcept
-        : StartCycles(FPlatformTime::Cycles64())
-        , Callback(MoveTemp(InCallback)) {
+        : Callback(MoveTemp(InCallback)) {
     }
 
+    /**
+     * @brief 析构函数：若注册了回调则传入流逝微秒并执行
+     */
     ~FScopedCpuTimer() {
         if (Callback) {
             Callback(GetElapsedMicroseconds());
@@ -45,13 +48,19 @@ public:
     FScopedCpuTimer& operator=(FScopedCpuTimer&&) = delete;
 
     /**
+     * @brief 获取当前流逝硬件周期数
+     * @return 流逝硬件周期差值
+     */
+    [[nodiscard]] uint64 GetElapsedCycles() const noexcept {
+        return Stopwatch.GetElapsedCycles();
+    }
+
+    /**
      * @brief 获取当前流逝秒数（带无符号时钟回退保护）
      * @return 流逝秒数
      */
     [[nodiscard]] double GetElapsedSeconds() const noexcept {
-        const uint64 CurrentCycles = FPlatformTime::Cycles64();
-        const uint64 DeltaCycles = (CurrentCycles >= StartCycles) ? (CurrentCycles - StartCycles) : 0ULL;
-        return static_cast<double>(DeltaCycles) * FPlatformTime::GetSecondsPerCycle64();
+        return Stopwatch.GetElapsedSeconds();
     }
 
     /**
@@ -59,7 +68,7 @@ public:
      * @return 流逝毫秒数
      */
     [[nodiscard]] double GetElapsedMilliseconds() const noexcept {
-        return GetElapsedSeconds() * 1000.0;
+        return Stopwatch.GetElapsedMilliseconds();
     }
 
     /**
@@ -67,7 +76,7 @@ public:
      * @return 流逝微秒数
      */
     [[nodiscard]] double GetElapsedMicroseconds() const noexcept {
-        return GetElapsedSeconds() * 1000000.0;
+        return Stopwatch.GetElapsedMicroseconds();
     }
 
     /**
@@ -75,30 +84,31 @@ public:
      * @return 起始 Cycles64 计数
      */
     [[nodiscard]] uint64 GetStartCycles() const noexcept {
-        return StartCycles;
+        return Stopwatch.GetStartCycles();
     }
 
     /**
      * @brief 重置计时器起始点
      */
     void Reset() noexcept {
-        StartCycles = FPlatformTime::Cycles64();
+        Stopwatch.Reset();
     }
 
 private:
-    uint64 StartCycles;
+    FCpuStopwatch Stopwatch;
     FCompleteCallback Callback;
 };
 
 #if GAME_ENABLE_CPU_PROFILER != 0
 /**
- * @brief 作用域 CPU 耗时微秒采样宏（受 GAME_ENABLE_CPU_PROFILER 集中编译开关控制）
+ * @brief 作用域 CPU 耗时微秒采样宏（受 GAME_ENABLE_CPU_PROFILER 集中编译开关控制，支持裸计时或传入含逗号的回调闭包）
  */
-#define GAME_SCOPED_CPU_TIMER(TimerName, OnCompleteLambda) \
-    FScopedCpuTimer TimerName(OnCompleteLambda)
+#define GAME_SCOPED_CPU_TIMER(TimerName, ...) \
+    FScopedCpuTimer TimerName{__VA_ARGS__}
 #else
 /**
- * @brief 作用域 CPU 耗时微秒采样宏（禁用时展开为安全空语句，零开销且兼容无花括号条件分支）
+ * @brief 作用域 CPU 耗时微秒采样宏（禁用时展开为 FNullScopedCpuTimer 空桩，确保变量后续访问在 Shipping 期仍安全通过编译）
  */
-#define GAME_SCOPED_CPU_TIMER(TimerName, OnCompleteLambda) ((void)0)
+#define GAME_SCOPED_CPU_TIMER(TimerName, ...) \
+    [[maybe_unused]] FNullScopedCpuTimer TimerName{__VA_ARGS__}
 #endif

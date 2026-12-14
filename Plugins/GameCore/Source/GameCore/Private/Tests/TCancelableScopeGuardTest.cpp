@@ -11,7 +11,7 @@
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FCancelableScopeGuardExecutionAndDismissTest,
-    "Game.Core.Async.CancelableScopeGuard.ExecutionAndDismiss",
+    "Game.Core.Types.CancelableScopeGuard.ExecutionAndDismiss",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
 )
 
@@ -41,12 +41,17 @@ bool FCancelableScopeGuardExecutionAndDismissTest::RunTest([[maybe_unused]] cons
     }
     TestFalse(TEXT("被 Dismiss 的守卫离开作用域绝不执行回调"), bDismissedExecuted);
 
+    int32 CaptureVal = 0;
+    auto NonAssignableLambdaGuard = MakeCancelableScopeGuard([&CaptureVal]() { ++CaptureVal; });
+    static_assert(!std::is_move_assignable_v<decltype(NonAssignableLambdaGuard)>, "捕获 lambda 守卫的 is_move_assignable_v 必须为 false");
+    TestTrue(TEXT("捕获 lambda 守卫构造处于激活态"), NonAssignableLambdaGuard.IsActive());
+
     return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FCancelableScopeGuardMoveSemanticsTest,
-    "Game.Core.Async.CancelableScopeGuard.MoveSemantics",
+    "Game.Core.Types.CancelableScopeGuard.MoveSemantics",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
 )
 
@@ -90,12 +95,17 @@ bool FCancelableScopeGuardMoveSemanticsTest::RunTest([[maybe_unused]] const FStr
     }
     TestEqual(TEXT("GuardA 析构时触发接管的 GuardB 回调"), SecondExecuted, 1);
 
+    int32 CaptureVal = 0;
+    auto NonAssignableLambdaGuard = MakeCancelableScopeGuard([&CaptureVal]() { ++CaptureVal; });
+    static_assert(!std::is_move_assignable_v<decltype(NonAssignableLambdaGuard)>, "捕获 lambda 守卫的 is_move_assignable_v 必须为 false");
+    TestTrue(TEXT("捕获 lambda 守卫构造处于激活态"), NonAssignableLambdaGuard.IsActive());
+
     return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FCancelableScopeGuardTransactionalSimulationTest,
-    "Game.Core.Async.CancelableScopeGuard.TransactionalSimulation",
+    "Game.Core.Types.CancelableScopeGuard.TransactionalSimulation",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
 )
 
@@ -130,12 +140,20 @@ bool FCancelableScopeGuardTransactionalSimulationTest::RunTest([[maybe_unused]] 
     TestTrue(TEXT("全流程成功事务返回 true"), bSuccessB);
     TestEqual(TEXT("成功事务 Dismiss 守卫保留最终资源状态 2"), ResourceStateB, 2);
 
+    int32 CaptureVal = 0;
+    {
+        auto NonAssignableLambdaGuard = MakeCancelableScopeGuard([&CaptureVal]() { ++CaptureVal; });
+        static_assert(!std::is_move_assignable_v<decltype(NonAssignableLambdaGuard)>, "捕获 lambda 守卫的 is_move_assignable_v 必须为 false");
+        TestTrue(TEXT("捕获 lambda 守卫构造处于激活态"), NonAssignableLambdaGuard.IsActive());
+    }
+    TestEqual(TEXT("捕获 lambda 守卫离开作用域触发回调一次"), CaptureVal, 1);
+
     return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FCancelableScopeGuardNullCallableTest,
-    "Game.Core.Async.CancelableScopeGuard.NullCallable",
+    "Game.Core.Types.CancelableScopeGuard.NullCallable",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
 )
 
@@ -156,6 +174,11 @@ bool FCancelableScopeGuardNullCallableTest::RunTest([[maybe_unused]] const FStri
         auto Guard = MakeCancelableScopeGuard(NullPtr);
         TestTrue(TEXT("空函数指针守卫处于激活状态"), Guard.IsActive());
     }
+
+    int32 CaptureVal = 0;
+    auto NonAssignableLambdaGuard = MakeCancelableScopeGuard([&CaptureVal]() { ++CaptureVal; });
+    static_assert(!std::is_move_assignable_v<decltype(NonAssignableLambdaGuard)>, "捕获 lambda 守卫的 is_move_assignable_v 必须为 false");
+    TestTrue(TEXT("捕获 lambda 守卫构造处于激活态"), NonAssignableLambdaGuard.IsActive());
 
     return true;
 }

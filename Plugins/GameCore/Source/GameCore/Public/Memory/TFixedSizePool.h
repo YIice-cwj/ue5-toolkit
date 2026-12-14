@@ -29,7 +29,23 @@ public:
     TFixedSizePool(const TFixedSizePool&) = delete;
     TFixedSizePool& operator=(const TFixedSizePool&) = delete;
     TFixedSizePool(TFixedSizePool&&) noexcept = default;
-    TFixedSizePool& operator=(TFixedSizePool&&) noexcept = default;
+
+    /**
+     * @brief 移动赋值运算符（先断言自身无未归还活跃对象，再安全接管底层块分配器）
+     * @param Other 源对象池
+     * @return 自身引用
+     */
+    TFixedSizePool& operator=(TFixedSizePool&& Other) noexcept {
+        if (this != &Other) {
+            checkf(
+                BlockAllocator.GetAllocatedCount() == 0,
+                TEXT("【Memory】TFixedSizePool 移动赋值时仍有 %llu 个借出对象未通过 Free 归还。"),
+                static_cast<uint64>(BlockAllocator.GetAllocatedCount())
+            );
+            BlockAllocator = MoveTemp(Other.BlockAllocator);
+        }
+        return *this;
+    }
 
     /**
      * @brief 原地构造并获取一个对象实例
@@ -60,6 +76,7 @@ public:
     /**
      * @brief 预先分配指定数量的 Chunk 内存块（消除运行期首次扩容抖动）
      * @param ChunkCount 目标预热 Chunk 数量
+     * @return 成功预热至目标数量返回 true，内存分配失败返回 false
      */
     bool ReserveChunks(size_t ChunkCount) {
         return BlockAllocator.ReserveChunks(ChunkCount);

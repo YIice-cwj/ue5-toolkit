@@ -522,7 +522,7 @@ struct GAMECORE_API FGameRandomStream {
     [[nodiscard]] bool RollChance(float Probability) noexcept;
     [[nodiscard]] uint64 GetState() const noexcept;
     void SetState(uint64 InState) noexcept;
-    void SerializeState(FArchive& Ar);
+    friend FArchive& operator<<(FArchive& Ar, FGameRandomStream& Stream);
 };
 
 UCLASS()
@@ -534,7 +534,7 @@ public:
     [[nodiscard]] TSharedRef<FGameRandomStream> GetOrCreateStreamShared(const FName& ChannelName);
     FGameRandomStream& InitializeStream(const FName& ChannelName, uint64 Seed);
     void ExportStreams(FArchive& Ar) const;
-    bool ImportStreams(FArchive& Ar);
+    [[nodiscard]] bool ImportStreams(FArchive& Ar);
 
     static URandomSubsystem& Get(const UObject* WorldContextObject);
     static URandomSubsystem* GetPtr(const UObject* WorldContextObject);

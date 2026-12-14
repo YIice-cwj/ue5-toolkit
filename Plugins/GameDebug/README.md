@@ -73,7 +73,7 @@ GAME_DEBUG_PRINT_CHANNEL(FName(TEXT("Player")), "Taken Damage: %.1f", 12.5f);
 - `FGameDebugWatchHub` 由模块对称调用 `Initialize()` / `Shutdown()` 挂载与注销 `GM.Watch`；`bGlobalEnabled` 使用 `std::atomic<bool>`。
 - 关闭分类、全局关闭、清空或项数归零时即时撤销对应屏幕面板，空分类自动回收；`Watch` 返回 `bool`。
 - `TickDisplay` 使用 `TSharedPtr<const FValueGetter>` + 栈内联快照 + `TStringBuilder<512>` 拼装正文，避免每帧闭包深拷贝并减少中间字符串拼接分配（最终仍构造一次 `FString` 传入引擎 `AddOnScreenDebugMessage`）；驻留时长自适应 `FMath::Max(0.1f, DeltaTime * 2.0f)`。
-- `FScopedDebugStopwatch` 复用 `FScopedCpuTimer`（`Cycles64`），由 `GAME_ENABLE_CPU_PROFILER` 门控；超阈值时经 `LogGameDebug` 告警并在屏幕通道高亮（`>= 2x` 阈值为红，普通超阈为橙）。
+- `FScopedDebugStopwatch` 组合复用 `FCpuStopwatch`（`Cycles64` 零闭包硬件秒表），由 `GAME_ENABLE_CPU_PROFILER` 门控；超阈值时经 `LogGameDebug` 告警并在屏幕通道高亮（`>= 2x` 阈值为红，普通超阈为橙）。
 
 ### 蓝图函数库
 
@@ -84,7 +84,7 @@ GAME_DEBUG_PRINT_CHANNEL(FName(TEXT("Player")), "Taken Damage: %.1f", 12.5f);
 
 | 依赖 | 可见性 | 用途 |
 | :--- | :---: | :--- |
-| `GameCore` | Public | 编译开关 `Game::Config`、`FScopedCpuTimer`、哈希 |
+| `GameCore` | Public | 编译开关 `Game::Config`、`FCpuStopwatch`、哈希 |
 | `GameLogging` | Private | `LogGameDebug` 分类日志 |
 | `Core` / `CoreUObject` / `Engine` | Public | `IConsoleManager`、`ScreenMessages`、`AWorldSettings`、蓝图库 |
 

@@ -8,6 +8,7 @@
 #include "Async/FTimeSliceScheduler.h"
 #include "Async/TGameCoroTask.h"
 #include "Async/UThrottledTickerSubsystem.h"
+#include "Async/UTimeSlicedTaskSubsystem.h"
 
 #if WITH_AUTOMATION_TESTS
 
@@ -995,6 +996,331 @@ bool FGameCoroTaskRegressionAndVoidTest::RunTest([[maybe_unused]] const FString&
         TestFalse(TEXT("对已完成协程调用 Cancel 应返回 false"), DoneTask.Cancel());
         TestTrue(TEXT("Cancel 失败后协程保持 Completed 状态"), DoneTask.IsCompleted());
         TestEqual(TEXT("已完成协程结果不受冗余 Cancel 影响"), DoneTask.GetResult().GetValueOr(0), 42);
+    }
+
+    {
+        FTimeSliceScheduler TimeSliceScheduler;
+        bool bPolledReady = false;
+        auto WaitUntilCoro = [](FThrottledTickScheduler& InSched, bool& bReadyFlag) -> TGameCoroTask<int32> {
+            co_await Game::Coro::NextFrame(InSched);
+            co_await Game::Coro::WaitUntil(InSched, 0.01f, [&bReadyFlag]() { return bReadyFlag; });
+            co_return 55;
+        };
+        TGameCoroTask<int32> PollTask = WaitUntilCoro(Scheduler, bPolledReady);
+        Scheduler.Tick(0.02f);
+        Scheduler.Tick(0.02f);
+        TestFalse(TEXT("条件未满足前 WaitUntil 保持挂起"), PollTask.IsDone());
+        bPolledReady = true;
+        Scheduler.Tick(0.02f);
+        TestTrue(TEXT("条件满足后 WaitUntil 恢复并完成"), PollTask.IsCompleted());
+        TestEqual(TEXT("WaitUntil 完成后返回 55"), PollTask.GetResult().GetValueOr(0), 55);
+
+        auto TimeSliceCoro = [](FTimeSliceScheduler& InSlice) -> TGameCoroTask<int32> {
+            co_await Game::Coro::YieldTimeSlice(InSlice);
+            co_return 88;
+        };
+        TGameCoroTask<int32> SliceTask = TimeSliceCoro(TimeSliceScheduler);
+        TestFalse(TEXT("YieldTimeSlice 入队前未完成"), SliceTask.IsDone());
+        TimeSliceScheduler.Step(0.01);
+        TestTrue(TEXT("YieldTimeSlice 步进后恢复并完成"), SliceTask.IsCompleted());
+        TestEqual(TEXT("YieldTimeSlice 返回 88"), SliceTask.GetResult().GetValueOr(0), 88);
+
+        UObject* NonWorldCtx = GetTransientPackage();
+        TestTrue(TEXT("无世界 Context 下 WaitSeconds(UObject) 中止转为 Cancelled"), [&]() {
+            auto T = [](const UObject* Ctx) -> TGameCoroTask<int32> {
+                co_await Game::Coro::WaitSeconds(Ctx, 0.1f);
+                co_return 1;
+            }(NonWorldCtx);
+            return T.IsCancelled();
+        }());
+        TestTrue(TEXT("无世界 Context 下 WaitUntil(UObject) 中止转为 Cancelled"), [&]() {
+            auto T = [](const UObject* Ctx) -> TGameCoroTask<int32> {
+                co_await Game::Coro::WaitUntil(Ctx, 0.1f, []() { return false; });
+                co_return 1;
+            }(NonWorldCtx);
+            return T.IsCancelled();
+        }());
+        TestTrue(TEXT("无世界 Context 下 NextFrame(UObject) 中止转为 Cancelled"), [&]() {
+            auto T = [](const UObject* Ctx) -> TGameCoroTask<int32> {
+                co_await Game::Coro::NextFrame(Ctx);
+                co_return 1;
+            }(NonWorldCtx);
+            return T.IsCancelled();
+        }());
+        TestTrue(TEXT("无世界 Context 下 YieldTimeSlice(UObject) 中止转为 Cancelled"), [&]() {
+            auto T = [](const UObject* Ctx) -> TGameCoroTask<int32> {
+                co_await Game::Coro::YieldTimeSlice(Ctx);
+                co_return 1;
+            }(NonWorldCtx);
+            return T.IsCancelled();
+        }());
+    }
+
+    {
+        UGameInstance* BgOwner = NewObject<UGameInstance>();
+        std::atomic<bool> bBgFrameDestroyed{false};
+        struct FBgFrameProbe {
+            std::atomic<bool>* Flag = nullptr;
+            ~FBgFrameProbe() {
+                if (Flag != nullptr) {
+                    Flag->store(true, std::memory_order_release);
+                }
+            }
+        };
+        auto OffThreadCancelCoro = [&Scheduler](UGameInstance* InOwner, std::atomic<bool>& Flag) -> TGameCoroTask<int32> {
+            FBgFrameProbe Probe{&Flag};
+            co_await Game::Coro::BindContext(InOwner);
+            co_await Game::Coro::WaitSeconds(Scheduler, 5.0f);
+            co_return 9;
+        };
+        TGameCoroTask<int32> OffThreadTask = OffThreadCancelCoro(BgOwner, bBgFrameDestroyed);
+        TFuture<bool> CancelFuture = Async(EAsyncExecution::ThreadPool, [&OffThreadTask]() {
+            return OffThreadTask.Cancel();
+        });
+        TestTrue(TEXT("工作线程并发 Cancel 绑定主线程销毁宿主的协程返回 true"), CancelFuture.Get());
+        const double BgDeadline = FPlatformTime::Seconds() + 3.0;
+        while ((!OffThreadTask.IsDone() || !bBgFrameDestroyed.load(std::memory_order_acquire))
+            && FPlatformTime::Seconds() < BgDeadline) {
+            FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+            FPlatformProcess::Yield();
+        }
+        TestTrue(TEXT("工作线程取消并派发回 GameThread 安全销毁协程帧"), bBgFrameDestroyed.load(std::memory_order_acquire));
+        BgOwner->MarkAsGarbage();
+    }
+
+    {
+        auto ZeroWaitAndSwitchCoro = [&Scheduler]() -> TGameCoroTask<int32> {
+            co_await Game::Coro::SwitchToBackground();
+            co_await Game::Coro::WaitSeconds(Scheduler, 0.0f);
+            co_await Game::Coro::SwitchToGameThread();
+            co_return 77;
+        };
+        TGameCoroTask<int32> ZeroWaitTask = ZeroWaitAndSwitchCoro();
+        const double ZeroWaitDeadline = FPlatformTime::Seconds() + 3.0;
+        while (!ZeroWaitTask.IsDone() && FPlatformTime::Seconds() < ZeroWaitDeadline) {
+            FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+            FPlatformProcess::Yield();
+        }
+        TestTrue(TEXT("后台 WaitSeconds(0) + SwitchToGameThread 协程顺利完成"), ZeroWaitTask.IsCompleted());
+        TestEqual(TEXT("返回结果精确为 77"), ZeroWaitTask.GetResult().GetValueOr(0), 77);
+
+        auto PreCancelMidAwaitCoro = [&Scheduler](FCancellationToken InToken) -> TGameCoroTask<void> {
+            co_await Game::Coro::BindCancellationToken(InToken);
+            co_await Game::Coro::WaitSeconds(Scheduler, 1.0f);
+            co_return;
+        };
+        FCancellationTokenSource DoubleCancelCts;
+        TGameCoroTask<void> PreCancelVoidTask = PreCancelMidAwaitCoro(DoubleCancelCts.GetToken());
+        TestTrue(TEXT("首次 Cancel 成功"), PreCancelVoidTask.Cancel());
+        TestFalse(TEXT("重复 Cancel 安全返回 false"), PreCancelVoidTask.Cancel());
+        TestTrue(TEXT("void 协程取消后处于 Cancelled"), PreCancelVoidTask.IsCancelled());
+
+        int32 PostDoneCallbackVal = 0;
+        ZeroWaitTask.WhenCompleted([&PostDoneCallbackVal](TGameResult<int32> Res) {
+            PostDoneCallbackVal = Res.GetValueOr(0);
+        });
+        TestEqual(TEXT("对已完成协程注册 WhenCompleted 立即触发回调"), PostDoneCallbackVal, 77);
+
+        if (GEngine != nullptr) {
+            UGameInstance* WorldGI = NewObject<UGameInstance>(GEngine);
+            WorldGI->InitializeStandalone(FName(TEXT("CoroAwaitersWorldTest")));
+            if (UWorld* TestWorld = WorldGI->GetWorld()) {
+                bool bWorldUntilReady = true;
+                auto WorldWaitCoro = [TestWorld, &bWorldUntilReady]() -> TGameCoroTask<int32> {
+                    co_await Game::Coro::WaitSeconds(TestWorld, 0.0f);
+                    co_await Game::Coro::WaitUntil(TestWorld, 0.0f, [&bWorldUntilReady]() { return bWorldUntilReady; });
+                    co_await Game::Coro::NextFrame(TestWorld);
+                    co_await Game::Coro::YieldTimeSlice(TestWorld);
+                    co_return 99;
+                };
+                TGameCoroTask<int32> WorldTask = WorldWaitCoro();
+                UThrottledTickerSubsystem::Get(TestWorld).Tick(0.016f);
+                UTimeSlicedTaskSubsystem::Get(TestWorld).Tick(0.016f);
+                TestTrue(TEXT("真实 UWorld 下的 WaitSeconds/WaitUntil/NextFrame/YieldTimeSlice 全部完成"), WorldTask.IsCompleted());
+                TestEqual(TEXT("世界上下文协程返回值精确为 99"), WorldTask.GetResult().GetValueOr(0), 99);
+            }
+            WorldGI->Shutdown();
+        }
+    }
+
+    {
+        auto CopyableValueCoro = [&Scheduler]() -> TGameCoroTask<int32> {
+            co_await Game::Coro::WaitSeconds(Scheduler, 0.0f);
+            co_return 512;
+        };
+        TGameCoroTask<int32> ConsumedTask = CopyableValueCoro();
+        TestTrue(TEXT("协程完成返回 Result"), ConsumedTask.IsCompleted());
+        const TGameResult<int32> FirstTake = ConsumedTask.TakeResult();
+        TestTrue(TEXT("B-05 首次 TakeResult 成功"), FirstTake.IsSuccess());
+        TestEqual(TEXT("首次 TakeResult 值精确为 512"), FirstTake.GetValue(), 512);
+        const TGameResult<int32> SecondTake = ConsumedTask.TakeResult();
+        TestTrue(TEXT("B-05 二次 TakeResult 失败"), SecondTake.IsFailure());
+        TestEqual(TEXT("B-05 二次 TakeResult 返回 InvalidState 而非 NotCompleted"), SecondTake.GetError().ErrorCode, Game::CommonErrorCodes::InvalidState);
+        const TGameResult<int32> PostTakeGet = ConsumedTask.GetResult();
+        TestTrue(TEXT("B-05 TakeResult 后再 GetResult 返回消费失败"), PostTakeGet.IsFailure());
+        TestEqual(TEXT("B-05 TakeResult 后再 GetResult 返回 InvalidState"), PostTakeGet.GetError().ErrorCode, Game::CommonErrorCodes::InvalidState);
+
+        auto MoveOnlyCoro = [&Scheduler]() -> TGameCoroTask<TUniquePtr<int32>> {
+            co_await Game::Coro::WaitSeconds(Scheduler, 0.0f);
+            co_return MakeUnique<int32>(777);
+        };
+        TGameCoroTask<TUniquePtr<int32>> MoveOnlyTask = MoveOnlyCoro();
+        TGameResult<TUniquePtr<int32>> MoveFirst = MoveOnlyTask.TakeResult();
+        TestTrue(TEXT("仅移动 TUniquePtr 首次 TakeResult 成功"), MoveFirst.IsSuccess());
+        TestEqual(TEXT("仅移动值精确为 777"), *MoveFirst.GetValue(), 777);
+        TGameResult<TUniquePtr<int32>> MoveSecond = MoveOnlyTask.TakeResult();
+        TestTrue(TEXT("仅移动值二次 TakeResult 安全返回失败"), MoveSecond.IsFailure());
+        TestEqual(TEXT("仅移动值二次 TakeResult 返回 InvalidState"), MoveSecond.GetError().ErrorCode, Game::CommonErrorCodes::InvalidState);
+    }
+
+    {
+        UGameInstance* DeadMidOwner = NewObject<UGameInstance>();
+        auto RunningWithOwnerCoro = [&Scheduler](UGameInstance* InOwner) -> TGameCoroTask<int32> {
+            co_await Game::Coro::BindContext(InOwner);
+            co_await Game::Coro::WaitSeconds(Scheduler, 10.0f);
+            co_return 1;
+        };
+        TGameCoroTask<int32> OwnerDeadTask = RunningWithOwnerCoro(DeadMidOwner);
+        DeadMidOwner->MarkAsGarbage();
+        const TGameResult<int32> GetAfterDead = OwnerDeadTask.GetResult();
+        const TGameResult<int32> TakeAfterDead = OwnerDeadTask.TakeResult();
+        TestTrue(TEXT("B-06 宿主失活后 GetResult 无死锁并返回取消失败"), GetAfterDead.IsFailure());
+        TestEqual(TEXT("B-06 GetResult 错误码精确为 Cancelled"), GetAfterDead.GetError().ErrorCode, Game::CommonErrorCodes::Cancelled);
+        TestTrue(TEXT("B-06 宿主失活后 TakeResult 无死锁并返回取消失败"), TakeAfterDead.IsFailure());
+        TestEqual(TEXT("B-06 TakeResult 错误码精确为 Cancelled"), TakeAfterDead.GetError().ErrorCode, Game::CommonErrorCodes::Cancelled);
+        OwnerDeadTask.Cancel();
+    }
+
+    {
+        auto BgChildCoro = []() -> TGameCoroTask<int32> {
+            co_await Game::Coro::SwitchToBackground();
+            co_return 321;
+        };
+        std::atomic<bool> bParentResumedOnGameThread{false};
+        auto ParentCoro = [&BgChildCoro, &bParentResumedOnGameThread]() -> TGameCoroTask<int32> {
+            const TGameResult<int32> ChildVal = co_await BgChildCoro();
+            bParentResumedOnGameThread.store(IsInGameThread(), std::memory_order_release);
+            co_return ChildVal.GetValueOr(0) + 1;
+        };
+        TGameCoroTask<int32> ParentTask = ParentCoro();
+        const double AffinityDeadline = FPlatformTime::Seconds() + 3.0;
+        while (!ParentTask.IsDone() && FPlatformTime::Seconds() < AffinityDeadline) {
+            FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+            FPlatformProcess::Yield();
+        }
+        TestTrue(TEXT("MAJOR-1 父协程在 GameThread 启动后等待后台子协程顺利完成"), ParentTask.IsCompleted());
+        TestTrue(TEXT("MAJOR-1 后台子协程结束后父协程自动切回 GameThread 恢复"), bParentResumedOnGameThread.load(std::memory_order_acquire));
+        TestEqual(TEXT("MAJOR-1 父子协程合并结果精确为 322"), ParentTask.GetResult().GetValueOr(0), 322);
+    }
+
+    {
+        auto EmptyBgValueCoro = []() -> TGameCoroTask<int32> {
+            co_await Game::Coro::RunOnBackground<int32>(TFunction<int32()>());
+            co_return 1;
+        };
+        auto EmptyBgVoidCoro = []() -> TGameCoroTask<void> {
+            co_await Game::Coro::RunOnBackground<void>(TFunction<void()>());
+            co_return;
+        };
+        TestTrue(TEXT("空值 RunOnBackground<int32> 自毁转为 Cancelled"), EmptyBgValueCoro().IsCancelled());
+        TestTrue(TEXT("空 void RunOnBackground<void> 自毁转为 Cancelled"), EmptyBgVoidCoro().IsCancelled());
+
+        auto BindNullOwnerCoro = []() -> TGameCoroTask<int32> {
+            co_await Game::Coro::BindContext(nullptr);
+            co_return 9;
+        };
+        TestTrue(TEXT("BindContext(nullptr) 立即自毁转为 Cancelled"), BindNullOwnerCoro().IsCancelled());
+
+        TGameCoroTask<int32> AlreadyOnGtSwitch = []() -> TGameCoroTask<int32> {
+            co_await Game::Coro::SwitchToGameThread();
+            co_return 45;
+        }();
+        TestTrue(TEXT("已在 GameThread 时 SwitchToGameThread 零开销直通完成"), AlreadyOnGtSwitch.IsCompleted());
+        TestEqual(TEXT("直通返回值精确为 45"), AlreadyOnGtSwitch.GetResult().GetValueOr(0), 45);
+
+        std::atomic<bool> bRanOnBgThread{false};
+        std::atomic<bool> bReturnedToGameThread{false};
+        TGameCoroTask<int32> RoundTripSwitch = [&bRanOnBgThread, &bReturnedToGameThread]() -> TGameCoroTask<int32> {
+            co_await Game::Coro::SwitchToBackground();
+            bRanOnBgThread.store(!IsInGameThread(), std::memory_order_release);
+            co_await Game::Coro::SwitchToGameThread();
+            bReturnedToGameThread.store(IsInGameThread(), std::memory_order_release);
+            co_return 88;
+        }();
+        const double RoundTripDeadline = FPlatformTime::Seconds() + 3.0;
+        while (!RoundTripSwitch.IsDone() && FPlatformTime::Seconds() < RoundTripDeadline) {
+            FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+            FPlatformProcess::Yield();
+        }
+        TestTrue(TEXT("SwitchToBackground 实际切离主线程"), bRanOnBgThread.load(std::memory_order_acquire));
+        TestTrue(TEXT("从后台调用 SwitchToGameThread 后安全切回主线程"), bReturnedToGameThread.load(std::memory_order_acquire));
+        TestEqual(TEXT("往返切线程协程返回值精确为 88"), RoundTripSwitch.GetResult().GetValueOr(0), 88);
+
+        FEventRef BgBlockStarted(EEventMode::AutoReset);
+        FEventRef BgBlockRelease(EEventMode::ManualReset);
+        TGameCoroTask<int32> CancelMidRunOnBg = [&BgBlockStarted, &BgBlockRelease]() -> TGameCoroTask<int32> {
+            const int32 Val = co_await Game::Coro::RunOnBackground<int32>([&BgBlockStarted, &BgBlockRelease]() {
+                BgBlockStarted->Trigger();
+                BgBlockRelease->Wait(3000);
+                return 999;
+            });
+            co_return Val;
+        }();
+        TestTrue(TEXT("RunOnBackground 阻塞任务已进入工作线程"), BgBlockStarted->Wait(2000));
+        TestTrue(TEXT("运行期 Cancel 首次返回 true"), CancelMidRunOnBg.Cancel());
+        TestFalse(TEXT("重复 Cancel 已取消任务返回 false"), CancelMidRunOnBg.Cancel());
+        BgBlockRelease->Trigger();
+        FGameThreadTaskRunner::FlushInFlightTasks(2.0);
+        FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+        TestTrue(TEXT("RunOnBackground 阻塞结束后已取消任务安全收尾"), CancelMidRunOnBg.IsCancelled());
+        TestFalse(TEXT("已完成/已取消任务再次 Cancel 返回 false"), CancelMidRunOnBg.Cancel());
+        RoundTripSwitch.WhenCompleted(nullptr);
+
+        FCancellationTokenSource PreAbortCts;
+        TGameCoroTask<void> PreAbortWaitSec = [&Scheduler, &PreAbortCts]() -> TGameCoroTask<void> {
+            co_await Game::Coro::BindCancellationToken(PreAbortCts.GetToken());
+            PreAbortCts.Cancel();
+            co_await Game::Coro::WaitSeconds(Scheduler, 1.0f);
+        }();
+        TGameCoroTask<void> PreAbortWaitUntil = [&Scheduler, &PreAbortCts]() -> TGameCoroTask<void> {
+            co_await Game::Coro::BindCancellationToken(PreAbortCts.GetToken());
+            co_await Game::Coro::WaitUntil(Scheduler, 0.1f, []() { return false; });
+        }();
+        TGameCoroTask<void> PreAbortNextFrame = [&Scheduler, &PreAbortCts]() -> TGameCoroTask<void> {
+            co_await Game::Coro::BindCancellationToken(PreAbortCts.GetToken());
+            co_await Game::Coro::NextFrame(Scheduler);
+        }();
+        TGameCoroTask<void> PreAbortYieldSlice = [&PreAbortCts]() -> TGameCoroTask<void> {
+            FTimeSliceScheduler LocalSlice;
+            co_await Game::Coro::BindCancellationToken(PreAbortCts.GetToken());
+            co_await Game::Coro::YieldTimeSlice(LocalSlice);
+        }();
+        TestTrue(TEXT("WaitSeconds 在已取消守卫点原地自毁转为 Cancelled"), PreAbortWaitSec.IsCancelled());
+        TestTrue(TEXT("WaitUntil 在已取消守卫点原地自毁转为 Cancelled"), PreAbortWaitUntil.IsCancelled());
+        TestTrue(TEXT("NextFrame 在已取消守卫点原地自毁转为 Cancelled"), PreAbortNextFrame.IsCancelled());
+        TestTrue(TEXT("YieldTimeSlice 在已取消守卫点原地自毁转为 Cancelled"), PreAbortYieldSlice.IsCancelled());
+
+        TGameCoroTask<int32> BgInitiatedCoro = Async(EAsyncExecution::ThreadPool, []() {
+            return []() -> TGameCoroTask<int32> {
+                const int32 BgRes = co_await Game::Coro::RunOnBackground<int32>([]() {
+                    return 64;
+                });
+                co_return BgRes + 1;
+            }();
+        }).Get();
+        const double BgInitDeadline = FPlatformTime::Seconds() + 3.0;
+        while (!BgInitiatedCoro.IsDone() && FPlatformTime::Seconds() < BgInitDeadline) {
+            FPlatformProcess::Yield();
+        }
+        TestTrue(TEXT("后台线程发起的 RunOnBackground 协程在同线程就地恢复并完成"), BgInitiatedCoro.IsCompleted());
+        TestEqual(TEXT("后台线程发起的 RunOnBackground 结果精确为 65"), BgInitiatedCoro.GetResult().GetValueOr(0), 65);
+
+        const TSharedRef<TGameCoroState<void>, ESPMode::ThreadSafe> CancelledState = PreAbortWaitSec.GetSharedState();
+        CancelledState->AddCompletionCallback(nullptr);
+        TestFalse(TEXT("已取消终态再次 MarkCancelled 返回 false"), CancelledState->MarkCancelled());
+        CancelledState->SetCompleted();
+        TestTrue(TEXT("已取消终态尝试 SetCompleted 仍保持 Cancelled"), CancelledState->GetStatus() == EGameCoroStatus::Cancelled);
+        TestFalse(TEXT("已取消终态 RequestCancel 返回 false"), CancelledState->RequestCancel());
     }
 
     return true;

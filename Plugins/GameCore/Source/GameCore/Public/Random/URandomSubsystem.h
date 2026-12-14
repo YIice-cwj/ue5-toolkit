@@ -116,7 +116,7 @@ public:
      * @param Ar 读取归档器
      * @return 魔数、版本与条目完整校验通过返回 true
      */
-    bool ImportStreams(FArchive& Ar);
+    [[nodiscard]] bool ImportStreams(FArchive& Ar);
 
     /**
      * @brief 蓝图接口：在指定通道上按单精度概率执行伯努利掷骰判定

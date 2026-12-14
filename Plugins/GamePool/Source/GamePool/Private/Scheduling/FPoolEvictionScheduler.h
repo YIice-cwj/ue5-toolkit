@@ -6,7 +6,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Async/FThrottledTickTypes.h"
+#include "Async/FThrottledTickHandle.h"
 #include "UObject/WeakObjectPtr.h"
 
 class FActorPoolManager;

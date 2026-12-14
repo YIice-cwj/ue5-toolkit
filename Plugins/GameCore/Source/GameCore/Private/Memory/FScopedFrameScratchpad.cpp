@@ -6,28 +6,11 @@
 #include "Memory/FScopedFrameScratchpad.h"
 
 namespace {
-    static constexpr size_t GDefaultFrameArenaChunkSize = 256 * 1024;
 
-    thread_local FLinearArena GTlsFrameArena(GDefaultFrameArenaChunkSize);
-}
+constexpr size_t GDefaultFrameArenaChunkSize = 256 * 1024;
+thread_local FLinearArena GTlsFrameArena(GDefaultFrameArenaChunkSize);
 
-/**
- * @brief 获取当前线程专属的单帧线性分配器单例
- * @return 线程局部分配器引用
- */
-FLinearArena& FScopedFrameScratchpad::GetThreadLocalArena() {
-    return GTlsFrameArena;
-}
-
-/**
- * @brief 强制重置当前线程的分配器
- */
-void FScopedFrameScratchpad::ResetThreadLocalArena() {
-    GTlsFrameArena.Reset();
-    if (GTlsFrameArena.GetTotalCapacityBytes() > GDefaultFrameArenaChunkSize * 2) {
-        GTlsFrameArena.Shrink();
-    }
-}
+}  // namespace
 
 /**
  * @brief 构造函数：默认绑定当前线程的单帧内存池并设置 RAII 回退点
@@ -54,4 +37,29 @@ FScopedFrameScratchpad::FScopedFrameScratchpad(FLinearArena& InArena)
  */
 void* FScopedFrameScratchpad::Allocate(size_t InSize, size_t InAlignment) {
     return ArenaRef.Allocate(InSize, InAlignment);
+}
+
+/**
+ * @brief 获取当前线程专属的单帧线性分配器单例
+ * @return 线程局部分配器引用
+ */
+FLinearArena& FScopedFrameScratchpad::GetThreadLocalArena() {
+    return GTlsFrameArena;
+}
+
+/**
+ * @brief 强制重置当前线程的分配器
+ */
+void FScopedFrameScratchpad::ResetThreadLocalArena() {
+    GTlsFrameArena.Reset();
+    if (GTlsFrameArena.GetTotalCapacityBytes() > GDefaultFrameArenaChunkSize * 2) {
+        GTlsFrameArena.Shrink();
+    }
+}
+
+/**
+ * @brief 释放当前线程局部分配器持有的全部堆块
+ */
+void FScopedFrameScratchpad::ReleaseThreadLocalArena() {
+    GTlsFrameArena.ReleaseAllChunks();
 }
